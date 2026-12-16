@@ -1,0 +1,114 @@
+# Codemagic CI/CD for Cinestash (iOS)
+# Keys checked against docs.codemagic.io on 2026-12-16.
+# Secrets live only in Codemagic's encrypted settings, never in this file.
+
+workflows:
+  ios-release:
+    name: iOS release (TestFlight)
+    instance_type: mac_mini_m2
+    max_build_duration: 60   # VLCKit SPM resolve downloads ~750 MB
+
+    integrations:
+      app_store_connect: cinestash_asc   # API key name in Team settings > Team integrations > Developer Portal
+
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.cinestash.app
+      vars:
+        # Not secret: identifiers only.
+        CINESTASH_BUNDLE_ID: com.cinestash.app
+        CINESTASH_TEAM_ID: JJPEBM5C3C
+        APP_STORE_APPLE_ID: 6848381529
+        XCODE_PROJECT: Cinestash.xcodeproj
+        XCODE_SCHEME: Cinestash
+      groups:
+        - cinestash_secrets   # GOOGLE_CLIENT_ID, DROPBOX_APP_KEY, MICROSOFT_CLIENT_ID, BOX_CLIENT_ID, BOX_CLIENT_SECRET, TMDB_API_KEY
+
+    # No `triggering` section: builds start manually only ("Start new build").
+    # To also build on tags like v1.2.0, uncomment and create the webhook in Codemagic:
+    # triggering:
+    #   events:
+    #     - tag
+    #   tag_patterns:
+    #     - pattern: 'v*'
+    #       include: true
+
+    scripts:
+      - name: Write Config/Secrets.xcconfig from environment
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # xcconfig treats "//" as a comment start, so refuse values containing it.
+          for v in CINESTASH_BUNDLE_ID CINESTASH_TEAM_ID GOOGLE_CLIENT_ID DROPBOX_APP_KEY \
+                   MICROSOFT_CLIENT_ID BOX_CLIENT_ID BOX_CLIENT_SECRET TMDB_API_KEY; do
+            case "${!v:-}" in
+              *//*) echo "ERROR: $v contains '//' which xcconfig would treat as a comment"; exit 1 ;;
+            esac
+          done
+          : "${CINESTASH_BUNDLE_ID:?CINESTASH_BUNDLE_ID is required}"
+          : "${CINESTASH_TEAM_ID:?CINESTASH_TEAM_ID is required}"
+          mkdir -p Config
+          {
+            echo "CINESTASH_BUNDLE_ID = ${CINESTASH_BUNDLE_ID}"
+            echo "CINESTASH_TEAM_ID = ${CINESTASH_TEAM_ID}"
+            echo "GOOGLE_CLIENT_ID = ${GOOGLE_CLIENT_ID:-}"
+            echo "DROPBOX_APP_KEY = ${DROPBOX_APP_KEY:-}"
+            echo "MICROSOFT_CLIENT_ID = ${MICROSOFT_CLIENT_ID:-}"
+            echo "BOX_CLIENT_ID = ${BOX_CLIENT_ID:-}"
+            echo "BOX_CLIENT_SECRET = ${BOX_CLIENT_SECRET:-}"
+            echo "TMDB_API_KEY = ${TMDB_API_KEY:-}"
+          } > Config/Secrets.xcconfig
+          echo "Wrote Config/Secrets.xcconfig (values not printed)"
+
+      - name: Install XcodeGen
+        script: brew install xcodegen
+
+      - name: Set build number (latest App Store Connect build + 1)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # First upload has no builds yet: fall back to 0.
+          LATEST_BUILD_NUMBER=$(app-store-connect get-latest-app-store-build-number "$APP_STORE_APPLE_ID" 2>/dev/null || echo 0)
+          [[ "$LATEST_BUILD_NUMBER" =~ ^[0-9]+$ ]] || LATEST_BUILD_NUMBER=0
+          NEW_BUILD_NUMBER=$((LATEST_BUILD_NUMBER + 1))
+          # project.yml pins CURRENT_PROJECT_VERSION ("1") and Info.plist reads CFBundleVersion from it.
+          # project.yml has no VERSIONING_SYSTEM, so agvtool can't be used; rewrite the value in the
+          # CI checkout only (not committed) before XcodeGen generates the project.
+          grep -q 'CURRENT_PROJECT_VERSION:' project.yml || { echo "CURRENT_PROJECT_VERSION not found in project.yml"; exit 1; }
+          sed -i '' -E "s/(CURRENT_PROJECT_VERSION:[[:space:]]*)\"?[0-9]+\"?/\1\"${NEW_BUILD_NUMBER}\"/" project.yml
+          grep 'CURRENT_PROJECT_VERSION:' project.yml
+          echo "Build number set to $NEW_BUILD_NUMBER"
+
+      - name: Generate Xcode project
+        script: |
+          cd "$CM_BUILD_DIR"
+          xcodegen generate
+
+      - name: Resolve Swift packages
+        script: |
+          cd "$CM_BUILD_DIR"
+          xcodebuild -resolvePackageDependencies -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME"
+
+      - name: Set up code signing settings on Xcode project
+        script: xcode-project use-profiles
+
+      - name: Build signed .ipa
+        script: |
+          cd "$CM_BUILD_DIR"
+          xcode-project build-ipa \
+            --project "$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME"
+
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
