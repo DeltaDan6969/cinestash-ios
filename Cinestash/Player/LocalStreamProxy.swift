@@ -27,10 +27,9 @@ final class LocalStreamProxy {
     func localURL(for request: PlaybackRequest) async throws -> URL {
         let port = try await ensureStarted()
         let token = UUID().uuidString
-        lock.lock()
-        routes[token] = Route(upstream: request.url, headers: request.headers, planner: request.planner,
-                              contentType: VideoFormats.mimeType(request.fileName))
-        lock.unlock()
+        let route = Route(upstream: request.url, headers: request.headers, planner: request.planner,
+                          contentType: VideoFormats.mimeType(request.fileName))
+        lock.withLock { routes[token] = route }
         // Keep the real extension so players can guess the container.
         let ext = VideoFormats.ext(request.fileName)
         return URL(string: "http://127.0.0.1:\(port)/stream/\(token)/video.\(ext.isEmpty ? "bin" : ext)")!
@@ -39,9 +38,7 @@ final class LocalStreamProxy {
     /// Registers a one-shot OAuth redirect handler and returns the redirect URI to give the provider.
     func oauthCallbackURL(name: String, handler: @escaping (URL) -> Void) async throws -> URL {
         let port = try await ensureStarted()
-        lock.lock()
-        callbacks[name] = handler
-        lock.unlock()
+        lock.withLock { callbacks[name] = handler }
         return URL(string: "http://127.0.0.1:\(port)/oauth/\(name)")!
     }
 
@@ -49,9 +46,8 @@ final class LocalStreamProxy {
     static let preferredPort: UInt16 = 53682
 
     private func ensureStarted() async throws -> UInt16 {
-        lock.lock()
-        if listener != nil, port != 0 { let p = port; lock.unlock(); return p }
-        lock.unlock()
+        let running: UInt16? = lock.withLock { listener != nil && port != 0 ? port : nil }
+        if let running { return running }
 
         let started: (NWListener, UInt16)
         do {
@@ -59,10 +55,10 @@ final class LocalStreamProxy {
         } catch {
             started = try await startListener(port: .any)
         }
-        lock.lock()
-        self.listener = started.0
-        self.port = started.1
-        lock.unlock()
+        lock.withLock {
+            self.listener = started.0
+            self.port = started.1
+        }
         return started.1
     }
 
@@ -75,20 +71,19 @@ final class LocalStreamProxy {
             self?.handle(connection)
         }
         let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
-            var resumed = false
+            // All state updates arrive on `queue`, so this flag is only touched there.
+            let once = ResumeOnce()
             listener.stateUpdateHandler = { [weak self] state in
                 switch state {
                 case .ready:
-                    guard !resumed else { return }
-                    resumed = true
+                    guard once.claim() else { return }
                     continuation.resume(returning: listener.port?.rawValue ?? 0)
                 case .failed(let error):
                     listener.cancel()
-                    guard !resumed else { self?.reset(); return }
-                    resumed = true
+                    guard once.claim() else { self?.reset(); return }
                     continuation.resume(throwing: error)
                 case .cancelled:
-                    if resumed { self?.reset() }
+                    if once.isClaimed { self?.reset() }
                 default:
                     break
                 }
@@ -196,6 +191,22 @@ final class LocalStreamProxy {
         connection.send(content: Data(head.utf8), isComplete: true, completion: .contentProcessed { _ in
             connection.cancel()
         })
+    }
+}
+
+/// Thread-safe "only the first caller wins" flag for resuming a continuation once.
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    var isClaimed: Bool { lock.withLock { claimed } }
+
+    func claim() -> Bool {
+        lock.withLock {
+            if claimed { return false }
+            claimed = true
+            return true
+        }
     }
 }
 
