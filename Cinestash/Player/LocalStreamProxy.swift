@@ -1,0 +1,291 @@
+import Foundation
+import Network
+
+/// A tiny HTTP server on 127.0.0.1. It:
+///  - forwards player range requests to cloud URLs, adding auth headers
+///    (Google Drive, WebDAV, Box) so files stream without downloading first;
+///  - runs source-specific plans that rewrite bytes on the way (MEGA decryption);
+///  - receives OAuth redirects for providers that only allow loopback redirect URIs (Box).
+final class LocalStreamProxy {
+    static let shared = LocalStreamProxy()
+
+    private struct Route {
+        let upstream: URL
+        let headers: (() async throws -> [String: String])?
+        let planner: ((String?) async throws -> ProxyPlan)?
+        let contentType: String?
+    }
+
+    private let queue = DispatchQueue(label: "cinestash.proxy")
+    private let lock = NSLock()
+    private var listener: NWListener?
+    private var port: UInt16 = 0
+    private var routes: [String: Route] = [:]
+    private var callbacks: [String: (URL) -> Void] = [:]
+
+    /// Returns a local URL that serves `request`'s bytes.
+    func localURL(for request: PlaybackRequest) async throws -> URL {
+        let port = try await ensureStarted()
+        let token = UUID().uuidString
+        lock.lock()
+        routes[token] = Route(upstream: request.url, headers: request.headers, planner: request.planner,
+                              contentType: VideoFormats.mimeType(request.fileName))
+        lock.unlock()
+        // Keep the real extension so players can guess the container.
+        let ext = VideoFormats.ext(request.fileName)
+        return URL(string: "http://127.0.0.1:\(port)/stream/\(token)/video.\(ext.isEmpty ? "bin" : ext)")!
+    }
+
+    /// Registers a one-shot OAuth redirect handler and returns the redirect URI to give the provider.
+    func oauthCallbackURL(name: String, handler: @escaping (URL) -> Void) async throws -> URL {
+        let port = try await ensureStarted()
+        lock.lock()
+        callbacks[name] = handler
+        lock.unlock()
+        return URL(string: "http://127.0.0.1:\(port)/oauth/\(name)")!
+    }
+
+    /// Preferred port, so loopback OAuth redirect URIs stay the same between launches.
+    static let preferredPort: UInt16 = 53682
+
+    private func ensureStarted() async throws -> UInt16 {
+        lock.lock()
+        if listener != nil, port != 0 { let p = port; lock.unlock(); return p }
+        lock.unlock()
+
+        let started: (NWListener, UInt16)
+        do {
+            started = try await startListener(port: NWEndpoint.Port(rawValue: Self.preferredPort)!)
+        } catch {
+            started = try await startListener(port: .any)
+        }
+        lock.lock()
+        self.listener = started.0
+        self.port = started.1
+        lock.unlock()
+        return started.1
+    }
+
+    private func startListener(port requested: NWEndpoint.Port) async throws -> (NWListener, UInt16) {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: requested)
+        params.allowLocalEndpointReuse = true
+        let listener = try NWListener(using: params)
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handle(connection)
+        }
+        let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+            var resumed = false
+            listener.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready:
+                    guard !resumed else { return }
+                    resumed = true
+                    continuation.resume(returning: listener.port?.rawValue ?? 0)
+                case .failed(let error):
+                    listener.cancel()
+                    guard !resumed else { self?.reset(); return }
+                    resumed = true
+                    continuation.resume(throwing: error)
+                case .cancelled:
+                    if resumed { self?.reset() }
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        return (listener, port)
+    }
+
+    private func reset() {
+        lock.lock()
+        listener = nil
+        port = 0
+        lock.unlock()
+    }
+
+    // MARK: Connections
+
+    private func handle(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        readHead(connection, buffer: Data())
+    }
+
+    private func readHead(_ connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, isComplete, error in
+            guard let self else { connection.cancel(); return }
+            var buffer = buffer
+            if let data { buffer.append(data) }
+            if let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                let head = String(decoding: buffer[buffer.startIndex..<end.lowerBound], as: UTF8.self)
+                self.respond(to: head, on: connection)
+            } else if error != nil || isComplete || buffer.count > 64 * 1024 {
+                connection.cancel()
+            } else {
+                self.readHead(connection, buffer: buffer)
+            }
+        }
+    }
+
+    private func respond(to head: String, on connection: NWConnection) {
+        let lines = head.components(separatedBy: "\r\n")
+        let parts = (lines.first ?? "").split(separator: " ")
+        guard parts.count >= 2 else { return send(connection, ProxyResponse.head(status: 400, contentLength: 0)) }
+        let method = String(parts[0]).uppercased()
+        let target = String(parts[1])
+        let pathParts = target.split(separator: "?", maxSplits: 1)[0].split(separator: "/")
+
+        if pathParts.count == 2, pathParts[0] == "oauth" {
+            return handleOAuth(name: String(pathParts[1]), target: target, on: connection)
+        }
+
+        guard method == "GET" || method == "HEAD", pathParts.count >= 2, pathParts[0] == "stream" else {
+            return send(connection, ProxyResponse.head(status: 404, contentLength: 0))
+        }
+        lock.lock()
+        let route = routes[String(pathParts[1])]
+        lock.unlock()
+        guard let route else { return send(connection, ProxyResponse.head(status: 404, contentLength: 0)) }
+
+        var incoming: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            incoming[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+
+        Task {
+            do {
+                if let planner = route.planner {
+                    let plan = try await planner(incoming["range"])
+                    guard method == "GET", let request = plan.request else {
+                        return self.send(connection, plan.responseHead ?? ProxyResponse.head(status: 200, contentLength: 0))
+                    }
+                    StreamForwarder(connection: connection, contentType: route.contentType,
+                                    fixedHead: plan.responseHead, transform: plan.transform).start(request)
+                    return
+                }
+                var request = URLRequest(url: route.upstream)
+                request.httpMethod = method
+                if let range = incoming["range"] { request.setValue(range, forHTTPHeaderField: "Range") }
+                if let headers = route.headers {
+                    for (k, v) in try await headers() { request.setValue(v, forHTTPHeaderField: k) }
+                }
+                StreamForwarder(connection: connection, contentType: route.contentType,
+                                fixedHead: nil, transform: nil).start(request)
+            } catch {
+                self.send(connection, ProxyResponse.head(status: 502, contentLength: 0))
+            }
+        }
+    }
+
+    private func handleOAuth(name: String, target: String, on connection: NWConnection) {
+        lock.lock()
+        let handler = callbacks.removeValue(forKey: name)
+        lock.unlock()
+        if let handler, let url = URL(string: "http://127.0.0.1\(target)") { handler(url) }
+        let body = Data("<html><body style='font-family:-apple-system;text-align:center;padding-top:40px'>Signed in. You can return to Cinestash.</body></html>".utf8)
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(head.utf8) + body, isComplete: true, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private func send(_ connection: NWConnection, _ head: String) {
+        connection.send(content: Data(head.utf8), isComplete: true, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+}
+
+/// Pipes one upstream URLSession response into one local connection, with backpressure.
+private final class StreamForwarder: NSObject, URLSessionDataDelegate {
+    private let connection: NWConnection
+    private let contentType: String?
+    private let fixedHead: String?
+    private let transform: StreamTransform?
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+
+    init(connection: NWConnection, contentType: String?, fixedHead: String?, transform: StreamTransform?) {
+        self.connection = connection
+        self.contentType = contentType
+        self.fixedHead = fixedHead
+        self.transform = transform
+    }
+
+    func start(_ request: URLRequest) {
+        let delegateQueue = OperationQueue()
+        delegateQueue.maxConcurrentOperationCount = 1
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 60
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // The session retains this delegate until it's invalidated in didCompleteWithError.
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: delegateQueue)
+        self.session = session
+        let task = session.dataTask(with: request)
+        self.task = task
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled: self?.task?.cancel()
+            default: break
+            }
+        }
+        task.resume()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            return
+        }
+        let head: String
+        if let fixedHead {
+            guard (200..<300).contains(http.statusCode) else {
+                // Upstream refused (expired link, quota exceeded…): tell the player.
+                connection.send(content: Data(ProxyResponse.head(status: 502, contentLength: 0).utf8), isComplete: true,
+                                completion: .contentProcessed { [connection] _ in connection.cancel() })
+                completionHandler(.cancel)
+                return
+            }
+            head = fixedHead
+        } else {
+            var h = "HTTP/1.1 \(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))\r\n"
+            for name in ["Content-Length", "Content-Range", "Last-Modified", "ETag"] {
+                if let value = http.value(forHTTPHeaderField: name) { h += "\(name): \(value)\r\n" }
+            }
+            let upstreamType = http.value(forHTTPHeaderField: "Content-Type")
+            var type = upstreamType ?? "application/octet-stream"
+            if let contentType, upstreamType == nil || type.contains("octet-stream") || type.contains("binary") {
+                type = contentType
+            }
+            h += "Content-Type: \(type)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+            head = h
+        }
+        connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] error in
+            if error != nil { self?.task?.cancel() }
+        })
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let out = transform?.process(data) ?? data
+        guard !out.isEmpty else { return }
+        // Pause the download until the player has consumed this chunk.
+        dataTask.suspend()
+        connection.send(content: out, completion: .contentProcessed { error in
+            if error != nil { dataTask.cancel() } else { dataTask.resume() }
+        })
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let connection = self.connection
+        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+        session.finishTasksAndInvalidate()
+        self.session = nil
+    }
+}

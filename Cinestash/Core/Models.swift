@@ -1,0 +1,266 @@
+import Foundation
+import SwiftData
+
+enum SourceKind: String, Codable, CaseIterable, Identifiable {
+    case files, googleDrive, dropbox, oneDrive, box, mega, s3, webDAV
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .files: return "Files & iCloud Drive"
+        case .googleDrive: return "Google Drive"
+        case .dropbox: return "Dropbox"
+        case .oneDrive: return "OneDrive"
+        case .box: return "Box"
+        case .mega: return "MEGA"
+        case .s3: return "S3-compatible storage"
+        case .webDAV: return "WebDAV"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .files: return "folder.fill"
+        case .googleDrive: return "triangle.fill"
+        case .dropbox: return "shippingbox.fill"
+        case .oneDrive: return "cloud.fill"
+        case .box: return "archivebox.fill"
+        case .mega: return "lock.icloud.fill"
+        case .s3: return "cylinder.split.1x2.fill"
+        case .webDAV: return "server.rack"
+        }
+    }
+
+    /// Nil when the provider can be used; otherwise why not.
+    var unavailableReason: String? {
+        switch self {
+        case .files, .webDAV, .mega, .s3: return nil
+        case .box:
+            return AppConfig.boxClientID == nil || AppConfig.boxClientSecret == nil
+                ? "Set BOX_CLIENT_ID and BOX_CLIENT_SECRET in Config/Secrets.xcconfig" : nil
+        case .googleDrive: return AppConfig.googleClientID == nil ? "Set GOOGLE_CLIENT_ID in Config/Secrets.xcconfig" : nil
+        case .dropbox: return AppConfig.dropboxAppKey == nil ? "Set DROPBOX_APP_KEY in Config/Secrets.xcconfig" : nil
+        case .oneDrive: return AppConfig.microsoftClientID == nil ? "Set MICROSOFT_CLIENT_ID in Config/Secrets.xcconfig" : nil
+        }
+    }
+}
+
+/// Non-secret per-account settings. Secrets (tokens, passwords) live in the Keychain.
+struct SourceConfig: Codable {
+    var bookmark: Data?
+    var webDAVURL: String?
+    /// WebDAV user name, S3 access key ID or MEGA e-mail.
+    var username: String?
+    var s3Endpoint: String?
+    var s3Region: String?
+    var s3Bucket: String?
+    var s3Prefix: String?
+    var s3PathStyle: Bool?
+}
+
+@Model
+final class SourceAccount {
+    @Attribute(.unique) var id: UUID
+    var kindRaw: String
+    var name: String
+    var detail: String
+    var configData: Data
+    var createdAt: Date
+
+    init(kind: SourceKind, name: String, detail: String = "", config: SourceConfig = SourceConfig()) {
+        self.id = UUID()
+        self.kindRaw = kind.rawValue
+        self.name = name
+        self.detail = detail
+        self.configData = (try? JSONEncoder().encode(config)) ?? Data()
+        self.createdAt = Date()
+    }
+
+    var kind: SourceKind { SourceKind(rawValue: kindRaw) ?? .files }
+
+    var config: SourceConfig {
+        get { (try? JSONDecoder().decode(SourceConfig.self, from: configData)) ?? SourceConfig() }
+        set { configData = (try? JSONEncoder().encode(newValue)) ?? Data() }
+    }
+}
+
+/// A folder the user added to the library; it gets scanned recursively.
+@Model
+final class LibraryFolder {
+    @Attribute(.unique) var id: UUID
+    var sourceID: UUID
+    var folderID: String
+    var folderName: String
+    var lastScanned: Date?
+
+    init(sourceID: UUID, folderID: String, folderName: String) {
+        self.id = UUID()
+        self.sourceID = sourceID
+        self.folderID = folderID
+        self.folderName = folderName
+    }
+}
+
+enum LibraryKind: String, Codable { case movie, episode }
+
+@Model
+final class LibraryItem {
+    @Attribute(.unique) var key: String
+    var sourceID: UUID
+    var folderID: UUID
+    var fileID: String
+    var fileName: String
+    var size: Int64
+    var kindRaw: String
+    var title: String
+    var year: Int?
+    var season: Int?
+    var episode: Int?
+    var showTitle: String?
+
+    var tmdbID: Int?
+    var overview: String?
+    var posterPath: String?
+    var backdropPath: String?
+    var episodeTitle: String?
+    var stillPath: String?
+    var metadataAttempted: Bool
+    var addedAt: Date
+
+    init(sourceID: UUID, folderID: UUID, file: RemoteItem, parsed: ParsedName) {
+        self.key = ProgressKey.make(sourceID: sourceID, fileID: file.id)
+        self.sourceID = sourceID
+        self.folderID = folderID
+        self.fileID = file.id
+        self.fileName = file.name
+        self.size = file.size ?? 0
+        self.kindRaw = parsed.kind.rawValue
+        self.title = parsed.title
+        self.year = parsed.year
+        self.season = parsed.season
+        self.episode = parsed.episode
+        self.showTitle = parsed.kind == .episode ? parsed.title : nil
+        self.metadataAttempted = false
+        self.addedAt = Date()
+    }
+
+    var kind: LibraryKind { LibraryKind(rawValue: kindRaw) ?? .movie }
+
+    /// Groups episodes of the same show.
+    var showGroupKey: String {
+        if let tmdbID { return "tmdb:\(tmdbID)" }
+        return "name:\((showTitle ?? title).lowercased())"
+    }
+
+    var displayTitle: String {
+        if kind == .episode, let season, let episode {
+            let ep = String(format: "S%02dE%02d", season, episode)
+            if let episodeTitle { return "\(ep) · \(episodeTitle)" }
+            return ep
+        }
+        return title
+    }
+
+    var remoteItem: RemoteItem {
+        RemoteItem(id: fileID, name: fileName, isFolder: false, size: size, modified: nil)
+    }
+}
+
+@Model
+final class PlaybackProgress {
+    @Attribute(.unique) var key: String
+    var sourceID: UUID
+    var fileID: String
+    var fileName: String
+    var title: String
+    var subtitle: String?
+    var artworkPath: String?
+    var position: Double
+    var duration: Double
+    var updatedAt: Date
+
+    init(key: String, sourceID: UUID, fileID: String, fileName: String, title: String) {
+        self.key = key
+        self.sourceID = sourceID
+        self.fileID = fileID
+        self.fileName = fileName
+        self.title = title
+        self.position = 0
+        self.duration = 0
+        self.updatedAt = Date()
+    }
+
+    var fraction: Double { duration > 0 ? min(1, position / duration) : 0 }
+    var isInProgress: Bool { position > 30 && (duration <= 0 || position < duration * 0.93) }
+}
+
+enum ProgressKey {
+    static func make(sourceID: UUID, fileID: String) -> String { "\(sourceID.uuidString)|\(fileID)" }
+}
+
+/// A file or folder as listed by a source.
+struct RemoteItem: Identifiable, Hashable, Codable {
+    let id: String
+    let name: String
+    let isFolder: Bool
+    let size: Int64?
+    let modified: Date?
+
+    var isVideo: Bool { !isFolder && VideoFormats.isVideo(name) }
+}
+
+/// Where to fetch the bytes of a file. Headers are re-requested for every
+/// HTTP range request, so expired OAuth tokens get refreshed mid-playback.
+struct PlaybackRequest {
+    let url: URL
+    let headers: (() async throws -> [String: String])?
+    let fileName: String
+    /// For sources that need more than headers (e.g. MEGA's encrypted files): decides,
+    /// per player range request, what to fetch and how to transform it.
+    var planner: ((_ rangeHeader: String?) async throws -> ProxyPlan)? = nil
+
+    var needsProxy: Bool { headers != nil || planner != nil }
+}
+
+enum VideoFormats {
+    /// Containers Apple's own player handles well.
+    static let native: Set<String> = ["mp4", "m4v", "mov", "m3u8", "3gp"]
+    static let all: Set<String> = native.union([
+        "mkv", "avi", "webm", "ts", "m2ts", "mts", "wmv", "flv", "mpg", "mpeg", "vob", "ogv", "divx", "rmvb", "asf", "f4v"
+    ])
+
+    static func ext(_ name: String) -> String { (name as NSString).pathExtension.lowercased() }
+    static func isVideo(_ name: String) -> Bool { all.contains(ext(name)) }
+    static func isNative(_ name: String) -> Bool { native.contains(ext(name)) }
+
+    static func mimeType(_ name: String) -> String? {
+        switch ext(name) {
+        case "mp4", "m4v": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "mkv": return "video/x-matroska"
+        case "webm": return "video/webm"
+        case "avi": return "video/x-msvideo"
+        case "ts", "m2ts", "mts": return "video/mp2t"
+        case "m3u8": return "application/vnd.apple.mpegurl"
+        default: return nil
+        }
+    }
+}
+
+enum SourceError: LocalizedError {
+    case notConfigured(String)
+    case http(Int, String)
+    case badResponse
+    case notSignedIn
+    case cancelled
+
+    var errorDescription: String? {
+        switch self {
+        case .notConfigured(let s): return s
+        case .http(let code, let body): return "Server returned \(code). \(body.prefix(200))"
+        case .badResponse: return "Unexpected response from the server."
+        case .notSignedIn: return "Not signed in. Remove the source and add it again."
+        case .cancelled: return "Cancelled."
+        }
+    }
+}

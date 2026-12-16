@@ -1,0 +1,34 @@
+import Foundation
+
+/// Values injected from Config/Secrets.xcconfig through Info.plist.
+enum AppConfig {
+    private static func value(_ key: String) -> String? {
+        guard let raw = Bundle.main.object(forInfoDictionaryKey: key) as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An unset build variable can come through literally as "$(NAME)".
+        if trimmed.isEmpty || trimmed.hasPrefix("$(") { return nil }
+        return trimmed
+    }
+
+    static var googleClientID: String? { value("CinestashGoogleClientID") }
+    static var dropboxAppKey: String? { value("CinestashDropboxAppKey") }
+    static var microsoftClientID: String? { value("CinestashMicrosoftClientID") }
+    static var boxClientID: String? { value("CinestashBoxClientID") }
+    static var boxClientSecret: String? { value("CinestashBoxClientSecret") }
+    static var bundledTMDBKey: String? { value("CinestashTMDBKey") }
+
+    static var bundleID: String { Bundle.main.bundleIdentifier ?? "com.example.cinestash" }
+
+    /// The key the user typed in Settings wins over the bundled one.
+    static var tmdbKey: String? {
+        let user = UserDefaults.standard.string(forKey: SettingsKeys.tmdbKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let user, !user.isEmpty { return user }
+        return bundledTMDBKey
+    }
+}
+
+enum SettingsKeys {
+    static let tmdbKey = "tmdbKey"
+    static let enginePreference = "enginePreference"
+}

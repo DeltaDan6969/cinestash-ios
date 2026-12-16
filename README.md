@@ -1,0 +1,112 @@
+# Cinestash
+
+A video player for iPhone and iPad that streams movies and TV shows straight from **the user's own storage**. There is no server, no hosting bill and nothing gets uploaded. Each person connects their own accounts.
+
+| Source | How it connects | Setup you need |
+|---|---|---|
+| **Files & iCloud Drive** | Folder picker: iCloud Drive, On My iPhone, USB drives, SMB shares added in Files, and any cloud app with a Files extension (Proton Drive, Sync.com, Tresorit, Synology Drive…) | None |
+| **MEGA** | E-mail and password (with 2FA), **or** a shared folder link. End-to-end encrypted: names and video are decrypted on the phone while streaming | None |
+| **WebDAV** | Built-in presets for pCloud, Yandex Disk, Koofr, Icedrive, 4shared, HiDrive, OpenDrive, Mail.ru Cloud, MagentaCLOUD, Jianguoyun, InfiniCLOUD, Hetzner Storage Box, Seafile, DriveHQ, Nextcloud/ownCloud, Synology/QNAP, `rclone serve` | None |
+| **S3-compatible** | Presets for Amazon S3, Backblaze B2, Wasabi, Cloudflare R2, Google Cloud Storage, DigitalOcean Spaces, Scaleway, iDrive e2, Storj, MinIO | None |
+| **Google Drive** | Users sign in with Google (OAuth) | A free Google client ID |
+| **Dropbox** | Users sign in with Dropbox (OAuth) | A free Dropbox app key |
+| **OneDrive** | Users sign in with Microsoft (OAuth) | A free Azure client ID |
+| **Box** | Users sign in with Box (OAuth) | A free Box client ID + secret |
+
+The "None" rows work as soon as the app builds. With `rclone serve webdav` running on a computer, Cinestash can also reach any of rclone's 70+ other backends.
+
+## Features
+
+- **Library**: add folders and Cinestash scans them, recognises movies and episodes from file names (`Show.S01E02…`, `Movie (2019)…`) and pulls posters and descriptions from TMDB.
+- **Home**: Continue Watching, Recently Added Movies, Recently Added Episodes.
+- **Movies / TV Shows**: poster grids with search; shows are grouped by season.
+- **Two playback engines**:
+  - Apple's AVPlayer for MP4/MOV/M4V: HDR, Dolby Vision, AirPlay, Picture in Picture.
+  - VLC for everything else: MKV, AVI, WebM, TS, DTS, TrueHD, AC3, PGS/ASS subtitles, with audio and subtitle track pickers.
+- **Resume** playback at the saved position on any file.
+- **Streams without downloading.** Dropbox, OneDrive and S3 give short-lived direct links. For everything else, a small HTTP server inside the app (on `127.0.0.1`) sits between the player and the cloud. It adds auth headers (Google Drive, Box, WebDAV) or decrypts MEGA's AES-CTR stream on the fly, and handles seek (byte-range) requests. Both players can then jump anywhere in a file instantly.
+- Tokens and passwords are stored in the iOS Keychain, and OAuth tokens refresh automatically, even in the middle of playback.
+
+## Run it (on a Mac)
+
+You need a Mac with **Xcode 16 or newer**.
+
+```bash
+./setup.sh
+```
+
+The script installs XcodeGen if it's missing, creates `Config/Secrets.xcconfig`, generates `Cinestash.xcodeproj` and opens it. In Xcode, pick your iPhone or a simulator and press **Run**. The first build downloads the VLC framework (~750 MB), so give it a few minutes.
+
+**Files & iCloud Drive**, **MEGA**, **WebDAV** and **S3** work right away. The cloud sign-ins below are optional: each one appears in the app once its key is filled in.
+
+To run on a real iPhone, put your Apple Developer Team ID in `CINESTASH_TEAM_ID` and use a unique bundle ID in `CINESTASH_BUNDLE_ID` (e.g. `com.yourname.cinestash`), both in `Config/Secrets.xcconfig`.
+
+## Getting the keys (all free)
+
+These keys identify **your app**, not you. Your users sign in with their own accounts and use their own storage.
+
+### Google Drive → `GOOGLE_CLIENT_ID`
+1. Go to [console.cloud.google.com](https://console.cloud.google.com), create a project and enable the **Google Drive API**.
+2. Open **OAuth consent screen**, choose *External*, then add yourself under *Test users*.
+3. Open **Credentials → Create credentials → OAuth client ID → iOS** and enter your bundle ID.
+4. Copy the client ID (`1234-abc.apps.googleusercontent.com`).
+
+> Before releasing to the public, Google has to verify apps that use the `drive.readonly` scope. Until then, up to 100 test users can sign in.
+
+### Dropbox → `DROPBOX_APP_KEY`
+1. Go to [dropbox.com/developers/apps](https://www.dropbox.com/developers/apps) and choose **Create app → Scoped access → Full Dropbox**.
+2. Under **Permissions**, tick `account_info.read`, `files.metadata.read` and `files.content.read`, then submit.
+3. Under **Settings → OAuth 2 → Redirect URIs**, add `db-<YOUR_APP_KEY>://2/token`.
+4. Copy the **App key**.
+
+### OneDrive → `MICROSOFT_CLIENT_ID`
+1. Go to [portal.azure.com](https://portal.azure.com) and open **App registrations → New registration**. Choose *Accounts in any organizational directory and personal Microsoft accounts*.
+2. Under **Authentication → Add a platform → iOS / macOS**, enter your bundle ID. This creates the redirect `msauth.<bundle id>://auth`.
+3. Under **API permissions**, add the Microsoft Graph delegated permissions `Files.Read.All`, `User.Read` and `offline_access`.
+4. Copy the **Application (client) ID**.
+
+### Box → `BOX_CLIENT_ID` + `BOX_CLIENT_SECRET`
+1. Go to [app.box.com/developers/console](https://app.box.com/developers/console) and choose **Create New App → Custom App → User Authentication (OAuth 2.0)**.
+2. Under **Configuration → OAuth 2.0 Redirect URIs**, add `http://127.0.0.1:53682/oauth/box`. Box only accepts web or loopback redirects, so the app's built-in local server receives the sign-in.
+3. Under **Application Scopes**, keep "Read all files and folders".
+4. Copy the **Client ID** and **Client Secret**. Box has no secret-free flow for mobile apps, so the secret ships inside the app, as with every Box mobile client.
+
+### Posters → `TMDB_API_KEY` (optional)
+Get a free key at [themoviedb.org](https://www.themoviedb.org/settings/api). If you leave it empty, users can paste their own key in **Settings** inside the app.
+
+## Project layout
+
+```
+Cinestash/
+  App/        App entry and tab layout
+  Core/       Data models (SwiftData), Keychain, HTTP, config
+  Sources/    One file per storage provider + OAuth (PKCE / loopback)
+    Mega/     MEGA API client, crypto (key derivation, RSA, AES-CTR) and a tiny BigUInt
+  Library/    File-name parser, TMDB client, folder scanner
+  Player/     Playback coordinator, AVPlayer, VLC player, local streaming proxy + range plans
+  UI/         SwiftUI screens
+project.yml   XcodeGen spec (generates the .xcodeproj)
+```
+
+To add another provider, implement the `MediaSource` protocol (`list(folderID:)` and `playbackRequest(for:)`) and add a case to `SourceKind`.
+
+## MEGA notes
+
+- Cinestash implements MEGA's protocol natively: login with both old and new key derivation, RSA session decryption, decrypted file names, and AES-CTR streaming with seeking. No MEGA SDK is needed.
+- Free MEGA accounts have a **transfer quota** (a few GB per day, varying by IP). When it runs out, playback stops with a clear message until the quota resets. Pro accounts have much larger quotas.
+- Files in folders others share with you show up at the top level. A few shares that use RSA-wrapped keys may not appear yet.
+
+## Notes for the App Store
+
+- VLCKit is LGPL. Shipping it in an App Store app is common (VLC itself is in the App Store), but read the LGPL obligations, e.g. offering the object files needed to relink.
+- Dolby and DTS audio decoding in VLC is a patent and licensing grey area for commercial apps. Commercial players license these codecs.
+- Don't advertise or bundle access to copyrighted content. Market the app as a player for the user's own files.
+
+## Ideas for next steps
+
+- An Apple TV (tvOS) version: the SwiftUI screens and `TVVLCKit` are mostly ready for it.
+- SMB/NFS clients built into the app (for example the AMSMB2 package), Plex and Jellyfin servers.
+- MEGA public *file* links, plus shares that use RSA-wrapped keys.
+- External subtitle files (`.srt` next to the video) and OpenSubtitles search.
+- Syncing watch progress across devices with CloudKit.
+- Trakt scrobbling.
