@@ -10,6 +10,11 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.openSubtitlesUser) private var openSubtitlesUser = ""
     @AppStorage(SettingsKeys.subtitleLanguages) private var subtitleLanguages = "en"
     @State private var openSubtitlesPassword = Keychain.get(String.self, for: "opensubtitles.password") ?? ""
+    @AppStorage(SettingsKeys.iCloudSync) private var iCloudSync = true
+    @AppStorage(SettingsKeys.appLock) private var appLockEnabled = false
+    @EnvironmentObject private var trakt: TraktService
+    @EnvironmentObject private var lock: AppLock
+    @State private var reports = Diagnostics.reports()
     var isSheet = false
     @Environment(\.dismiss) private var dismiss
 
@@ -62,6 +67,89 @@ struct SettingsView: View {
                     Text("Posters and descriptions come from themoviedb.org. Get a free API key at themoviedb.org → Settings → API.")
                 }
 
+                Section {
+                    Toggle("Sync Watch Progress with iCloud", isOn: $iCloudSync)
+                        .onChange(of: iCloudSync) { _, on in if on { AppServices.shared.sync.pushAll(); AppServices.shared.sync.pull() } }
+                    if FileManager.default.ubiquityIdentityToken == nil {
+                        Text("Sign in to iCloud in the Settings app to sync between your devices.")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
+                } header: {
+                    Text("Sync")
+                } footer: {
+                    Text("Keeps Continue Watching and watched marks the same on your iPhone and iPad. Add the same sources on each device.")
+                }
+
+                Section {
+                    if trakt.isConnected {
+                        LabeledContent("Connected", value: trakt.username ?? "Trakt")
+                        Button("Import Watched History") { Task { await trakt.importWatched() } }
+                        Button("Disconnect Trakt", role: .destructive) { trakt.disconnect() }
+                    } else if let code = trakt.pendingCode {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Go to \(code.verification_url) and enter:").font(.subheadline)
+                            Text(code.user_code).font(.system(.title, design: .monospaced).bold()).textSelection(.enabled)
+                            HStack {
+                                if let url = URL(string: code.verification_url) { Link("Open Trakt", destination: url) }
+                                Spacer()
+                                Button("Copy Code") { UIPasteboard.general.string = code.user_code }
+                                Button("Cancel") { trakt.cancelConnect() }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    } else {
+                        Button("Connect Trakt") { Task { await trakt.connect() } }
+                            .disabled(!trakt.isConfigured)
+                    }
+                    if let status = trakt.status { Text(status).font(.footnote).foregroundStyle(.secondary) }
+                } header: {
+                    Text("Trakt")
+                } footer: {
+                    Text(trakt.isConfigured
+                         ? "Tracks what you watch on trakt.tv and imports what you've already seen."
+                         : "This build has no Trakt app keys. Set TRAKT_CLIENT_ID and TRAKT_CLIENT_SECRET to enable it.")
+                }
+
+                Section {
+                    Toggle("Require \(AppLock.biometryName)", isOn: Binding(
+                        get: { appLockEnabled },
+                        set: { on in
+                            if on {
+                                Task { if await lock.verifyBeforeEnabling() { appLockEnabled = true } }
+                            } else {
+                                appLockEnabled = false
+                            }
+                        }))
+                } header: {
+                    Text("Privacy")
+                } footer: {
+                    Text("Locks Cinestash whenever you leave the app.")
+                }
+
+                Section("Storage") {
+                    NavigationLink { DownloadsView() } label: { Label("Downloads", systemImage: "arrow.down.circle") }
+                }
+
+                Section {
+                    if reports.isEmpty {
+                        Text("No crash reports. 🎉").foregroundStyle(.secondary)
+                    } else {
+                        ForEach(reports, id: \.self) { url in
+                            ShareLink(item: url) {
+                                Label(url.deletingPathExtension().lastPathComponent, systemImage: "doc.text")
+                            }
+                        }
+                        Button("Delete Reports", role: .destructive) {
+                            Diagnostics.deleteAll()
+                            reports = []
+                        }
+                    }
+                } header: {
+                    Text("Crash Reports")
+                } footer: {
+                    Text("iOS collects crash and freeze reports privately on this device. Tap one to share it with the developer.")
+                }
+
                 Section("About") {
                     HStack(spacing: 14) {
                         Image("Logo")
@@ -74,6 +162,9 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                    if let url = AppConfig.privacyPolicyURL {
+                        Link("Privacy Policy", destination: url)
+                    }
                     LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
                     Text("Cinestash streams directly from your own storage. Nothing is uploaded anywhere and there is no Cinestash server.")
                         .font(.footnote).foregroundStyle(.secondary)

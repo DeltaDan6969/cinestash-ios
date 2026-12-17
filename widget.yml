@@ -1,0 +1,32 @@
+# Home Screen widget. Included only when CINESTASH_WIDGET=YES (see README → Widget),
+# because it needs its own provisioning profile and an App Group.
+targets:
+  Cinestash:
+    dependencies:
+      - target: CinestashWidget
+  CinestashWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: CinestashWidget
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(CINESTASH_BUNDLE_ID).widget
+        DEVELOPMENT_TEAM: $(CINESTASH_TEAM_ID)
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: CinestashWidget/CinestashWidget.entitlements
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SKIP_INSTALL: YES
+    info:
+      path: CinestashWidget/Info.plist
+      properties:
+        CFBundleDisplayName: Cinestash
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CinestashAppGroup: $(CINESTASH_APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension

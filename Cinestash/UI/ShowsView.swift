@@ -201,6 +201,7 @@ struct ShowDetailView: View {
                     Button("Mark Season \(season) as Watched", systemImage: "checkmark.circle") {
                         playback.setWatched(eps.filter { ($0.season ?? 0) == season }, true)
                     }
+                    DownloadMenu(items: eps.filter { ($0.season ?? 0) == season })
                     Button("Fix Match…", systemImage: "wand.and.stars") { showFixMatch = true }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
@@ -239,7 +240,10 @@ struct EpisodeRow: View {
                         Image(systemName: "play.circle.fill").font(.title).foregroundStyle(.white.opacity(0.85)).shadow(radius: 4)
                     }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(episode.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    HStack(spacing: 6) {
+                        Text(episode.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(2)
+                        DownloadBadge(key: episode.key).font(.caption)
+                    }
                     HStack(spacing: 6) {
                         if let date = episode.releaseDate { Text(date.formatted(date: .abbreviated, time: .omitted)) }
                         if let p = progress, p.isInProgress, !watched, p.duration > 0 { Text(Format.remaining(seconds: p.remaining)) }
@@ -256,6 +260,7 @@ struct EpisodeRow: View {
         .buttonStyle(.plain)
         .contextMenu {
             WatchedMenu(items: [episode], watched: watched)
+            DownloadMenu(items: [episode])
             Button("Play from Start", systemImage: "backward.end.fill") { playback.play(episode.playable(), fromStart: true) }
         }
     }

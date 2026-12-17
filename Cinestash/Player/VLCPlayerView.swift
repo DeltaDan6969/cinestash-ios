@@ -63,6 +63,8 @@ final class VLCPlayerModel: ObservableObject {
 
     /// Downloads a subtitle file sitting next to the video (set by the coordinator).
     var loadSidecar: ((RemoteItem) async -> URL?)?
+    /// Called once when playback stops, with the final position and duration.
+    var onEnded: ((Double, Double) -> Void)?
 
     private let url: URL
     private var resumeAt: Double
@@ -386,6 +388,7 @@ final class VLCPlayerModel: ObservableObject {
         timer?.invalidate()
         timer = nil
         if position > 0 { onProgress(position, duration) }
+        onEnded?(position, duration)
         // Stopping VLC can take a moment; do it off the main thread so closing is instant.
         let box = self.box
         vlcQueue.async {

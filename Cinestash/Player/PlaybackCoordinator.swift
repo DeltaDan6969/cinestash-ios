@@ -63,6 +63,12 @@ final class PlaybackCoordinator: ObservableObject {
     private let registry: SourceRegistry
     private let context: ModelContext
 
+    /// Hooks for sync, Trakt, downloads and the widget (set by AppServices).
+    var onProgressSaved: ((PlaybackProgress) -> Void)?
+    var onWatchedChanged: (([LibraryItem], Bool) -> Void)?
+    var onPlaybackEnded: ((PlayableItem, Double, Double) -> Void)?
+    var localFile: ((String) -> URL?)?
+
     init(registry: SourceRegistry, context: ModelContext) {
         self.registry = registry
         self.context = context
@@ -74,13 +80,18 @@ final class PlaybackCoordinator: ObservableObject {
         Task {
             defer { isPreparing = false }
             do {
-                let source = try registry.source(id: item.sourceID)
-                let request = try await source.playbackRequest(for: item.file)
                 let url: URL
-                if !request.needsProxy {
-                    url = request.url
+                if let downloaded = localFile?(item.progressKey) {
+                    // Saved on the device: plays offline, no cloud needed.
+                    url = downloaded
                 } else {
-                    url = try await LocalStreamProxy.shared.localURL(for: request)
+                    let source = try registry.source(id: item.sourceID)
+                    let request = try await source.playbackRequest(for: item.file)
+                    if request.needsProxy {
+                        url = try await LocalStreamProxy.shared.localURL(for: request)
+                    } else {
+                        url = request.url
+                    }
                 }
                 let progress = progressRecord(for: item)
                 let resume = fromStart || progress.isWatched ? 0 : (progress.isInProgress ? progress.position : 0)
@@ -146,7 +157,7 @@ final class PlaybackCoordinator: ObservableObject {
         }
         guard let data = try? await HTTP.send(URLRequest(url: url)) else { return nil }
         let target = FileManager.default.temporaryDirectory
-            .appendingPathComponent("sidecar-\(abs(file.id.hashValue))-\(file.name)")
+            .appendingPathComponent("sidecar-\(UUID().uuidString)-\(file.name)")
         guard (try? data.write(to: target)) != nil else { return nil }
         return target
     }
@@ -178,6 +189,18 @@ final class PlaybackCoordinator: ObservableObject {
         if duration > 0, position >= duration * 0.93 { record.watched = true }
         record.updatedAt = Date()
         try? context.save()
+        onProgressSaved?(record)
+    }
+
+    /// Called once when a player closes (or moves to the next episode).
+    func playbackEnded(_ item: PlayableItem, position: Double, duration: Double) {
+        onPlaybackEnded?(item, position, duration)
+    }
+
+    /// Plays a library item by its key (widget, Siri).
+    func play(libraryKey key: String) {
+        guard let item = libraryItem(key: key) else { return }
+        play(item.playable())
     }
 
     /// Marks library items watched or unwatched by hand.
@@ -186,9 +209,11 @@ final class PlaybackCoordinator: ObservableObject {
             let record = progressRecord(for: item.playable())
             record.watched = watched
             record.position = 0
-            if watched { record.updatedAt = Date() }
+            record.updatedAt = Date()
+            onProgressSaved?(record)
         }
         try? context.save()
+        onWatchedChanged?(items, watched)
     }
 
     // MARK: Presentation
@@ -205,12 +230,15 @@ final class PlaybackCoordinator: ObservableObject {
 
         let controller: UIViewController
         if useNative {
-            controller = NativePlayerController(url: url, session: session, resumeAt: resumeAt,
+            let native = NativePlayerController(url: url, session: session, resumeAt: resumeAt,
                                                 onProgress: onProgress, onPlayNext: onPlayNext)
+            native.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
+            controller = native
         } else {
             let model = VLCPlayerModel(url: url, session: session, resumeAt: resumeAt,
                                        onProgress: onProgress, onPlayNext: onPlayNext)
             model.loadSidecar = { [weak self] file in await self?.localSubtitle(file, sourceID: item.sourceID) }
+            model.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
             let host = UIHostingController(rootView: VLCPlayerScreen(model: model, title: item.title))
             host.view.backgroundColor = .black
             controller = host
@@ -242,6 +270,8 @@ final class NativePlayerController: AVPlayerViewController {
     private var introSkipped = false
     private var nextCancelled = false
     private var advanced = false
+    private var ended = false
+    var onEnded: ((Double, Double) -> Void)?
 
     init(url: URL, session: PlayerSession, resumeAt: Double,
          onProgress: @escaping (Double, Double) -> Void, onPlayNext: @escaping (PlayableItem) -> Void) {
@@ -352,6 +382,7 @@ final class NativePlayerController: AVPlayerViewController {
         guard !advanced else { return }
         advanced = true
         report()
+        reportEnded()
         onPlayNext(next)
     }
 
@@ -362,10 +393,18 @@ final class NativePlayerController: AVPlayerViewController {
         onProgress(position, duration.isFinite ? duration : 0)
     }
 
+    private func reportEnded() {
+        guard !ended, let player, let item = player.currentItem else { return }
+        ended = true
+        let duration = item.duration.seconds
+        onEnded?(player.currentTime().seconds, duration.isFinite ? duration : 0)
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         guard isBeingDismissed else { return }
         report()
+        reportEnded()
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         timeObserver = nil

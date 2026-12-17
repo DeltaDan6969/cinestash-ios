@@ -31,6 +31,11 @@ struct SourcesView: View {
                     }
                     Button { showingAdd = true } label: { Label("Add Source", systemImage: "plus") }
                 }
+                Section {
+                    NavigationLink { DownloadsView() } label: {
+                        Label("Downloads", systemImage: "arrow.down.circle")
+                    }
+                }
                 if !folders.isEmpty {
                     Section {
                         ForEach(folders) { folder in

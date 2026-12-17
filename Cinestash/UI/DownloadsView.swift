@@ -1,0 +1,173 @@
+import SwiftUI
+import SwiftData
+
+struct DownloadsView: View {
+    @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var playback: PlaybackCoordinator
+    @Query(sort: \DownloadRecord.createdAt, order: .reverse) private var records: [DownloadRecord]
+    @State private var confirmDeleteAll = false
+
+    private var active: [DownloadRecord] { records.filter { $0.state == .downloading || $0.state == .queued } }
+    private var done: [DownloadRecord] { records.filter { $0.state == .done } }
+    private var failed: [DownloadRecord] { records.filter { $0.state == .failed } }
+
+    var body: some View {
+        List {
+            Section {
+                let used = ByteCountFormatter.string(fromByteCount: downloads.usedBytes, countStyle: .file)
+                let free = ByteCountFormatter.string(fromByteCount: downloads.freeBytes, countStyle: .file)
+                LabeledContent("Used by downloads", value: used)
+                LabeledContent("Free on this device", value: free)
+            } footer: {
+                Text("Downloaded videos play without internet. Downloads continue briefly in the background and resume when you open Cinestash again.")
+            }
+            if !active.isEmpty {
+                Section("Downloading") {
+                    ForEach(active) { record in
+                        HStack(spacing: 12) {
+                            thumb(record)
+                            VStack(alignment: .leading, spacing: 6) {
+                                title(record)
+                                if record.state == .queued {
+                                    Text("Waiting…").font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    ProgressView(value: downloads.progress[record.key] ?? 0).tint(.orange)
+                                }
+                            }
+                            Button { downloads.cancel(record.key) } label: {
+                                Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Cancel download")
+                        }
+                    }
+                }
+            }
+            if !failed.isEmpty {
+                Section("Failed") {
+                    ForEach(failed) { record in
+                        HStack(spacing: 12) {
+                            thumb(record)
+                            VStack(alignment: .leading, spacing: 4) {
+                                title(record)
+                                Text(record.errorMessage ?? "Download failed.").font(.caption).foregroundStyle(.orange).lineLimit(2)
+                            }
+                        }
+                        .swipeActions {
+                            Button("Remove", role: .destructive) { downloads.delete(record.key) }
+                            Button("Retry") { retry(record) }.tint(.orange)
+                        }
+                    }
+                }
+            }
+            if !done.isEmpty {
+                Section("On This Device") {
+                    ForEach(done) { record in
+                        Button {
+                            playback.play(PlayableItem(sourceID: record.sourceID,
+                                                       file: RemoteItem(id: record.fileID, name: record.fileName, isFolder: false,
+                                                                        size: record.bytes, modified: nil),
+                                                       title: record.title, subtitle: record.subtitle, artworkPath: record.artworkPath))
+                        } label: {
+                            HStack(spacing: 12) {
+                                thumb(record)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    title(record)
+                                    Text(ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(.orange)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions { Button("Delete", role: .destructive) { downloads.delete(record.key) } }
+                    }
+                }
+            }
+        }
+        .overlay {
+            if records.isEmpty {
+                EmptyStateView(symbol: "arrow.down.circle", title: "No downloads",
+                               message: "Use the Download button on a movie, or long-press an episode, to save it for offline viewing.")
+            }
+        }
+        .navigationTitle("Downloads")
+        .toolbar {
+            if !records.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Delete All", role: .destructive) { confirmDeleteAll = true }
+                }
+            }
+        }
+        .confirmationDialog("Delete all downloads?", isPresented: $confirmDeleteAll, titleVisibility: .visible) {
+            Button("Delete All", role: .destructive) { downloads.deleteAll() }
+        }
+    }
+
+    private func retry(_ record: DownloadRecord) {
+        let key = record.key
+        let context = record.modelContext
+        if let item = try? context?.fetch(FetchDescriptor<LibraryItem>(predicate: #Predicate<LibraryItem> { $0.key == key })).first {
+            downloads.download([item])
+        }
+    }
+
+    private func thumb(_ record: DownloadRecord) -> some View {
+        Artwork(path: record.artworkPath, size: "w185")
+            .frame(width: 44, height: 66)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func title(_ record: DownloadRecord) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(record.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            if let subtitle = record.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+        }
+    }
+}
+
+/// Download / remove menu entries for library items.
+struct DownloadMenu: View {
+    let items: [LibraryItem]
+    @EnvironmentObject private var downloads: DownloadManager
+
+    var body: some View {
+        let _ = downloads.revision
+        let states = items.map { downloads.state(of: $0.key) }
+        if items.count == 1, let state = states.first! {
+            switch state {
+            case .done:
+                Button("Remove Download", systemImage: "trash") { downloads.delete(items[0].key) }
+            case .downloading, .queued:
+                Button("Cancel Download", systemImage: "xmark.circle") { downloads.cancel(items[0].key) }
+            case .failed:
+                Button("Retry Download", systemImage: "arrow.clockwise") { downloads.download(items) }
+            }
+        } else {
+            Button(items.count == 1 ? "Download" : "Download \(items.count) Episodes", systemImage: "arrow.down.circle") {
+                downloads.download(items)
+            }
+        }
+    }
+}
+
+/// Small badge showing a download's state.
+struct DownloadBadge: View {
+    let key: String
+    @EnvironmentObject private var downloads: DownloadManager
+
+    var body: some View {
+        let _ = downloads.revision
+        switch downloads.state(of: key) {
+        case .done:
+            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.orange)
+        case .downloading:
+            ProgressView(value: downloads.progress[key] ?? 0).progressViewStyle(.circular).controlSize(.mini).tint(.orange)
+        case .queued:
+            Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
+        default:
+            EmptyView()
+        }
+    }
+}

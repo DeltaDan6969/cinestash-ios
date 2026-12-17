@@ -17,6 +17,11 @@ enum AppConfig {
     static var boxClientSecret: String? { value("CinestashBoxClientSecret") }
     static var bundledTMDBKey: String? { value("CinestashTMDBKey") }
 
+    static var traktClientID: String? { value("CinestashTraktClientID") }
+    static var traktClientSecret: String? { value("CinestashTraktClientSecret") }
+    static var appGroup: String? { value("CinestashAppGroup") }
+    static var privacyPolicyURL: URL? { value("CinestashPrivacyURL").flatMap(URL.init(string:)) }
+
     /// OpenSubtitles API key: typed in Settings, or bundled at build time.
     static var openSubtitlesKey: String? {
         let user = UserDefaults.standard.string(forKey: SettingsKeys.openSubtitlesKey)?
@@ -46,4 +51,6 @@ enum SettingsKeys {
     static let subtitleScale = "subtitleScale"
     static let autoPlayNext = "autoPlayNext"
     static let skipIntroSeconds = "skipIntroSeconds"
+    static let iCloudSync = "iCloudSync"
+    static let appLock = "appLock"
 }

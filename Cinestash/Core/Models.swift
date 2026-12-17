@@ -179,6 +179,13 @@ final class LibraryItem {
         set { subtitleData = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue) }
     }
 
+    /// Identifies the same movie/episode across devices (source IDs differ per device).
+    var syncID: String {
+        if kind == .movie, let tmdbID { return "m:\(tmdbID)" }
+        if kind == .episode, let tmdbID, let season, let episode { return "e:\(tmdbID):\(season):\(episode)" }
+        return "f:" + fileName.lowercased()
+    }
+
     var genreList: [String] {
         (genres ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
@@ -235,6 +242,46 @@ final class PlaybackProgress {
     var isInProgress: Bool { position > 30 && (duration <= 0 || position < duration * 0.93) }
     var isWatched: Bool { watched == true }
     var remaining: Double { max(0, duration - position) }
+}
+
+enum DownloadState: String, Codable { case queued, downloading, done, failed }
+
+/// A file saved on the device for offline viewing.
+@Model
+final class DownloadRecord {
+    @Attribute(.unique) var key: String
+    var sourceID: UUID
+    var fileID: String
+    var fileName: String
+    var title: String
+    var subtitle: String?
+    var artworkPath: String?
+    var stateRaw: String
+    var bytes: Int64
+    var expectedBytes: Int64
+    var localName: String?
+    var errorMessage: String?
+    var createdAt: Date
+
+    init(item: LibraryItem) {
+        key = item.key
+        sourceID = item.sourceID
+        fileID = item.fileID
+        fileName = item.fileName
+        let playable = item.playable()
+        title = playable.title
+        subtitle = playable.subtitle
+        artworkPath = item.posterPath
+        stateRaw = DownloadState.queued.rawValue
+        bytes = 0
+        expectedBytes = item.size
+        createdAt = Date()
+    }
+
+    var state: DownloadState {
+        get { DownloadState(rawValue: stateRaw) ?? .failed }
+        set { stateRaw = newValue.rawValue }
+    }
 }
 
 /// How the Home page orders new movies and shows.

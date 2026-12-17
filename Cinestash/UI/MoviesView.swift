@@ -279,6 +279,12 @@ struct MovieDetailView: View {
                     if let resume, resume.duration > 0 {
                         ProgressView(value: resume.fraction).tint(.orange)
                     }
+                    HStack(spacing: 6) {
+                        DownloadBadge(key: item.key)
+                        Menu { DownloadMenu(items: [item]) } label: {
+                            Label("Download", systemImage: "arrow.down.circle").font(.subheadline.weight(.semibold))
+                        }
+                    }
 
                     if let overview = item.overview, !overview.isEmpty { Text(overview).font(.body) }
                 }
@@ -313,6 +319,7 @@ struct MovieDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     WatchedMenu(items: [item], watched: watched)
+                    DownloadMenu(items: [item])
                     Button("Fix Match…", systemImage: "wand.and.stars") { showFixMatch = true }
                 } label: { Image(systemName: "ellipsis.circle") }
             }

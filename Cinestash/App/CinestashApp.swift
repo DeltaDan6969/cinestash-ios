@@ -4,23 +4,23 @@ import AVFoundation
 
 @main
 struct CinestashApp: App {
-    let container: ModelContainer
+    private let services: AppServices
     @StateObject private var registry: SourceRegistry
     @StateObject private var playback: PlaybackCoordinator
     @StateObject private var scanner: LibraryScanner
+    @StateObject private var downloads: DownloadManager
+    @StateObject private var trakt: TraktService
+    @StateObject private var lock: AppLock
 
     init() {
-        let container: ModelContainer
-        do {
-            container = try ModelContainer(for: SourceAccount.self, LibraryFolder.self, LibraryItem.self, PlaybackProgress.self)
-        } catch {
-            fatalError("Could not open the database: \(error)")
-        }
-        self.container = container
-        let registry = SourceRegistry(context: container.mainContext)
-        _registry = StateObject(wrappedValue: registry)
-        _playback = StateObject(wrappedValue: PlaybackCoordinator(registry: registry, context: container.mainContext))
-        _scanner = StateObject(wrappedValue: LibraryScanner(registry: registry, context: container.mainContext))
+        let services = AppServices()
+        self.services = services
+        _registry = StateObject(wrappedValue: services.registry)
+        _playback = StateObject(wrappedValue: services.playback)
+        _scanner = StateObject(wrappedValue: services.scanner)
+        _downloads = StateObject(wrappedValue: services.downloads)
+        _trakt = StateObject(wrappedValue: services.trakt)
+        _lock = StateObject(wrappedValue: services.lock)
 
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
     }
@@ -31,9 +31,14 @@ struct CinestashApp: App {
                 .environmentObject(registry)
                 .environmentObject(playback)
                 .environmentObject(scanner)
+                .environmentObject(downloads)
+                .environmentObject(trakt)
+                .environmentObject(lock)
                 .preferredColorScheme(.dark)
+                .onOpenURL { services.handle(url: $0) }
+                .task { services.didLaunch() }
         }
-        .modelContainer(container)
+        .modelContainer(services.container)
     }
 }
 
@@ -41,6 +46,7 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @EnvironmentObject private var playback: PlaybackCoordinator
     @EnvironmentObject private var scanner: LibraryScanner
+    @EnvironmentObject private var lock: AppLock
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -49,7 +55,18 @@ struct RootView: View {
         // Keep the library fresh without the user having to press Rescan.
         .task { scanner.scanIfStale() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { scanner.scanIfStale() }
+            switch phase {
+            case .active:
+                scanner.scanIfStale()
+                AppServices.shared.sync.pull()
+            case .background:
+                lock.lockIfEnabled()
+            default: break
+            }
+        }
+        .onChange(of: scanner.isScanning) { _, scanning in
+            // Let Siri learn the names of new shows.
+            if !scanning { CinestashShortcuts.updateAppShortcutParameters() }
         }
         .overlay {
             if playback.isPreparing {
