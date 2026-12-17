@@ -109,19 +109,12 @@ struct RootView: View {
 
 extension RootView {
     /// iPhone: five tabs (Settings opens from Home and Sources).
-    /// iPad on iOS 18+: a slim tab bar across the top, leaving the whole width for the
-    /// library (Settings opens from the gear on Home).
+    /// iPad: the library full screen with a floating Liquid Glass menu at the bottom
+    /// (Settings opens from the gear on Home).
     @ViewBuilder
     var tabs: some View {
-        if #available(iOS 18.0, *), sizeClass == .regular {
-            TabView {
-                Tab("Home", systemImage: "house.fill") { HomeView() }
-                Tab("Movies", systemImage: "film") { MoviesView() }
-                Tab("TV Shows", systemImage: "tv") { ShowsView() }
-                Tab("Sources", systemImage: "externaldrive.connected.to.line.below") { SourcesView() }
-                Tab(role: .search) { SearchView() }
-            }
-            .tabViewStyle(.tabBarOnly)
+        if sizeClass == .regular {
+            GlassTabContainer()
         } else {
             TabView {
                 HomeView()
