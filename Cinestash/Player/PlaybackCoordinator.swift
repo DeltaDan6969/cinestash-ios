@@ -331,11 +331,13 @@ final class PlaybackCoordinator: ObservableObject {
 
         let controller: UIViewController
         if useNative {
-            let native = NativePlayerController(url: remux?.url ?? url, session: session, resumeAt: resumeAt,
+            // Apple's player can refuse the main playlist; the media playlist on its own plays.
+            let mediaPlaylist = remux.map { $0.url.deletingLastPathComponent().appendingPathComponent("media.m3u8") }
+            let native = NativePlayerController(url: mediaPlaylist ?? url, session: session, resumeAt: resumeAt,
                                                 onProgress: onProgress, onPlayNext: onPlayNext)
             native.formatBadge = remux?.session.plan.features ?? []
             if let remux {
-                native.retryURL = remux.url.deletingLastPathComponent().appendingPathComponent("media.m3u8")
+                native.retryURL = remux.url
                 native.playlistInfo = remux.session.plan.playlistSummary
             }
             native.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
@@ -356,6 +358,7 @@ final class PlaybackCoordinator: ObservableObject {
                 switchAudio: { [weak self] track in
                     guard let self else { return nil }
                     return try? await self.openRemux(sourceURL: url, cacheKey: item.progressKey, audioTrack: track, cueStore: cueStore).url
+                        .deletingLastPathComponent().appendingPathComponent("media.m3u8")
                 })
             if remux != nil {
                 // If Apple's player can't handle the repackaged stream, carry on in VLC.
@@ -421,8 +424,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     var onFailed: ((Double, String?) -> Void)?
     private var failedOver = false
     private var failObserver: NSObjectProtocol?
-    /// A second address to try once before giving up: the repackaged stream's media
-    /// playlist on its own, for when Apple's player rejects the main playlist.
+    /// A second address to try once before giving up (the repackaged stream's main playlist).
     var retryURL: URL?
     /// The playlist's codec line and whether Apple says it can play those codecs, for the error note.
     var playlistInfo: String?
@@ -698,9 +700,10 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             // Try once more, skipping the main playlist, before handing over to VLC.
             retryURL = nil
             firstFailure = failureDetail(reported)
+            let now = player.currentTime().seconds
             let item = makeItem(retry)
             player.replaceCurrentItem(with: item)
-            observe(item, resumeAt: startAt)
+            observe(item, resumeAt: now.isFinite && now > 1 ? now : startAt)
             player.play()
             return
         }
@@ -709,7 +712,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         let position = player?.currentTime().seconds ?? 0
         var detail = failureDetail(reported)
         if let firstFailure {
-            detail = "First try: \(firstFailure) · Second try (media playlist only): \(detail ?? "no details")"
+            detail = "First try (media playlist): \(firstFailure) · Second try (main playlist): \(detail ?? "no details")"
         }
         if let playlistInfo { detail = (detail.map { $0 + " · " } ?? "") + playlistInfo }
         report()
