@@ -173,9 +173,9 @@ actor MegaClient {
     }
 
     private func loadTree(force: Bool = false) async throws {
-        // The whole account comes in one response, so reuse it until a refresh is asked for
-        // (opening the top level, or pull-to-refresh). A library scan lists the top once.
-        if !force, loadedAt != nil { return }
+        // The whole account comes in one response, so reuse it for a couple of minutes
+        // (a library scan lists many folders in a row), then fetch it again so new files show up.
+        if !force, let loadedAt, Date().timeIntervalSince(loadedAt) < 120 { return }
         var command: [String: Any] = ["a": "f", "c": 1]
         if session.isFolderLink { command["r"] = 1 }
         guard let response = try await call(command) as? [String: Any] else { throw SourceError.badResponse }

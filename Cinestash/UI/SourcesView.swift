@@ -7,8 +7,14 @@ struct SourcesView: View {
     @EnvironmentObject private var scanner: LibraryScanner
     @Query(sort: \SourceAccount.createdAt) private var accounts: [SourceAccount]
     @Query private var folders: [LibraryFolder]
+    @Query private var libraryItems: [LibraryItem]
     @State private var showingAdd = false
     @State private var showSettings = false
+
+    /// How many videos each library folder holds, so a scan's result is visible here.
+    private var countsByFolder: [UUID: Int] {
+        Dictionary(grouping: libraryItems, by: \.folderID).mapValues(\.count)
+    }
 
     var body: some View {
         NavigationStack {
@@ -41,7 +47,7 @@ struct SourcesView: View {
                         ForEach(folders) { folder in
                             VStack(alignment: .leading) {
                                 Text(folder.folderName)
-                                Text(registry.account(id: folder.sourceID)?.name ?? "")
+                                Text(folderDetail(folder))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -56,6 +62,10 @@ struct SourcesView: View {
                                 Button("Stop") { scanner.cancel() }
                             }
                         } else {
+                            if let notice = scanner.notice {
+                                Label(notice, systemImage: "info.circle")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
                             Button { scanner.scanAll() } label: {
                                 Label("Rescan Library", systemImage: "arrow.clockwise")
                             }
@@ -78,6 +88,20 @@ struct SourcesView: View {
             .sheet(isPresented: $showingAdd) { AddSourceView() }
             .sheet(isPresented: $showSettings) { SettingsView(isSheet: true) }
         }
+    }
+}
+
+extension SourcesView {
+    private func folderDetail(_ folder: LibraryFolder) -> String {
+        let count = countsByFolder[folder.id] ?? 0
+        var parts = [registry.account(id: folder.sourceID)?.name ?? "Missing source"]
+        parts.append("\(count) video\(count == 1 ? "" : "s") in library")
+        if let date = folder.lastScanned {
+            parts.append("scanned \(date.formatted(.relative(presentation: .named)))")
+        } else {
+            parts.append("not scanned yet")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 
