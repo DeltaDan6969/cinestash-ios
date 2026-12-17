@@ -44,6 +44,7 @@ enum AppConfig {
 enum SettingsKeys {
     static let tmdbKey = "tmdbKey"
     static let enginePreference = "enginePreference"
+    static let appleRemux = "appleRemux"
     static let homeSort = "homeSort"
     static let openSubtitlesKey = "openSubtitlesKey"
     static let openSubtitlesUser = "openSubtitlesUser"

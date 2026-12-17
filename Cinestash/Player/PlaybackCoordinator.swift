@@ -1,6 +1,9 @@
 import SwiftUI
 import SwiftData
 import AVKit
+import os
+
+private let remuxLog = Logger(subsystem: "Cinestash", category: "Remux")
 
 enum EnginePreference: String, CaseIterable, Identifiable {
     case automatic, alwaysVLC
@@ -95,7 +98,8 @@ final class PlaybackCoordinator: ObservableObject {
                 }
                 let progress = progressRecord(for: item)
                 let resume = fromStart || progress.isWatched ? 0 : (progress.isInProgress ? progress.position : 0)
-                present(url: url, session: session(for: item), resumeAt: resume)
+                let remuxed = await appleRemuxURL(for: item.file, sourceURL: url)
+                present(url: url, session: session(for: item), resumeAt: resume, remuxed: remuxed)
             } catch SourceError.cancelled {
             } catch {
                 errorMessage = error.localizedDescription
@@ -218,11 +222,51 @@ final class PlaybackCoordinator: ObservableObject {
 
     // MARK: Presentation
 
-    private func present(url: URL, session: PlayerSession, resumeAt: Double) {
+    private var enginePreference: EnginePreference {
+        EnginePreference(rawValue: UserDefaults.standard.string(forKey: SettingsKeys.enginePreference) ?? "") ?? .automatic
+    }
+
+    /// For MKV files with Dolby Vision, HDR or Dolby Atmos: repackages the file on the fly
+    /// so Apple's player (which has Dolby's decoders) can play it. Nil means use VLC.
+    private func appleRemuxURL(for file: RemoteItem, sourceURL: URL) async -> URL? {
+        let enabled = UserDefaults.standard.object(forKey: SettingsKeys.appleRemux) as? Bool ?? true
+        guard enabled, enginePreference == .automatic, VideoFormats.ext(file.name) == "mkv" else { return nil }
+        do {
+            let session = try await withTimeout(seconds: 25) { () async throws -> HLSRemuxSession in
+                let source: RemuxByteSource
+                if sourceURL.isFileURL {
+                    source = try FileByteSource(url: sourceURL)
+                } else {
+                    source = try await HTTPByteSource.open(sourceURL)
+                }
+                return try await HLSRemuxSession.prepare(source: source)
+            }
+            guard !session.plan.features.isEmpty else { return nil }   // nothing to gain over VLC
+            return try await LocalStreamProxy.shared.localURL(for: session)
+        } catch {
+            remuxLog.notice("Apple player repackaging skipped: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    private func withTimeout<T: Sendable>(seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw RemuxError.unsupported("took too long to open")
+            }
+            let result = try await group.next()!
+            group.cancelAll()
+            return result
+        }
+    }
+
+    private func present(url: URL, session: PlayerSession, resumeAt: Double, remuxed: URL? = nil, forceVLC: Bool = false) {
         let item = session.item
-        let preference = EnginePreference(rawValue: UserDefaults.standard.string(forKey: SettingsKeys.enginePreference) ?? "") ?? .automatic
         // Apple's player can't load subtitle files from the cloud, so VLC takes files that have them.
-        let useNative = preference == .automatic && VideoFormats.isNative(item.file.name) && session.sidecarSubtitles.isEmpty
+        let useNative = !forceVLC && (remuxed != nil
+            || (enginePreference == .automatic && VideoFormats.isNative(item.file.name) && session.sidecarSubtitles.isEmpty))
         let onProgress: (Double, Double) -> Void = { [weak self] position, duration in
             self?.saveProgress(for: item, position: position, duration: duration)
         }
@@ -230,9 +274,18 @@ final class PlaybackCoordinator: ObservableObject {
 
         let controller: UIViewController
         if useNative {
-            let native = NativePlayerController(url: url, session: session, resumeAt: resumeAt,
+            let native = NativePlayerController(url: remuxed ?? url, session: session, resumeAt: resumeAt,
                                                 onProgress: onProgress, onPlayNext: onPlayNext)
             native.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
+            if remuxed != nil {
+                // If Apple's player can't handle the repackaged stream, carry on in VLC.
+                native.onFailed = { [weak self, weak native] position in
+                    let resume = position > 1 ? position : resumeAt
+                    native?.dismiss(animated: false) {
+                        self?.present(url: url, session: session, resumeAt: resume, forceVLC: true)
+                    }
+                }
+            }
             controller = native
         } else {
             let model = VLCPlayerModel(url: url, session: session, resumeAt: resumeAt,
@@ -272,6 +325,10 @@ final class NativePlayerController: AVPlayerViewController {
     private var advanced = false
     private var ended = false
     var onEnded: ((Double, Double) -> Void)?
+    /// Called (once) with the current position if the stream can't be played.
+    var onFailed: ((Double) -> Void)?
+    private var failedOver = false
+    private var failObserver: NSObjectProtocol?
 
     init(url: URL, session: PlayerSession, resumeAt: Double,
          onProgress: @escaping (Double, Double) -> Void, onPlayNext: @escaping (PlayableItem) -> Void) {
@@ -299,7 +356,11 @@ final class NativePlayerController: AVPlayerViewController {
         canStartPictureInPictureAutomaticallyFromInline = true
         speeds = [0.5, 0.75, 1, 1.25, 1.5, 2].map { AVPlaybackSpeed(rate: $0, localizedName: "\($0)×") }
 
-        statusObserver = item.observe(\.status, options: [.new]) { item, _ in
+        statusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            if item.status == .failed {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.failOver() } }
+                return
+            }
             guard item.status == .readyToPlay else { return }
             DispatchQueue.main.async {
                 if resumeAt > 0 {
@@ -313,10 +374,23 @@ final class NativePlayerController: AVPlayerViewController {
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.didFinish() }
         }
+        failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.failOver() }
+        }
         player.play()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func failOver() {
+        guard let onFailed, !failedOver else { return }
+        failedOver = true
+        ended = true   // not a real end of playback: don't report it
+        let position = player?.currentTime().seconds ?? 0
+        report()
+        player?.pause()
+        onFailed(position.isFinite ? position : 0)
+    }
 
     private var autoPlayNext: Bool { UserDefaults.standard.object(forKey: SettingsKeys.autoPlayNext) as? Bool ?? true }
 
@@ -407,6 +481,8 @@ final class NativePlayerController: AVPlayerViewController {
         reportEnded()
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        failObserver = nil
         timeObserver = nil
         endObserver = nil
         statusObserver = nil

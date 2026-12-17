@@ -6,6 +6,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.tmdbKey) private var tmdbKey = ""
     @AppStorage(SettingsKeys.enginePreference) private var engine = EnginePreference.automatic.rawValue
     @AppStorage(SettingsKeys.autoPlayNext) private var autoPlayNext = true
+    @AppStorage(SettingsKeys.appleRemux) private var appleRemux = true
     @AppStorage(SettingsKeys.skipIntroSeconds) private var skipIntro = 85.0
     @AppStorage(SettingsKeys.openSubtitlesKey) private var openSubtitlesKey = ""
     @AppStorage(SettingsKeys.openSubtitlesUser) private var openSubtitlesUser = ""
@@ -75,12 +76,14 @@ struct SettingsView: View {
                     Picker("Player engine", selection: $engine) {
                         ForEach(EnginePreference.allCases) { Text($0.title).tag($0.rawValue) }
                     }
+                    Toggle("Dolby Vision & Atmos for MKV", isOn: $appleRemux)
+                        .disabled(engine != EnginePreference.automatic.rawValue)
                     Toggle("Play Next Episode Automatically", isOn: $autoPlayNext)
                     Stepper("Skip Intro jumps \(Int(skipIntro))s", value: $skipIntro, in: 30...180, step: 5)
                 } header: {
                     Text("Playback")
                 } footer: {
-                    Text("Automatic uses Apple's player for MP4/MOV (HDR, AirPlay, Picture in Picture) and VLC for everything else (MKV, AVI, DTS, TrueHD, PGS subtitles, subtitle files next to the video). In the VLC player: double-tap the sides to skip, swipe up or down on the left for brightness and on the right for volume, and pinch to fill the screen.")
+                    Text("Automatic uses Apple's player for MP4/MOV (HDR, AirPlay, Picture in Picture), and for MKV files with Dolby Vision, HDR10 or Dolby Atmos when “Dolby Vision & Atmos for MKV” is on (the file is repackaged as it plays, nothing is re-encoded; TrueHD and DTS audio and the MKV's own subtitles stay with VLC). VLC plays everything else (MKV, AVI, DTS, TrueHD, PGS subtitles, subtitle files next to the video). In the VLC player: double-tap the sides to skip, swipe up or down on the left for brightness and on the right for volume, and pinch to fill the screen.")
                 }
 
                 Section {

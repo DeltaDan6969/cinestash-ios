@@ -22,6 +22,7 @@ final class LocalStreamProxy {
     private var port: UInt16 = 0
     private var routes: [String: Route] = [:]
     private var callbacks: [String: (URL) -> Void] = [:]
+    private var remuxes: [(token: String, session: HLSRemuxSession)] = []
 
     /// Returns a local URL that serves `request`'s bytes.
     func localURL(for request: PlaybackRequest) async throws -> URL {
@@ -33,6 +34,17 @@ final class LocalStreamProxy {
         // Keep the real extension so players can guess the container.
         let ext = VideoFormats.ext(request.fileName)
         return URL(string: "http://127.0.0.1:\(port)/stream/\(token)/video.\(ext.isEmpty ? "bin" : ext)")!
+    }
+
+    /// Serves an MKV repackaged as HLS for Apple's player; returns the playlist URL.
+    func localURL(for remux: HLSRemuxSession) async throws -> URL {
+        let port = try await ensureStarted()
+        let token = UUID().uuidString
+        lock.withLock {
+            remuxes.append((token, remux))
+            if remuxes.count > 2 { remuxes.removeFirst(remuxes.count - 2) }   // one playing, one closing
+        }
+        return URL(string: "http://127.0.0.1:\(port)/hls/\(token)/master.m3u8")!
     }
 
     /// Registers a one-shot OAuth redirect handler and returns the redirect URI to give the provider.
@@ -135,6 +147,10 @@ final class LocalStreamProxy {
             return handleOAuth(name: String(pathParts[1]), target: target, on: connection)
         }
 
+        if pathParts.count == 3, pathParts[0] == "hls", method == "GET" || method == "HEAD" {
+            return handleRemux(token: String(pathParts[1]), file: String(pathParts[2]), headOnly: method == "HEAD", on: connection)
+        }
+
         guard method == "GET" || method == "HEAD", pathParts.count >= 2, pathParts[0] == "stream" else {
             return send(connection, ProxyResponse.head(status: 404, contentLength: 0))
         }
@@ -176,6 +192,25 @@ final class LocalStreamProxy {
                     head = head.replacingOccurrences(of: "\r\n\r\n", with: "\r\nX-Upstream-Status: 509\r\n\r\n")
                 }
                 self.send(connection, head)
+            }
+        }
+    }
+
+    private func handleRemux(token: String, file: String, headOnly: Bool, on connection: NWConnection) {
+        let remux = lock.withLock { remuxes.first { $0.token == token }?.session }
+        guard let remux else { return send(connection, ProxyResponse.head(status: 404, contentLength: 0)) }
+        Task {
+            do {
+                let (body, type) = try await remux.response(for: file)
+                var head = "HTTP/1.1 200 OK\r\nContent-Length: \(body.count)\r\nContent-Type: \(type)\r\n"
+                head += "Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
+                var payload = Data(head.utf8)
+                if !headOnly { payload.append(body) }
+                connection.send(content: payload, isComplete: true, completion: .contentProcessed { _ in
+                    connection.cancel()
+                })
+            } catch {
+                self.send(connection, ProxyResponse.head(status: 502, contentLength: 0))
             }
         }
     }

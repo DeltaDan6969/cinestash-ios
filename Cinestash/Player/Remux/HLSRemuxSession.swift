@@ -1,0 +1,388 @@
+import Foundation
+
+/// Reads byte ranges over HTTP (the local stream proxy or a direct cloud URL).
+struct HTTPByteSource: RemuxByteSource {
+    let url: URL
+    let size: Int64
+    private let session: URLSession
+
+    private init(url: URL, size: Int64, session: URLSession) {
+        self.url = url
+        self.size = size
+        self.session = session
+    }
+
+    static func open(_ url: URL) async throws -> HTTPByteSource {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 60
+        config.httpMaximumConnectionsPerHost = 8
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: config)
+        var request = URLRequest(url: url)
+        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        let (_, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw RemuxError.badResponse(0) }
+        guard http.statusCode == 206, let range = http.value(forHTTPHeaderField: "Content-Range"),
+              let size = range.split(separator: "/").last.flatMap({ Int64($0) }), size > 0 else {
+            throw http.statusCode == 206 || http.statusCode == 200
+                ? RemuxError.unsupported("the server can't send parts of the file")
+                : RemuxError.badResponse(http.statusCode)
+        }
+        return HTTPByteSource(url: url, size: size, session: session)
+    }
+
+    func read(_ range: Range<Int64>) async throws -> Data {
+        let length = range.upperBound - range.lowerBound
+        guard length > 0 else { return Data() }
+        // Big reads go out as several requests at once: cloud servers limit each connection.
+        let partSize: Int64 = 6 << 20
+        guard length > partSize else { return try await fetch(range) }
+        var parts: [Range<Int64>] = []
+        var start = range.lowerBound
+        while start < range.upperBound {
+            let end = min(start + partSize, range.upperBound)
+            parts.append(start ..< end)
+            start = end
+        }
+        return try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+            var results = [Data?](repeating: nil, count: parts.count)
+            var next = 0
+            var running = 0
+            while next < parts.count && running < 4 {
+                let index = next, part = parts[index]
+                group.addTask { (index, try await fetch(part)) }
+                next += 1; running += 1
+            }
+            while let (index, data) = try await group.next() {
+                results[index] = data
+                running -= 1
+                if next < parts.count {
+                    let i = next, part = parts[i]
+                    group.addTask { (i, try await fetch(part)) }
+                    next += 1; running += 1
+                }
+            }
+            var out = Data(capacity: Int(length))
+            for data in results { if let data { out.append(data) } }
+            return out
+        }
+    }
+
+    private func fetch(_ range: Range<Int64>) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range")
+        var attempt = 0
+        while true {
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else { throw RemuxError.badResponse(0) }
+                guard http.statusCode == 206 else { throw RemuxError.badResponse(http.statusCode) }
+                guard Int64(data.count) == range.upperBound - range.lowerBound else { throw RemuxError.malformed("short read") }
+                return data
+            } catch {
+                attempt += 1
+                if Task.isCancelled || attempt >= 3 { throw error }
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 700_000_000)
+            }
+        }
+    }
+}
+
+/// Reads byte ranges from a downloaded file.
+struct FileByteSource: RemuxByteSource {
+    let url: URL
+    let size: Int64
+
+    init(url: URL) throws {
+        self.url = url
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    func read(_ range: Range<Int64>) async throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(range.lowerBound))
+        return try handle.read(upToCount: Int(range.upperBound - range.lowerBound)) ?? Data()
+    }
+}
+
+/// Everything decided when the file was opened. Immutable, so segments can be built in parallel.
+struct RemuxPlan: @unchecked Sendable {
+    struct Segment {
+        let byteRange: Range<Int64>
+        let startNs: Int64
+        let duration: Double
+    }
+
+    let source: RemuxByteSource
+    let timestampScale: UInt64
+    let videoTrack: UInt64
+    let audioTrack: UInt64
+    let video: RemuxVideoConfig
+    let audio: RemuxAudioConfig
+    let segments: [Segment]
+    let masterPlaylist: String
+    let mediaPlaylist: String
+    let initSegment: Data
+    /// Why Apple's player is worth it for this file ("Dolby Vision", "Dolby Atmos", "HDR10"…).
+    let features: [String]
+}
+
+/// Repackages an MKV into HLS (fragmented MP4) on the fly, without re-encoding, so
+/// Apple's player can show Dolby Vision / HDR and pass Dolby Atmos through.
+actor HLSRemuxSession {
+    nonisolated let plan: RemuxPlan
+    private var cache: [Int: Task<Data, Error>] = [:]
+
+    private init(plan: RemuxPlan) { self.plan = plan }
+
+    static let targetSegmentSeconds = 4.0
+
+    // MARK: Opening
+
+    static func prepare(source: RemuxByteSource) async throws -> HLSRemuxSession {
+        let header = try await MatroskaReader.readHeader(source)
+
+        guard let videoTrack = header.tracks.first(where: { $0.kind == .video && $0.isEnabled }) else {
+            throw RemuxError.unsupported("no video track")
+        }
+        guard videoTrack.codecID == "V_MPEGH/ISO/HEVC", videoTrack.codecPrivate.count >= 23 else {
+            throw RemuxError.unsupported("video codec \(videoTrack.codecID)")
+        }
+        guard !videoTrack.hasContentEncoding else { throw RemuxError.unsupported("compressed video track") }
+
+        let audioTrack = try pickAudio(header.tracks)
+        let segments = makeSegments(header)
+        guard !segments.isEmpty else { throw RemuxError.unsupported("no segments") }
+
+        // The first audio frame describes the Dolby stream (channels, Atmos…).
+        var firstAudio: Data?
+        for segment in segments.prefix(3) where firstAudio == nil {
+            let probeRange = segment.byteRange.lowerBound ..< min(segment.byteRange.upperBound,
+                                                                  segment.byteRange.lowerBound + (4 << 20))
+            let data = try await source.read(probeRange)
+            firstAudio = MatroskaReader.frames(in: data, scale: header.timestampScale, tracks: [audioTrack.number])
+                .first?.data
+        }
+        guard let audio = RemuxAudioConfig.make(track: audioTrack, firstFrame: firstAudio) else {
+            throw RemuxError.unsupported("audio \(audioTrack.codecID)")
+        }
+
+        // Dolby Vision: profiles 5 and 8 play on Apple devices. Profile 7 (dual layer)
+        // falls back to its HDR10 base layer.
+        var dolbyVision = videoTrack.dolbyVision
+        var dvInfo = dolbyVision.flatMap { FragmentedMP4.dolbyVisionInfo($0.record) }
+        if let info = dvInfo, info.profile != 5 && info.profile != 8 {
+            dolbyVision = nil
+            dvInfo = nil
+        }
+        let isProfile5 = dvInfo?.profile == 5
+        let (timescale, frameDuration) = videoTiming(defaultDurationNs: videoTrack.defaultDurationNs)
+        let video = RemuxVideoConfig(sampleEntryType: isProfile5 ? "dvh1" : "hvc1", hvcC: videoTrack.codecPrivate,
+                                     dolbyVision: dolbyVision, width: videoTrack.width, height: videoTrack.height,
+                                     timescale: timescale, frameDuration: frameDuration)
+
+        // HLS attributes.
+        guard let hevcCodec = FragmentedMP4.hevcCodecString(videoTrack.codecPrivate) else {
+            throw RemuxError.malformed("HEVC configuration")
+        }
+        var codecs = hevcCodec
+        var supplemental: String?
+        var range = "SDR"
+        var features: [String] = []
+        if let info = dvInfo {
+            let level = String(format: "%02d", info.level)
+            features.append("Dolby Vision")
+            if info.profile == 5 {
+                codecs = "dvh1.05.\(level)"
+                range = "PQ"
+            } else {
+                switch info.compatibility {
+                case 4: supplemental = "dvh1.08.\(level)/db4h"; range = "HLG"
+                case 2: supplemental = "dvh1.08.\(level)/db2g"; range = "SDR"
+                default: supplemental = "dvh1.08.\(level)/db1p"; range = "PQ"
+                }
+            }
+        } else if videoTrack.transfer == 16 || videoTrack.dolbyVision != nil {
+            range = "PQ"
+            features.append("HDR10")
+        } else if videoTrack.transfer == 18 {
+            range = "HLG"
+            features.append("HLG")
+        }
+        if audio.isAtmos { features.append("Dolby Atmos") }
+
+        let totalBytes = segments.reduce(Int64(0)) { $0 + ($1.byteRange.upperBound - $1.byteRange.lowerBound) }
+        let totalSeconds = max(1, segments.reduce(0) { $0 + $1.duration })
+        let peak = segments.map { Double($0.byteRange.upperBound - $0.byteRange.lowerBound) * 8 / max(0.5, $0.duration) }.max() ?? 0
+        let average = Double(totalBytes) * 8 / totalSeconds
+
+        var master = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n"
+        master += "#EXT-X-STREAM-INF:BANDWIDTH=\(Int(peak)),AVERAGE-BANDWIDTH=\(Int(average))"
+        master += ",CODECS=\"\(codecs),\(audio.codecString)\""
+        if let supplemental { master += ",SUPPLEMENTAL-CODECS=\"\(supplemental)\"" }
+        if videoTrack.width > 0 && videoTrack.height > 0 { master += ",RESOLUTION=\(videoTrack.width)x\(videoTrack.height)" }
+        master += ",VIDEO-RANGE=\(range)\nmedia.m3u8\n"
+
+        let target = Int((segments.map(\.duration).max() ?? targetSegmentSeconds).rounded(.up))
+        var media = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:\(target)\n#EXT-X-MEDIA-SEQUENCE:0\n"
+        media += "#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4\"\n"
+        for (index, segment) in segments.enumerated() {
+            media += "#EXTINF:\(String(format: "%.5f", segment.duration)),\nseg\(index).m4s\n"
+        }
+        media += "#EXT-X-ENDLIST\n"
+
+        let plan = RemuxPlan(source: source, timestampScale: header.timestampScale, videoTrack: videoTrack.number,
+                             audioTrack: audioTrack.number, video: video, audio: audio, segments: segments,
+                             masterPlaylist: master, mediaPlaylist: media,
+                             initSegment: FragmentedMP4.initSegment(video: video, audio: audio), features: features)
+        return HLSRemuxSession(plan: plan)
+    }
+
+    /// The default audio track if Apple's player can play it; otherwise the best playable
+    /// track in the same language (Dolby Digital Plus first, then Dolby Digital, then AAC).
+    private static func pickAudio(_ tracks: [MKVTrack]) throws -> MKVTrack {
+        let audio = tracks.filter { $0.kind == .audio && $0.isEnabled }
+        func rank(_ t: MKVTrack) -> Int? {
+            guard !t.hasContentEncoding else { return nil }
+            switch t.codecID {
+            case "A_EAC3": return 0
+            case "A_AC3": return 1
+            case let id where id.hasPrefix("A_AAC"): return 2
+            default: return nil
+            }
+        }
+        let preferred = audio.first { $0.isDefault } ?? audio.first
+        if let preferred, rank(preferred) != nil { return preferred }
+        let playable = audio.filter { rank($0) != nil }
+        let sameLanguage = playable.filter { $0.language == preferred?.language }
+        if let best = (sameLanguage.isEmpty ? playable : sameLanguage).min(by: { rank($0)! < rank($1)! }) {
+            return best
+        }
+        throw RemuxError.unsupported("audio format (\(preferred?.codecID ?? "none"))")
+    }
+
+    /// Joins cue points into segments of about four seconds.
+    private static func makeSegments(_ header: MKVHeader) -> [RemuxPlan.Segment] {
+        let cues = header.cues
+        var segments: [RemuxPlan.Segment] = []
+        var i = 0
+        while i < cues.count {
+            var j = i + 1
+            while j < cues.count && Double(cues[j].timeNs - cues[i].timeNs) / 1e9 < targetSegmentSeconds { j += 1 }
+            let endByte = j < cues.count ? cues[j].clusterPosition : header.clustersEnd
+            let endNs = j < cues.count ? cues[j].timeNs : max(header.durationNs, cues[i].timeNs + 1_000_000_000)
+            let duration = Double(endNs - cues[i].timeNs) / 1e9
+            if endByte > cues[i].clusterPosition && duration > 0 {
+                segments.append(.init(byteRange: cues[i].clusterPosition ..< endByte, startNs: cues[i].timeNs, duration: duration))
+            }
+            i = j
+        }
+        return segments
+    }
+
+    /// Picks a timescale in which every frame lasts a whole number of ticks.
+    private static func videoTiming(defaultDurationNs: UInt64) -> (UInt32, Int64) {
+        guard defaultDurationNs > 0 else { return (90000, 0) }
+        let d = Double(defaultDurationNs)
+        let rates: [(UInt32, Int64)] = [(24000, 1001), (24000, 1000), (25000, 1000), (30000, 1001), (30000, 1000),
+                                        (50000, 1000), (60000, 1001), (60000, 1000)]
+        for (timescale, ticks) in rates where abs(d - 1e9 * Double(ticks) / Double(timescale)) < 20_000 {
+            return (timescale, ticks)
+        }
+        return (90000, Int64((d * 90000 / 1e9).rounded()))
+    }
+
+    // MARK: Serving
+
+    func response(for name: String) async throws -> (Data, String) {
+        switch name {
+        case "master.m3u8": return (Data(plan.masterPlaylist.utf8), "application/vnd.apple.mpegurl")
+        case "media.m3u8": return (Data(plan.mediaPlaylist.utf8), "application/vnd.apple.mpegurl")
+        case "init.mp4": return (plan.initSegment, "video/mp4")
+        default:
+            guard name.hasPrefix("seg"), name.hasSuffix(".m4s"),
+                  let index = Int(name.dropFirst(3).dropLast(4)), plan.segments.indices.contains(index) else {
+                throw RemuxError.malformed("unknown segment")
+            }
+            let data = try await segment(index)
+            // Fetch the next one while the player works through this one.
+            if index + 1 < plan.segments.count { _ = task(for: index + 1) }
+            return (data, "video/mp4")
+        }
+    }
+
+    private func segment(_ index: Int) async throws -> Data {
+        do {
+            return try await task(for: index).value
+        } catch {
+            cache[index] = nil   // let a retry start over
+            throw error
+        }
+    }
+
+    private func task(for index: Int) -> Task<Data, Error> {
+        if let existing = cache[index] { return existing }
+        let plan = self.plan
+        let task = Task.detached(priority: .userInitiated) { try await Self.build(index, plan: plan) }
+        cache[index] = task
+        // Keep memory in check: drop segments the player has moved past.
+        // 4K segments can be 40 MB each, so only the current and next are kept.
+        for key in cache.keys where key < index - 1 || key > index + 1 { cache[key] = nil }
+        return task
+    }
+
+    private static func build(_ index: Int, plan: RemuxPlan) async throws -> Data {
+        let segment = plan.segments[index]
+        let data = try await plan.source.read(segment.byteRange)
+        try Task.checkCancellation()
+        let frames = MatroskaReader.frames(in: data, scale: plan.timestampScale, tracks: [plan.videoTrack, plan.audioTrack])
+        let videoFrames = frames.filter { $0.track == plan.videoTrack }
+        let audioFrames = frames.filter { $0.track == plan.audioTrack }
+
+        var runs: [FragmentedMP4.TrackRun] = []
+        if !videoFrames.isEmpty { runs.append(videoRun(videoFrames, plan.video)) }
+        if !audioFrames.isEmpty { runs.append(audioRun(audioFrames, plan.audio)) }
+        guard !runs.isEmpty else { throw RemuxError.malformed("empty segment") }
+        return FragmentedMP4.mediaSegment(sequence: UInt32(index + 1), runs: runs)
+    }
+
+    /// Frames arrive in decode order with presentation times. Decode times are the
+    /// presentation times sorted, so frame order and timing stay continuous across segments.
+    private static func videoRun(_ frames: [MKVFrame], _ v: RemuxVideoConfig) -> FragmentedMP4.TrackRun {
+        let scale = Double(v.timescale) / 1e9
+        let pts: [Int64] = frames.map { frame in
+            let ticks = Double(max(0, frame.timeNs)) * scale
+            if v.frameDuration > 0 {
+                return Int64((ticks / Double(v.frameDuration)).rounded()) * v.frameDuration
+            }
+            return Int64(ticks.rounded())
+        }
+        let dts = pts.sorted()
+        var diffs: [Int64] = []
+        for i in 0 ..< max(0, dts.count - 1) { diffs.append(dts[i + 1] - dts[i]) }
+        let fallback = v.frameDuration > 0 ? v.frameDuration
+            : (diffs.filter { $0 > 0 }.sorted().dropFirst(diffs.count / 2).first ?? Int64(Double(v.timescale) / 24))
+
+        var samples: [RemuxSample] = []
+        for i in frames.indices {
+            let duration = i + 1 < dts.count ? max(1, dts[i + 1] - dts[i]) : fallback
+            samples.append(RemuxSample(duration: UInt32(clamping: duration), size: UInt32(frames[i].data.count),
+                                       flags: frames[i].keyframe ? FragmentedMP4.syncSampleFlags : FragmentedMP4.nonSyncSampleFlags,
+                                       compositionOffset: Int32(clamping: pts[i] - dts[i])))
+        }
+        return .init(trackID: FragmentedMP4.videoTrackID, baseDecodeTime: UInt64(max(0, dts.first ?? 0)),
+                     samples: samples, data: frames.map(\.data))
+    }
+
+    private static func audioRun(_ frames: [MKVFrame], _ a: RemuxAudioConfig) -> FragmentedMP4.TrackRun {
+        let base = Double(max(0, frames[0].timeNs)) * Double(a.sampleRate) / 1e9
+        let samples = frames.map { frame in
+            RemuxSample(duration: UInt32(a.duration(of: frame.data)), size: UInt32(frame.data.count),
+                        flags: FragmentedMP4.syncSampleFlags, compositionOffset: 0)
+        }
+        return .init(trackID: FragmentedMP4.audioTrackID, baseDecodeTime: UInt64(base.rounded()),
+                     samples: samples, data: frames.map(\.data))
+    }
+}
