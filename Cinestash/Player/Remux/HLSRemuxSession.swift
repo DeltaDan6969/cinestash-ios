@@ -248,10 +248,12 @@ actor HLSRemuxSession {
             dvInfo = nil
         }
         let isProfile5 = dvInfo?.profile == 5
+        let stripDV = videoTrack.dolbyVision != nil && dolbyVision == nil
         let (timescale, frameDuration) = videoTiming(defaultDurationNs: videoTrack.defaultDurationNs)
         let video = RemuxVideoConfig(sampleEntryType: isProfile5 ? "dvh1" : "hvc1", hvcC: videoTrack.codecPrivate,
                                      dolbyVision: dolbyVision, width: videoTrack.width, height: videoTrack.height,
-                                     timescale: timescale, frameDuration: frameDuration)
+                                     timescale: timescale, frameDuration: frameDuration,
+                                     stripDolbyVisionNALs: stripDV)
 
         // HLS attributes.
         guard let hevcCodec = FragmentedMP4.hevcCodecString(videoTrack.codecPrivate) else {
@@ -445,6 +447,9 @@ actor HLSRemuxSession {
     /// Frames arrive in decode order with presentation times. Decode times are the
     /// presentation times sorted, so frame order and timing stay continuous across segments.
     private static func videoRun(_ frames: [MKVFrame], _ v: RemuxVideoConfig) -> FragmentedMP4.TrackRun {
+        let payloads: [Data] = v.stripDolbyVisionNALs
+            ? frames.map { removeDolbyVisionNALs($0.data, lengthSize: v.hvcC.count > 21 ? Int(v.hvcC[21] & 3) + 1 : 4) }
+            : frames.map(\.data)
         let scale = Double(v.timescale) / 1e9
         let pts: [Int64] = frames.map { frame in
             let ticks = Double(max(0, frame.timeNs)) * scale
@@ -462,12 +467,30 @@ actor HLSRemuxSession {
         var samples: [RemuxSample] = []
         for i in frames.indices {
             let duration = i + 1 < dts.count ? max(1, dts[i + 1] - dts[i]) : fallback
-            samples.append(RemuxSample(duration: UInt32(clamping: duration), size: UInt32(frames[i].data.count),
+            samples.append(RemuxSample(duration: UInt32(clamping: duration), size: UInt32(payloads[i].count),
                                        flags: frames[i].keyframe ? FragmentedMP4.syncSampleFlags : FragmentedMP4.nonSyncSampleFlags,
                                        compositionOffset: Int32(clamping: pts[i] - dts[i])))
         }
         return .init(trackID: FragmentedMP4.videoTrackID, baseDecodeTime: UInt64(max(0, dts.first ?? 0)),
-                     samples: samples, data: frames.map(\.data))
+                     samples: samples, data: payloads)
+    }
+
+    /// Copies a length-prefixed HEVC sample without NAL types 62 and 63 (Dolby Vision RPU
+    /// and enhancement layer). Returns the sample unchanged if it can't be parsed.
+    static func removeDolbyVisionNALs(_ data: Data, lengthSize: Int) -> Data {
+        let bytes = [UInt8](data)
+        var out = Data(capacity: bytes.count)
+        var i = 0
+        while i + lengthSize <= bytes.count {
+            var length = 0
+            for k in 0 ..< lengthSize { length = length << 8 | Int(bytes[i + k]) }
+            let start = i + lengthSize
+            guard length > 0, start + length <= bytes.count else { return data }
+            let type = (bytes[start] >> 1) & 0x3F
+            if type != 62 && type != 63 { out.append(contentsOf: bytes[i ..< start + length]) }
+            i = start + length
+        }
+        return i == bytes.count && !out.isEmpty ? out : data
     }
 
     private static func audioRun(_ frames: [MKVFrame], _ a: RemuxAudioConfig) -> FragmentedMP4.TrackRun {

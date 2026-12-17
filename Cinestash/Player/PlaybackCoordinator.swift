@@ -355,11 +355,13 @@ final class PlaybackCoordinator: ObservableObject {
                 })
             if remux != nil {
                 // If Apple's player can't handle the repackaged stream, carry on in VLC.
-                native.onFailed = { [weak self, weak native] position in
+                native.onFailed = { [weak self, weak native] position, detail in
                     let resume = position > 1 ? position : resumeAt
+                    if let detail { remuxLog.error("Apple player failed: \(detail, privacy: .public)") }
                     native?.dismiss(animated: false) {
                         self?.present(url: url, session: session, resumeAt: resume, forceVLC: true,
-                                      vlcReason: "Apple's player stopped with an error, so VLC took over.")
+                                      vlcReason: "Apple's player stopped with an error, so VLC took over."
+                                        + (detail.map { " Details: \($0)" } ?? ""))
                     }
                 }
             }
@@ -412,7 +414,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     /// What makes this stream special ("Dolby Vision", "Dolby Atmos"…), shown briefly at the start.
     var formatBadge: [String] = []
     /// Called (once) with the current position if the stream can't be played.
-    var onFailed: ((Double) -> Void)?
+    var onFailed: ((Double, String?) -> Void)?
     private var failedOver = false
     private var failObserver: NSObjectProtocol?
 
@@ -471,8 +473,9 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.didFinish() }
         }
-        failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.failOver() }
+        failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            MainActor.assumeIsolated { self?.failOver(error) }
         }
     }
 
@@ -677,14 +680,35 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
-    private func failOver() {
+    private func failOver(_ reported: NSError? = nil) {
         guard let onFailed, !failedOver else { return }
         failedOver = true
         ended = true   // not a real end of playback: don't report it
         let position = player?.currentTime().seconds ?? 0
+        let detail = failureDetail(reported)
         report()
         player?.pause()
-        onFailed(position.isFinite ? position : 0)
+        onFailed(position.isFinite ? position : 0, detail)
+    }
+
+    /// Apple's own words for what went wrong, with error codes, to show and to report.
+    private func failureDetail(_ reported: NSError?) -> String? {
+        var parts: [String] = []
+        if let error = reported ?? (player?.currentItem?.error as NSError?) {
+            parts.append(error.localizedDescription)
+            if let reason = error.localizedFailureReason { parts.append(reason) }
+            var codes = "\(error.domain) \(error.code)"
+            if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+                codes += ", \(underlying.domain) \(underlying.code)"
+            }
+            parts.append(codes)
+        }
+        if let event = player?.currentItem?.errorLog()?.events.last {
+            var log = "\(event.errorDomain) \(event.errorStatusCode)"
+            if let comment = event.errorComment, !comment.isEmpty { log += " \(comment)" }
+            parts.append(log)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var autoPlayNext: Bool { UserDefaults.standard.object(forKey: SettingsKeys.autoPlayNext) as? Bool ?? true }
