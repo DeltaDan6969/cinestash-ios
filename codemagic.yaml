@@ -66,14 +66,27 @@ workflows:
       - name: Install XcodeGen
         script: brew install xcodegen
 
-      - name: Set build number (latest App Store Connect build + 1)
+      - name: Set build number (latest TestFlight / App Store build + 1)
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
           cd "$CM_BUILD_DIR"
-          # First upload has no builds yet: fall back to 0.
-          LATEST_BUILD_NUMBER=$(app-store-connect get-latest-app-store-build-number "$APP_STORE_APPLE_ID" 2>/dev/null || echo 0)
-          [[ "$LATEST_BUILD_NUMBER" =~ ^[0-9]+$ ]] || LATEST_BUILD_NUMBER=0
+          # TestFlight-only builds are invisible to get-latest-app-store-build-number,
+          # so check both and use the higher. A lookup that finds nothing counts as 0,
+          # but its output stays in the log so a real API error is visible.
+          latest() {
+            local out
+            if out=$(app-store-connect "$1" "$APP_STORE_APPLE_ID" 2>&1); then
+              out=$(echo "$out" | tail -n 1 | tr -d '[:space:]')
+              [[ "$out" =~ ^[0-9]+$ ]] && { echo "$out"; return; }
+            fi
+            echo "  $1 returned no build number: $out" >&2
+            echo 0
+          }
+          TESTFLIGHT=$(latest get-latest-testflight-build-number)
+          APP_STORE=$(latest get-latest-app-store-build-number)
+          echo "Latest TestFlight build: $TESTFLIGHT, latest App Store build: $APP_STORE"
+          LATEST_BUILD_NUMBER=$(( TESTFLIGHT > APP_STORE ? TESTFLIGHT : APP_STORE ))
           NEW_BUILD_NUMBER=$((LATEST_BUILD_NUMBER + 1))
           # project.yml pins CURRENT_PROJECT_VERSION ("1") and Info.plist reads CFBundleVersion from it.
           # project.yml has no VERSIONING_SYSTEM, so agvtool can't be used; rewrite the value in the
