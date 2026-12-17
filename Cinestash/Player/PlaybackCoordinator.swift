@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import AVKit
+import CoreMedia
 import os
 
 private let remuxLog = Logger(subsystem: "Cinestash", category: "Remux")
@@ -479,6 +480,9 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.failOver() } }
                 return
             }
+            if item.status == .readyToPlay {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.videoStarted(item) } }
+            }
             guard item.status == .readyToPlay, resumeAt > 0 else { return }
             DispatchQueue.main.async {
                 item.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600), completionHandler: nil)
@@ -652,39 +656,129 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
 
     /// "Dolby Vision · Dolby Atmos" at the top for a few seconds, plus a warning when the
     /// phone won't show HDR right now (iOS turns HDR off in Low Power Mode).
-    private func showFormatBadge() {
-        guard !formatBadge.isEmpty else { return }
-        var text = formatBadge.joined(separator: " · ")
-        let isHDR = formatBadge.contains { $0.hasPrefix("Dolby Vision") || $0.hasPrefix("HDR") || $0 == "HLG" }
-        if isHDR && ProcessInfo.processInfo.isLowPowerModeEnabled {
-            text += "\nLow Power Mode is on, so iOS shows this in standard range."
-        } else if isHDR && !AVPlayer.eligibleForHDRPlayback {
-            text += "\nThis screen can't show HDR, so it plays in standard range."
+    private var badgeShown = false
+
+    /// Once the video is ready, says what it is: "Dolby Vision", "HDR10", "Dolby Atmos"…
+    private func videoStarted(_ item: AVPlayerItem) {
+        guard !badgeShown else { return }
+        badgeShown = true
+        Task { @MainActor [weak self] in
+            let seen = await NativePlayerController.videoRange(of: item)
+            try? await Task.sleep(nanoseconds: 600_000_000)   // let the first frame appear
+            self?.showFormatBadge(seen: seen)
         }
-        let label = UILabel()
-        label.text = text
-        label.numberOfLines = 0
-        label.textAlignment = .center
-        label.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
-        label.textColor = .white
-        label.translatesAutoresizingMaskIntoConstraints = false
-        let pill = UIView()
-        pill.backgroundColor = UIColor.black.withAlphaComponent(0.6)
-        pill.layer.cornerRadius = 14
+    }
+
+    /// What Apple's player itself found in the video: "Dolby Vision", "HDR10", "HLG",
+    /// "SDR", or nil if it doesn't say.
+    private static func videoRange(of item: AVPlayerItem) async -> String? {
+        var tracks = item.tracks.compactMap(\.assetTrack).filter { $0.mediaType == .video }
+        if tracks.isEmpty { tracks = (try? await item.asset.loadTracks(withMediaType: .video)) ?? [] }
+        for track in tracks {
+            guard let descriptions = try? await track.load(.formatDescriptions) else { continue }
+            for description in descriptions {
+                let subtype = CMFormatDescriptionGetMediaSubType(description)
+                if subtype == FourCharCode(0x6476_6831) || subtype == FourCharCode(0x6476_6865) {   // dvh1, dvhe
+                    return "Dolby Vision"
+                }
+                let extensions = CMFormatDescriptionGetExtensions(description) as? [String: Any] ?? [:]
+                if extensions.keys.contains(where: { $0.contains("dvcC") || $0.contains("dvvC") }) {
+                    return "Dolby Vision"
+                }
+                let atoms = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any]
+                if atoms?.keys.contains(where: { $0 == "dvcC" || $0 == "dvvC" }) == true { return "Dolby Vision" }
+                let transfer = CMFormatDescriptionGetExtension(description,
+                    extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+                if transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) { return "HDR10" }
+                if transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) { return "HLG" }
+                if transfer != nil { return "SDR" }
+            }
+        }
+        return nil
+    }
+
+    private func showFormatBadge(seen: String?) {
+        // Title: what the file is, or failing that what Apple's player found.
+        var features = formatBadge.map { $0.hasPrefix("HDR10 (") ? "HDR10" : $0 }
+        if features.isEmpty, let seen, seen != "SDR" { features = [seen] }
+        guard !features.isEmpty else { return }
+        let video = features.first { $0.hasPrefix("Dolby Vision") || $0.hasPrefix("HDR") || $0 == "HLG" }
+        let icon: String
+        switch video {
+        case let v? where v.hasPrefix("Dolby Vision"): icon = "sparkles.tv"
+        case _?: icon = "sun.max.fill"
+        default: icon = "hifispeaker.2.fill"
+        }
+
+        var notes: [String] = []
+        if let original = formatBadge.first(where: { $0.hasPrefix("HDR10 (") }) {
+            notes.append(original.dropFirst("HDR10 (".count).dropLast().description + ", playing its HDR10 layer.")
+        }
+        if video != nil {
+            if ProcessInfo.processInfo.isLowPowerModeEnabled {
+                notes.append("Low Power Mode is on, so iPadOS shows this in standard range.")
+            } else if !AVPlayer.eligibleForHDRPlayback {
+                notes.append("This screen can't show HDR right now, so it plays in standard range.")
+            } else if seen == "SDR" {
+                notes.append("Apple's player is treating this video as standard range.")
+            } else if seen != nil {
+                notes.append("HDR is on.")
+            }
+        }
+
+        let title = UILabel()
+        title.text = features.joined(separator: "  ·  ")
+        title.font = .preferredFont(forTextStyle: .title3).withWeight(.bold)
+        title.textColor = .white
+        title.textAlignment = .center
+        title.numberOfLines = 0
+        let symbol = UIImageView(image: UIImage(systemName: icon))
+        symbol.tintColor = video == nil ? .white : .systemYellow
+        symbol.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .title3, scale: .large)
+        symbol.setContentHuggingPriority(.required, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [symbol, title])
+        header.spacing = 10
+        header.alignment = .center
+        let stack = UIStackView(arrangedSubviews: [header])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 4
+        if !notes.isEmpty {
+            let detail = UILabel()
+            detail.text = notes.joined(separator: "\n")
+            detail.font = .preferredFont(forTextStyle: .footnote)
+            detail.textColor = UIColor.white.withAlphaComponent(0.85)
+            detail.textAlignment = .center
+            detail.numberOfLines = 0
+            stack.addArrangedSubview(detail)
+        }
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let pill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        pill.layer.cornerRadius = 18
+        pill.clipsToBounds = true
         pill.isUserInteractionEnabled = false
         pill.translatesAutoresizingMaskIntoConstraints = false
-        pill.addSubview(label)
+        pill.contentView.addSubview(stack)
+        pill.accessibilityLabel = ([title.text ?? ""] + notes).joined(separator: ". ")
+        pill.alpha = 0
+        pill.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
         view.addSubview(pill)
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: pill.topAnchor, constant: 8),
-            label.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -8),
-            label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 14),
-            label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -14),
+            stack.topAnchor.constraint(equalTo: pill.contentView.topAnchor, constant: 12),
+            stack.bottomAnchor.constraint(equalTo: pill.contentView.bottomAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: pill.contentView.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: pill.contentView.trailingAnchor, constant: -20),
             pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             pill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 56),
             pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -48),
         ])
-        UIView.animate(withDuration: 0.5, delay: 6, options: [.allowUserInteraction]) {
+        UIAccessibility.post(notification: .announcement, argument: pill.accessibilityLabel)
+        UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0) {
+            pill.alpha = 1
+            pill.transform = .identity
+        }
+        UIView.animate(withDuration: 0.6, delay: 7, options: [.allowUserInteraction]) {
             pill.alpha = 0
         } completion: { _ in
             pill.removeFromSuperview()
@@ -817,7 +911,6 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             trackStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 56),
         ])
         updateTrackMenus()
-        showFormatBadge()
         let tap = UITapGestureRecognizer(target: self, action: #selector(revealTrackButtons))
         tap.cancelsTouchesInView = false
         tap.delegate = self
