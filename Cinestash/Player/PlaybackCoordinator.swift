@@ -666,7 +666,14 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     /// since the video can be ready before the player is on screen.
     private var wantsBrightnessBoost = false
     /// What happened when turning the screen up, for the start badge.
-    private var brightnessNote: String?
+    private var brightnessNote: String? {
+        guard let screen = boostedScreen, let before = brightnessBefore else { return nil }
+        return screen.brightness > 0.99
+            ? "Brightness turned up to full (was \(Int((before * 100).rounded()))%)."
+            : "iPadOS didn't allow the brightness change (still \(Int((screen.brightness * 100).rounded()))%)."
+    }
+    private var brightnessBefore: CGFloat?
+    private var brightnessFailure: String?
 
     /// Turns the screen up to full while HDR plays (Settings → Full Brightness for HDR).
     /// Undone when the player closes or the app goes to the background, and redone on return.
@@ -676,15 +683,13 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         guard UserDefaults.standard.object(forKey: SettingsKeys.hdrFullBrightness) as? Bool ?? true,
               savedBrightness == nil, brightnessObservers.isEmpty else { return }
         guard let screen = view.window?.windowScene?.screen ?? activeScene?.screen else {
-            brightnessNote = "Couldn't turn the brightness up: no screen found yet."
+            brightnessFailure = "Couldn't turn the brightness up: no screen found yet."
             return
         }
         boostedScreen = screen
         let before = screen.brightness
         applyBoost()
-        brightnessNote = screen.brightness > 0.99
-            ? "Brightness turned up to full (was \(Int((before * 100).rounded()))%)."
-            : "iPadOS didn't allow the brightness change (still \(Int((screen.brightness * 100).rounded()))%)."
+        brightnessBefore = before
         let center = NotificationCenter.default
         brightnessObservers = [
             // Only when leaving the app: pulling down Control Center shouldn't undo it.
@@ -701,6 +706,11 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         guard let screen = boostedScreen, savedBrightness == nil else { return }
         savedBrightness = screen.brightness
         screen.brightness = 1
+        // Ask again once the screen has settled into HDR, in case the first request was dropped.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard self?.savedBrightness != nil, screen.brightness < 0.99 else { return }
+            screen.brightness = 1
+        }
     }
 
     private func undoBoost() {
@@ -740,16 +750,31 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
                 self.boostBrightness()
             }
             // Give the screen a moment to switch into HDR before measuring it.
+            // Dolby Vision profiles 4 and 7 (dual layer, from Blu-rays) can't be decoded by Apple
+            // devices. Repackaged MKVs are converted already; anything else goes straight to VLC.
+            if let profile = format.dolbyVisionProfile, profile == 4 || profile == 7,
+               let self, self.formatBadge.isEmpty {
+                self.failOver(note: "Apple devices can't play Dolby Vision profile \(profile) in this kind of file, so VLC took over.")
+                return
+            }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             self?.showFormatBadge(seen: seen)
-            // Apple's player plays the sound of video it can't decode (Dolby Vision profile 7,
-            // for one) and shows a placeholder instead of the picture. Hand that over to VLC.
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard let self, item === self.player?.currentItem, item.status == .readyToPlay,
-                  item.presentationSize == .zero, (self.player?.currentTime().seconds ?? 0) > 1,   // sound is playing
+            // Apple's player shows a placeholder when it has no picture: video it can't decode,
+            // or data arriving too slowly. If there's still no picture after 10 seconds, hand over.
+            for _ in 0 ..< 9 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, item === self.player?.currentItem, item.status == .readyToPlay else { return }
+                if item.presentationSize != .zero { return }
+            }
+            guard let self, item === self.player?.currentItem, item.presentationSize == .zero,
                   item.tracks.contains(where: { $0.assetTrack?.mediaType == .video }) else { return }
-            let what = format.dolbyVisionProfile.map { "Dolby Vision profile \($0)" } ?? "this video's format"
-            self.failOver(note: "Apple's player can't show the picture of \(what), so VLC took over.")
+            var facts: [String] = []
+            if let profile = format.dolbyVisionProfile { facts.append("Dolby Vision profile \(profile)") }
+            let buffered = item.loadedTimeRanges.map(\.timeRangeValue).reduce(0.0) { $0 + $1.duration.seconds }
+            facts.append(String(format: "%.0fs loaded", buffered))
+            facts.append(String(format: "position %.0fs", self.player?.currentTime().seconds ?? 0))
+            if let waiting = self.player?.reasonForWaitingToPlay { facts.append("waiting: \(waiting.rawValue)") }
+            self.failOver(note: "Apple's player showed no picture after 10 seconds (\(facts.joined(separator: ", "))), so VLC took over.")
         }
     }
 
@@ -845,7 +870,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             } else if seen != nil {
                 notes.append("HDR is on.")
             }
-            if let brightnessNote { notes.append(brightnessNote) }
+            if let note = brightnessNote ?? brightnessFailure { notes.append(note) }
         }
 
         let title = UILabel()
