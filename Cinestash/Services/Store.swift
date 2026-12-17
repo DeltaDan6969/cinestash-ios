@@ -166,7 +166,8 @@ struct PaywallView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 16) {
-                    ForEach(features, id: \.1) { symbol, title, detail in
+                    ForEach(features, id: \.1) { feature in
+                        let (symbol, title, detail) = feature
                         HStack(alignment: .top, spacing: 14) {
                             Image(systemName: symbol)
                                 .font(.title3)
