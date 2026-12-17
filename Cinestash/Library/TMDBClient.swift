@@ -4,7 +4,42 @@ import Foundation
 struct TMDBClient {
     struct Movie: Decodable { let id: Int; let title: String; let overview: String?; let poster_path: String?; let backdrop_path: String?; let release_date: String? }
     struct Show: Decodable { let id: Int; let name: String; let overview: String?; let poster_path: String?; let backdrop_path: String?; let first_air_date: String? }
-    struct Episode: Decodable { let name: String?; let overview: String?; let still_path: String? }
+    struct Episode: Decodable {
+        let episode_number: Int
+        let air_date: String?
+        let name: String?
+        let overview: String?
+        let still_path: String?
+    }
+    private struct Season: Decodable { let episodes: [Episode] }
+    struct Genre: Decodable, Hashable { let id: Int; let name: String }
+    struct CollectionRef: Decodable { let id: Int; let name: String; let poster_path: String?; let backdrop_path: String? }
+    struct CastMember: Decodable, Identifiable, Hashable {
+        let id: Int
+        let name: String
+        let character: String?
+        let profile_path: String?
+    }
+    struct Credits: Decodable { let cast: [CastMember] }
+    struct MovieDetails: Decodable {
+        let id: Int
+        let runtime: Int?
+        let vote_average: Double?
+        let genres: [Genre]?
+        let tagline: String?
+        let belongs_to_collection: CollectionRef?
+        let credits: Credits?
+    }
+    struct ShowDetails: Decodable {
+        let id: Int
+        let vote_average: Double?
+        let genres: [Genre]?
+        let overview: String?
+        let episode_run_time: [Int]?
+        let tagline: String?
+        let number_of_seasons: Int?
+        let credits: Credits?
+    }
     private struct Page<T: Decodable>: Decodable { let results: [T] }
 
     let key: String
@@ -12,6 +47,16 @@ struct TMDBClient {
     init?() {
         guard let key = AppConfig.tmdbKey else { return nil }
         self.key = key
+    }
+
+    /// Parses TMDB's "yyyy-MM-dd" dates.
+    static func date(_ string: String?) -> Date? {
+        guard let string, string.count >= 10 else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.date(from: String(string.prefix(10)))
     }
 
     static func imageURL(_ path: String?, size: String = "w342") -> URL? {
@@ -28,7 +73,13 @@ struct TMDBClient {
         c.queryItems = items
         var request = URLRequest(url: c.url!)
         if isBearer { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
-        return try await HTTP.json(T.self, request)
+        do {
+            return try await HTTP.json(T.self, request)
+        } catch SourceError.http(let code, _) where code == 429 {
+            // Rate limited: wait a moment and try once more.
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            return try await HTTP.json(T.self, request)
+        }
     }
 
     func searchMovie(_ title: String, year: Int?) async throws -> Movie? {
@@ -47,7 +98,37 @@ struct TMDBClient {
         return nil
     }
 
-    func episode(show: Int, season: Int, episode: Int) async throws -> Episode {
-        try await get("/tv/\(show)/season/\(season)/episode/\(episode)", as: Episode.self)
+    func searchMovies(_ query: String) async throws -> [Movie] {
+        try await get("/search/movie", ["query": query, "include_adult": "false"], as: Page<Movie>.self).results
+    }
+
+    func searchShows(_ query: String) async throws -> [Show] {
+        try await get("/search/tv", ["query": query], as: Page<Show>.self).results
+    }
+
+    func movie(id: Int) async throws -> Movie {
+        try await get("/movie/\(id)", as: Movie.self)
+    }
+
+    func show(id: Int) async throws -> Show {
+        try await get("/tv/\(id)", as: Show.self)
+    }
+
+    func movieDetails(id: Int, credits: Bool = false) async throws -> MovieDetails {
+        try await get("/movie/\(id)", credits ? ["append_to_response": "credits"] : [:], as: MovieDetails.self)
+    }
+
+    func showDetails(id: Int, credits: Bool = false) async throws -> ShowDetails {
+        try await get("/tv/\(id)", credits ? ["append_to_response": "credits"] : [:], as: ShowDetails.self)
+    }
+
+    func season(show: Int, season: Int) async throws -> [Episode] {
+        try await get("/tv/\(show)/season/\(season)", as: Season.self).episodes
+    }
+
+    /// Checks the key with a cheap request. Throws if TMDB rejects it.
+    func verify() async throws {
+        struct Configuration: Decodable {}
+        _ = try await get("/configuration", as: Configuration.self)
     }
 }

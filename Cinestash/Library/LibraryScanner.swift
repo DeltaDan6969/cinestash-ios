@@ -1,20 +1,30 @@
 import Foundation
 import SwiftData
 
-/// Walks library folders, adds new video files and fetches their metadata.
+/// Walks library folders, adds new video files and fetches their artwork.
+///
+/// Network work (listing folders, TMDB lookups) happens first; results are
+/// written to the database in batches so the UI isn't redrawn for every file.
 @MainActor
 final class LibraryScanner: ObservableObject {
     @Published private(set) var isScanning = false
     @Published private(set) var status = ""
+    /// Shown after a scan when something needs the user's attention.
+    @Published private(set) var notice: String?
 
     private let registry: SourceRegistry
     private let context: ModelContext
     private let maxDepth = 8
+    /// Bump when the artwork lookup starts filling new fields, so existing items get them too.
+    static let metadataVersion = 3
+    private var scanTask: Task<Void, Never>?
 
     init(registry: SourceRegistry, context: ModelContext) {
         self.registry = registry
         self.context = context
     }
+
+    // MARK: Folders
 
     func addFolder(sourceID: UUID, folderID: String?, name: String) {
         let id = folderID ?? ""
@@ -32,104 +42,320 @@ final class LibraryScanner: ObservableObject {
         try? context.save()
     }
 
+    // MARK: Scanning
+
+    /// Scans on launch / when returning to the app, but only if it's been a while.
+    func scanIfStale(olderThan interval: TimeInterval = 6 * 3600) {
+        let folders = (try? context.fetch(FetchDescriptor<LibraryFolder>())) ?? []
+        let stale = folders.contains { ($0.lastScanned ?? .distantPast).timeIntervalSinceNow < -interval }
+        if stale { scanAll() } else { fetchArtworkOnly() }
+    }
+
     func scanAll() {
         guard !isScanning else { return }
         isScanning = true
-        Task {
-            defer { isScanning = false; status = "" }
+        notice = nil
+        scanTask = Task {
             let folders = (try? context.fetch(FetchDescriptor<LibraryFolder>())) ?? []
             for folder in folders {
+                if Task.isCancelled { break }
                 await scan(folder)
             }
-            await fetchMissingMetadata()
+            if !Task.isCancelled { await fetchMissingMetadata() }
+            finish()
         }
+    }
+
+    /// Only looks up artwork for items that don't have it yet (no folder listing).
+    func fetchArtworkOnly() {
+        guard !isScanning else { return }
+        isScanning = true
+        notice = nil
+        scanTask = Task {
+            await fetchMissingMetadata()
+            finish()
+        }
+    }
+
+    func cancel() {
+        scanTask?.cancel()
+        status = "Stopping…"
+    }
+
+    private func finish() {
+        try? context.save()
+        isScanning = false
+        status = ""
+        scanTask = nil
     }
 
     private func scan(_ folder: LibraryFolder) async {
         guard let source = try? registry.source(id: folder.sourceID) else { return }
-        status = "Scanning \(folder.folderName)…"
+        let folderName = folder.folderName
+        status = "Scanning \(folderName)…"
+
         var found: [RemoteItem] = []
+        var subtitlesFor: [String: [RemoteItem]] = [:]
+        var visited = Set<String>()
+        var hadErrors = false
+        var foldersListed = 0
         var queue: [(String?, Int)] = [(folder.folderID.isEmpty ? nil : folder.folderID, 0)]
+
         while !queue.isEmpty {
+            if Task.isCancelled { return }
             let (id, depth) = queue.removeFirst()
-            guard let items = try? await source.list(folderID: id) else {
-                // If the top folder can't be listed, don't wipe the library (offline, expired token…).
-                if depth == 0 { return } else { continue }
+            if let id {
+                guard !visited.contains(id) else { continue }   // guards against loops/symlinks
+                visited.insert(id)
             }
+            let items: [RemoteItem]
+            do {
+                items = try await source.list(folderID: id)
+            } catch {
+                // Offline, expired sign-in… keep what's in the library.
+                if depth == 0 {
+                    notice = "Couldn't open “\(folderName)”: \(error.localizedDescription)"
+                    return
+                }
+                hadErrors = true
+                continue
+            }
+            foldersListed += 1
+            var videosHere: [RemoteItem] = []
+            var subtitlesHere: [RemoteItem] = []
             for item in items {
                 if item.isFolder {
                     if depth < maxDepth { queue.append((item.id, depth + 1)) }
                 } else if item.isVideo, !Self.isExtra(item.name) {
-                    found.append(item)
+                    videosHere.append(item)
+                } else if !item.isFolder, VideoFormats.isSubtitle(item.name) {
+                    subtitlesHere.append(item)
                 }
             }
-            status = "Scanning \(folder.folderName)… \(found.count) videos"
+            found += videosHere
+            // Pair subtitles with videos: same base name ("Movie.2020.en.srt" → "Movie.2020.mkv"),
+            // or every subtitle when the folder holds a single video.
+            for video in videosHere {
+                let base = (video.name as NSString).deletingPathExtension.lowercased()
+                let matched = subtitlesHere.filter { videosHere.count == 1 || $0.name.lowercased().hasPrefix(base) }
+                if !matched.isEmpty { subtitlesFor[video.id] = matched }
+            }
+            status = "Scanning \(folderName)… \(foldersListed) folders, \(found.count) videos"
         }
 
+        // Write everything in one go.
         let folderUUID = folder.id
-        let existing = (try? context.fetch(FetchDescriptor<LibraryItem>(predicate: #Predicate<LibraryItem> { $0.folderID == folderUUID }))) ?? []
+        let existing = (try? context.fetch(FetchDescriptor<LibraryItem>(
+            predicate: #Predicate<LibraryItem> { $0.folderID == folderUUID }))) ?? []
         var byKey = Dictionary(existing.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         for file in found {
             let key = ProgressKey.make(sourceID: folder.sourceID, fileID: file.id)
-            if byKey.removeValue(forKey: key) == nil {
-                context.insert(LibraryItem(sourceID: folder.sourceID, folderID: folder.id, file: file,
-                                           parsed: FileNameParser.parse(file.name)))
+            let subs = subtitlesFor[file.id] ?? []
+            if let existingItem = byKey.removeValue(forKey: key) {
+                if existingItem.subtitleFiles != subs { existingItem.subtitleFiles = subs }
+            } else {
+                let item = LibraryItem(sourceID: folder.sourceID, folderID: folder.id, file: file,
+                                       parsed: FileNameParser.parse(file.name))
+                item.subtitleFiles = subs
+                context.insert(item)
             }
         }
-        // Whatever is left wasn't found anymore.
-        for gone in byKey.values { context.delete(gone) }
+        // Only remove missing files when every subfolder was read successfully.
+        if !hadErrors {
+            for gone in byKey.values { context.delete(gone) }
+        }
         folder.lastScanned = Date()
         try? context.save()
     }
 
+    // MARK: Artwork
+
+    private struct MetadataUpdate {
+        var tmdbID: Int?
+        var title: String?
+        var showTitle: String?
+        var year: Int?
+        var overview: String?
+        var posterPath: String?
+        var backdropPath: String?
+        var episodeTitle: String?
+        var stillPath: String?
+        var releaseDate: Date?
+        var genres: String?
+        var runtime: Int?
+        var rating: Double?
+        var collection: TMDBClient.CollectionRef?
+    }
+
     private func fetchMissingMetadata() async {
-        guard let tmdb = TMDBClient() else { return }
-        let pending = (try? context.fetch(FetchDescriptor<LibraryItem>(predicate: #Predicate<LibraryItem> { !$0.metadataAttempted }))) ?? []
+        guard let tmdb = TMDBClient() else {
+            let missing = (try? context.fetchCount(FetchDescriptor<LibraryItem>(
+                predicate: #Predicate<LibraryItem> { $0.tmdbID == nil }))) ?? 0
+            if missing > 0 {
+                notice = "Posters are off: add your free TMDB API key in Settings."
+            }
+            return
+        }
+        let version = Self.metadataVersion
+        let pending = ((try? context.fetch(FetchDescriptor<LibraryItem>())) ?? []).filter {
+            !$0.metadataAttempted || ($0.metadataVersion ?? 0) < version
+        }
+        guard !pending.isEmpty else { return }
+
         var shows: [String: TMDBClient.Show?] = [:]
-        for (index, item) in pending.enumerated() {
+        var showDetails: [Int: TMDBClient.ShowDetails] = [:]
+        var seasons: [String: [Int: TMDBClient.Episode]] = [:]
+        var batch: [(LibraryItem, MetadataUpdate?)] = []
+        var failures = 0
+
+        itemLoop: for (index, item) in pending.enumerated() {
+            if Task.isCancelled { break }
             status = "Fetching artwork \(index + 1) of \(pending.count)…"
+            let locked = item.matchLocked == true && item.tmdbID != nil
             do {
+                var update: MetadataUpdate?
                 switch item.kind {
                 case .movie:
-                    if let movie = try await tmdb.searchMovie(item.title, year: item.year) {
-                        item.tmdbID = movie.id
-                        item.title = movie.title
-                        item.overview = movie.overview
-                        item.posterPath = movie.poster_path
-                        item.backdropPath = movie.backdrop_path
-                        if item.year == nil, let d = movie.release_date, d.count >= 4 { item.year = Int(d.prefix(4)) }
+                    let found: TMDBClient.Movie?
+                    if locked, let id = item.tmdbID {
+                        found = try await tmdb.movie(id: id)
+                    } else {
+                        found = try await tmdb.searchMovie(item.title, year: item.year)
+                    }
+                    if let movie = found {
+                        var year = item.year
+                        if let d = movie.release_date, d.count >= 4, locked || year == nil { year = Int(d.prefix(4)) }
+                        var u = MetadataUpdate(tmdbID: movie.id, title: movie.title, year: year,
+                                               overview: movie.overview, posterPath: movie.poster_path,
+                                               backdropPath: movie.backdrop_path,
+                                               releaseDate: TMDBClient.date(movie.release_date))
+                        if let details = try? await tmdb.movieDetails(id: movie.id) {
+                            u.genres = details.genres?.map(\.name).joined(separator: ", ")
+                            u.runtime = details.runtime.flatMap { $0 > 0 ? $0 : nil }
+                            u.rating = details.vote_average.flatMap { $0 > 0 ? $0 : nil }
+                            u.collection = details.belongs_to_collection
+                        }
+                        update = u
                     }
                 case .episode:
                     let showName = item.showTitle ?? item.title
-                    let cacheKey = showName.lowercased()
+                    let cacheKey = locked ? "id:\(item.tmdbID!)" : showName.lowercased()
                     let show: TMDBClient.Show?
-                    if let cached = shows[cacheKey] { show = cached } else {
+                    if let cached = shows[cacheKey] {
+                        show = cached
+                    } else if locked, let id = item.tmdbID {
+                        show = try await tmdb.show(id: id)
+                        shows[cacheKey] = show
+                    } else {
                         show = try await tmdb.searchShow(showName, year: item.year)
                         shows[cacheKey] = show
                     }
                     if let show {
-                        item.tmdbID = show.id
-                        item.showTitle = show.name
-                        item.title = show.name
-                        item.posterPath = show.poster_path
-                        item.backdropPath = show.backdrop_path
-                        if let s = item.season, let e = item.episode,
-                           let ep = try? await tmdb.episode(show: show.id, season: s, episode: e) {
-                            item.episodeTitle = ep.name
-                            item.overview = ep.overview?.isEmpty == false ? ep.overview : show.overview
-                            item.stillPath = ep.still_path
-                        } else {
-                            item.overview = show.overview
+                        var u = MetadataUpdate(tmdbID: show.id, title: show.name, showTitle: show.name,
+                                               overview: show.overview, posterPath: show.poster_path,
+                                               backdropPath: show.backdrop_path,
+                                               releaseDate: TMDBClient.date(show.first_air_date))
+                        if showDetails[show.id] == nil, let d = try? await tmdb.showDetails(id: show.id) {
+                            showDetails[show.id] = d
                         }
+                        if let d = showDetails[show.id] {
+                            u.genres = d.genres?.map(\.name).joined(separator: ", ")
+                            u.runtime = d.episode_run_time?.first
+                            u.rating = d.vote_average.flatMap { $0 > 0 ? $0 : nil }
+                        }
+                        if let s = item.season, let e = item.episode {
+                            // One request per season instead of one per episode.
+                            let seasonKey = "\(show.id)-\(s)"
+                            if seasons[seasonKey] == nil {
+                                let episodes = (try? await tmdb.season(show: show.id, season: s)) ?? []
+                                seasons[seasonKey] = Dictionary(episodes.map { ($0.episode_number, $0) },
+                                                                uniquingKeysWith: { a, _ in a })
+                            }
+                            if let ep = seasons[seasonKey]?[e] {
+                                u.episodeTitle = ep.name
+                                if let o = ep.overview, !o.isEmpty { u.overview = o }
+                                u.stillPath = ep.still_path
+                                if let aired = TMDBClient.date(ep.air_date) { u.releaseDate = aired }
+                            }
+                        }
+                        update = u
                     }
                 }
-                item.metadataAttempted = true
+                batch.append((item, update))
             } catch {
-                // Leave metadataAttempted false so the next scan retries (e.g. no network).
+                // Leave it for next time (network error, rate limit…).
+                failures += 1
+                if case SourceError.http(let code, _) = error, code == 401 {
+                    notice = "TMDB rejected the API key. Check it in Settings."
+                    break itemLoop
+                }
             }
-            if index % 10 == 0 { try? context.save() }
+            if batch.count >= 25 {
+                apply(batch)
+                batch.removeAll()
+            }
+        }
+        apply(batch)
+        if failures > 0 && notice == nil {
+            notice = "Some artwork couldn't be loaded. It will be retried next time."
+        }
+    }
+
+    /// Applies updates and saves once, so the library redraws once per batch.
+    private func apply(_ batch: [(LibraryItem, MetadataUpdate?)]) {
+        guard !batch.isEmpty else { return }
+        for (item, update) in batch {
+            item.metadataAttempted = true
+            item.metadataVersion = Self.metadataVersion
+            guard let u = update else { continue }
+            item.tmdbID = u.tmdbID
+            if let t = u.title { item.title = t }
+            if let t = u.showTitle { item.showTitle = t }
+            if let y = u.year { item.year = y }
+            item.overview = u.overview
+            item.posterPath = u.posterPath
+            item.backdropPath = u.backdropPath
+            item.episodeTitle = u.episodeTitle
+            item.stillPath = u.stillPath
+            item.releaseDate = u.releaseDate
+            item.genres = u.genres
+            item.runtime = u.runtime
+            item.rating = u.rating
+            item.collectionID = u.collection?.id
+            item.collectionName = u.collection?.name
+            item.collectionPosterPath = u.collection?.poster_path
+            item.collectionBackdropPath = u.collection?.backdrop_path
         }
         try? context.save()
+    }
+
+    // MARK: Fix Match
+
+    /// Points a movie at the TMDB entry the user picked and refreshes its info.
+    func fixMatch(movie item: LibraryItem, tmdbID: Int) {
+        lockMatch([item], tmdbID: tmdbID)
+    }
+
+    /// Points every episode of a show at the TMDB show the user picked.
+    func fixMatch(showGroupKey: String, tmdbID: Int) {
+        let episodes = ((try? context.fetch(FetchDescriptor<LibraryItem>(
+            predicate: #Predicate<LibraryItem> { $0.kindRaw == "episode" }))) ?? [])
+            .filter { $0.showGroupKey == showGroupKey }
+        lockMatch(episodes, tmdbID: tmdbID)
+    }
+
+    private func lockMatch(_ items: [LibraryItem], tmdbID: Int) {
+        for item in items {
+            item.tmdbID = tmdbID
+            item.matchLocked = true
+            item.metadataAttempted = false
+        }
+        try? context.save()
+        Task {
+            if isScanning { cancel() }
+            while isScanning { try? await Task.sleep(nanoseconds: 200_000_000) }
+            fetchArtworkOnly()
+        }
     }
 
     /// Skips samples and trailers that clutter the library.
@@ -138,11 +364,16 @@ final class LibraryScanner: ObservableObject {
         return lower.contains("sample") || lower.contains("-trailer") || lower.hasPrefix("trailer")
     }
 
-    /// Re-fetch artwork for everything (e.g. after entering a TMDB key).
+    /// Re-fetch artwork for everything still missing it (e.g. after entering a TMDB key).
     func refreshMetadata() {
+        if isScanning { cancel() }
         let all = (try? context.fetch(FetchDescriptor<LibraryItem>())) ?? []
-        for item in all where item.tmdbID == nil { item.metadataAttempted = false }
+        for item in all where item.tmdbID == nil && item.matchLocked != true { item.metadataAttempted = false }
         try? context.save()
-        scanAll()
+        Task {
+            // Let a cancelled scan wind down first.
+            while isScanning { try? await Task.sleep(nanoseconds: 200_000_000) }
+            fetchArtworkOnly()
+        }
     }
 }

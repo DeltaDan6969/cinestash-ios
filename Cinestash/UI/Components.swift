@@ -5,15 +5,31 @@ struct Artwork: View {
     var size = "w342"
     var placeholderSymbol = "film"
 
+    @State private var image: UIImage?
+    @State private var loading = true
+
+    private var url: URL? { TMDBClient.imageURL(path, size: size) }
+
     var body: some View {
-        AsyncImage(url: TMDBClient.imageURL(path, size: size)) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
+        ZStack {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .transition(.opacity)
+            } else if loading && url != nil {
+                ShimmerPlaceholder()
             } else {
-                ZStack {
-                    LinearGradient(colors: [Color(white: 0.22), Color(white: 0.12)], startPoint: .top, endPoint: .bottom)
-                    Image(systemName: placeholderSymbol).font(.largeTitle).foregroundStyle(.secondary)
-                }
+                ShimmerPlaceholder(symbol: placeholderSymbol)
+            }
+        }
+        .task(id: url) {
+            guard let url else { image = nil; loading = false; return }
+            if let hit = ImageCache.shared.cached(url) { image = hit; loading = false; return }
+            image = nil
+            loading = true
+            let loaded = await ImageCache.shared.image(for: url)
+            withAnimation(.easeOut(duration: 0.25)) {
+                image = loaded
+                loading = false
             }
         }
     }
@@ -24,6 +40,9 @@ struct PosterCard: View {
     let subtitle: String?
     let posterPath: String?
     var progress: Double? = nil
+    var watched = false
+    /// Unwatched-episode count shown in the corner (TV shows).
+    var badge: Int? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -31,13 +50,35 @@ struct PosterCard: View {
                 .aspectRatio(2/3, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(alignment: .bottom) {
-                    if let progress, progress > 0 {
+                    if let progress, progress > 0, !watched {
                         ProgressView(value: progress).tint(.orange).padding(6)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if watched {
+                        WatchedTick().padding(6)
+                    } else if let badge, badge > 0 {
+                        Text("\(badge)")
+                            .font(.caption2.bold().monospacedDigit())
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(.orange, in: Capsule())
+                            .foregroundStyle(.black)
+                            .padding(6)
                     }
                 }
             Text(title).font(.caption.weight(.semibold)).lineLimit(1)
             if let subtitle { Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
         }
+    }
+}
+
+struct WatchedTick: View {
+    var body: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.black, .orange)
+            .font(.title3)
+            .shadow(radius: 3)
     }
 }
 
@@ -61,5 +102,99 @@ extension LibraryItem {
                      title: kind == .episode ? (showTitle ?? title) : title,
                      subtitle: kind == .episode ? displayTitle : year.map(String.init),
                      artworkPath: posterPath)
+    }
+}
+
+/// Paste-and-check field for the TMDB key. Saving verifies the key with TMDB and,
+/// if it works, starts fetching posters straight away.
+struct ArtworkKeyEditor: View {
+    @EnvironmentObject private var scanner: LibraryScanner
+    @AppStorage(SettingsKeys.tmdbKey) private var tmdbKey = ""
+    @State private var draft = ""
+    @State private var checking = false
+    @State private var result: String?
+    @State private var succeeded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                SecureField("Paste TMDB API key", text: $draft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit(save)
+                Button(checking ? "Checking…" : "Save", action: save)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || checking)
+            }
+            if let result {
+                Label(result, systemImage: succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(succeeded ? .green : .orange)
+            }
+        }
+        .onAppear { if draft.isEmpty { draft = tmdbKey } }
+    }
+
+    private func save() {
+        let key = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !checking else { return }
+        checking = true
+        result = nil
+        let previous = tmdbKey
+        tmdbKey = key
+        Task {
+            defer { checking = false }
+            do {
+                guard let client = TMDBClient() else { throw SourceError.badResponse }
+                try await client.verify()
+                succeeded = true
+                result = "Key works. Fetching posters…"
+                scanner.refreshMetadata()
+            } catch {
+                tmdbKey = previous
+                succeeded = false
+                if case SourceError.http(let code, _) = error, code == 401 {
+                    result = "TMDB rejected this key. Copy the “API Key” or the “API Read Access Token” from your TMDB API settings."
+                } else {
+                    result = "Couldn't reach TMDB: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+}
+
+/// Scan progress, a Stop button, and anything about artwork the user should know.
+struct LibraryStatusBanner: View {
+    let hasItems: Bool
+    @EnvironmentObject private var scanner: LibraryScanner
+    @AppStorage(SettingsKeys.tmdbKey) private var tmdbKey = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if scanner.isScanning {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text(scanner.status).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer()
+                    Button("Stop") { scanner.cancel() }.font(.footnote.weight(.semibold))
+                }
+            }
+            if hasItems && AppConfig.tmdbKey == nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Get posters and descriptions", systemImage: "photo.on.rectangle.angled")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Artwork comes from The Movie Database. Paste your free API key once and Cinestash fills in your library.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    ArtworkKeyEditor()
+                    Link("Get a free key at themoviedb.org", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
+                        .font(.footnote)
+                }
+                .padding(14)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+            } else if let notice = scanner.notice, !scanner.isScanning {
+                Label(notice, systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal)
     }
 }

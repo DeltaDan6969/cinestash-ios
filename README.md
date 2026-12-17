@@ -19,15 +19,33 @@ The "None" rows work as soon as the app builds. With `rclone serve webdav` runni
 
 ## Features
 
-- **Library**: add folders and Cinestash scans them, recognises movies and episodes from file names (`Show.S01E02…`, `Movie (2019)…`) and pulls posters and descriptions from TMDB.
-- **Home**: Continue Watching, Recently Added Movies, Recently Added Episodes.
-- **Movies / TV Shows**: poster grids with search; shows are grouped by season.
+- **Library**: add folders and Cinestash scans them, recognises movies and episodes from file names (`Show.S01E02…`, `Movie (2019)…`) and pulls posters, descriptions, genres, runtime, ratings, cast and collections from TMDB. **Fix Match** corrects wrong guesses.
+- **Home**: a swipeable banner, Continue Watching, Up Next, Recently Watched, and new movies and shows sorted by date added or release date.
+- **Movies / TV Shows**: poster grids with sort (title, date added, release date, rating) and filters (genre, unwatched), movie collections, watched ticks and unwatched-episode counts. Detail pages with backdrop, cast, Resume with time left and season tabs.
+- **Search** across movies, shows, episodes and genres. iPad gets a sidebar.
 - **Two playback engines**:
-  - Apple's AVPlayer for MP4/MOV/M4V: HDR, Dolby Vision, AirPlay, Picture in Picture.
-  - VLC for everything else: MKV, AVI, WebM, TS, DTS, TrueHD, AC3, PGS/ASS subtitles, with audio and subtitle track pickers.
+  - Apple's AVPlayer for MP4/MOV/M4V: HDR, Dolby Vision, AirPlay, Picture in Picture, playback speed.
+  - VLC for everything else: MKV, AVI, WebM, TS, DTS, TrueHD, AC3, PGS/ASS subtitles, with audio and subtitle track pickers. Gestures (double-tap to skip, swipe for brightness and volume, pinch to fill), speed, sleep timer, AirPlay.
+- **Episodes**: Up Next card with auto-play of the next episode, Skip Intro button.
+- **Subtitles**: `.srt`/`.ass`/`.vtt` files next to the video load automatically; search and download from OpenSubtitles; size and timing controls. Audio and subtitle choices are remembered per show.
+- **Downloads** for offline viewing, with a storage manager.
+- **Sync**: watch progress over iCloud between your devices, and optional **Trakt** scrobbling and history import.
+- **Face ID lock**, **Siri & Shortcuts** ("Continue watching in Cinestash", "Play the next episode of … in Cinestash"), a **Home Screen widget**, and on-device **crash reports** users can share.
 - **Resume** playback at the saved position on any file.
 - **Streams without downloading.** Dropbox, OneDrive and S3 give short-lived direct links. For everything else, a small HTTP server inside the app (on `127.0.0.1`) sits between the player and the cloud. It adds auth headers (Google Drive, Box, WebDAV) or decrypts MEGA's AES-CTR stream on the fly, and handles seek (byte-range) requests. Both players can then jump anywhere in a file instantly.
 - Tokens and passwords are stored in the iOS Keychain, and OAuth tokens refresh automatically, even in the middle of playback.
+
+## Optional features that need setup
+
+Everything below is off until configured, so a plain build always signs and runs.
+
+| Feature | What to do |
+|---|---|
+| Online subtitles | Create an API consumer at opensubtitles.com, set `OPENSUBTITLES_API_KEY` (or users paste their own in Settings). |
+| Trakt | Create an app at trakt.tv/oauth/applications with redirect URI `urn:ietf:wg:oauth:2.0:oob`; set `TRAKT_CLIENT_ID` and `TRAKT_CLIENT_SECRET`. |
+| iCloud sync | Enable **iCloud → Key-value storage** and **App Groups** on the App ID, create an App Group (e.g. `group.com.you.cinestash`), set `CINESTASH_APP_GROUP` and `CINESTASH_ENTITLEMENTS = Cinestash/Cinestash.entitlements`, then regenerate the provisioning profile. |
+| Widget | Do the iCloud/App Group steps, register `<bundle id>.widget` with the same App Group and its own profile, and run `CINESTASH_WIDGET=YES xcodegen generate`. |
+| Privacy policy link | Host `docs/PRIVACY.md` somewhere public and set `CINESTASH_PRIVACY_URL` (write `https:/$()/…` because `//` starts a comment in xcconfig). |
 
 ## Run it (on a Mac)
 
@@ -109,8 +127,7 @@ To add another provider, implement the `MediaSource` protocol (`list(folderID:)`
 ## Ideas for next steps
 
 - An Apple TV (tvOS) version: the SwiftUI screens and `TVVLCKit` are mostly ready for it.
+- Chromecast (needs the Google Cast SDK and a registered Cast app ID).
 - SMB/NFS clients built into the app (for example the AMSMB2 package), Plex and Jellyfin servers.
 - MEGA public *file* links, plus shares that use RSA-wrapped keys.
-- External subtitle files (`.srt` next to the video) and OpenSubtitles search.
-- Syncing watch progress across devices with CloudKit.
-- Trakt scrobbling.
+- Automatic intro detection (today Skip Intro jumps a fixed number of seconds).

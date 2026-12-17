@@ -126,6 +126,24 @@ final class LibraryItem {
     var stillPath: String?
     var metadataAttempted: Bool
     var addedAt: Date
+    /// Movie release date or episode air date, from TMDB.
+    var releaseDate: Date?
+    /// Which version of the artwork lookup filled this item (lets new fields be backfilled).
+    var metadataVersion: Int?
+    /// Comma-separated genre names from TMDB.
+    var genres: String?
+    /// Runtime in minutes (movies) or typical episode length (shows).
+    var runtime: Int?
+    /// TMDB average vote, 0–10.
+    var rating: Double?
+    var collectionID: Int?
+    var collectionName: String?
+    var collectionPosterPath: String?
+    var collectionBackdropPath: String?
+    /// Set when the user picked the match by hand; automatic lookups leave it alone.
+    var matchLocked: Bool?
+    /// Subtitle files found next to the video (JSON-encoded [RemoteItem]).
+    var subtitleData: Data?
 
     init(sourceID: UUID, folderID: UUID, file: RemoteItem, parsed: ParsedName) {
         self.key = ProgressKey.make(sourceID: sourceID, fileID: file.id)
@@ -147,6 +165,31 @@ final class LibraryItem {
     var kind: LibraryKind { LibraryKind(rawValue: kindRaw) ?? .movie }
 
     /// Groups episodes of the same show.
+    /// Release date for sorting; falls back to 1 January of the year from the file name.
+    var releaseSortDate: Date {
+        if let releaseDate { return releaseDate }
+        if let year, let date = Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: 1, day: 1)) {
+            return date
+        }
+        return .distantPast
+    }
+
+    var subtitleFiles: [RemoteItem] {
+        get { subtitleData.flatMap { try? JSONDecoder().decode([RemoteItem].self, from: $0) } ?? [] }
+        set { subtitleData = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue) }
+    }
+
+    /// Identifies the same movie/episode across devices (source IDs differ per device).
+    var syncID: String {
+        if kind == .movie, let tmdbID { return "m:\(tmdbID)" }
+        if kind == .episode, let tmdbID, let season, let episode { return "e:\(tmdbID):\(season):\(episode)" }
+        return "f:" + fileName.lowercased()
+    }
+
+    var genreList: [String] {
+        (genres ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
     var showGroupKey: String {
         if let tmdbID { return "tmdb:\(tmdbID)" }
         return "name:\((showTitle ?? title).lowercased())"
@@ -178,6 +221,11 @@ final class PlaybackProgress {
     var position: Double
     var duration: Double
     var updatedAt: Date
+    /// Finished, or marked as watched by hand.
+    var watched: Bool?
+    /// Audio/subtitle language picked by the user (remembered per show).
+    var audioLanguage: String?
+    var subtitleLanguage: String?
 
     init(key: String, sourceID: UUID, fileID: String, fileName: String, title: String) {
         self.key = key
@@ -192,6 +240,69 @@ final class PlaybackProgress {
 
     var fraction: Double { duration > 0 ? min(1, position / duration) : 0 }
     var isInProgress: Bool { position > 30 && (duration <= 0 || position < duration * 0.93) }
+    var isWatched: Bool { watched == true }
+    var remaining: Double { max(0, duration - position) }
+}
+
+enum DownloadState: String, Codable { case queued, downloading, done, failed }
+
+/// A file saved on the device for offline viewing.
+@Model
+final class DownloadRecord {
+    @Attribute(.unique) var key: String
+    var sourceID: UUID
+    var fileID: String
+    var fileName: String
+    var title: String
+    var subtitle: String?
+    var artworkPath: String?
+    var stateRaw: String
+    var bytes: Int64
+    var expectedBytes: Int64
+    var localName: String?
+    var errorMessage: String?
+    var createdAt: Date
+
+    init(item: LibraryItem) {
+        key = item.key
+        sourceID = item.sourceID
+        fileID = item.fileID
+        fileName = item.fileName
+        let playable = item.playable()
+        title = playable.title
+        subtitle = playable.subtitle
+        artworkPath = item.posterPath
+        stateRaw = DownloadState.queued.rawValue
+        bytes = 0
+        expectedBytes = item.size
+        createdAt = Date()
+    }
+
+    var state: DownloadState {
+        get { DownloadState(rawValue: stateRaw) ?? .failed }
+        set { stateRaw = newValue.rawValue }
+    }
+}
+
+/// How the Home page orders new movies and shows.
+enum LibrarySort: String, CaseIterable, Identifiable {
+    case dateAdded, releaseDate
+    var id: String { rawValue }
+    var title: String { self == .dateAdded ? "Date Added" : "Release Date" }
+}
+
+/// Orders for the Movies and TV Shows grids.
+enum GridSort: String, CaseIterable, Identifiable {
+    case title, dateAdded, releaseDate, rating
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .title: return "Title"
+        case .dateAdded: return "Date Added"
+        case .releaseDate: return "Release Date"
+        case .rating: return "Rating"
+        }
+    }
 }
 
 enum ProgressKey {
@@ -228,6 +339,9 @@ enum VideoFormats {
     static let all: Set<String> = native.union([
         "mkv", "avi", "webm", "ts", "m2ts", "mts", "wmv", "flv", "mpg", "mpeg", "vob", "ogv", "divx", "rmvb", "asf", "f4v"
     ])
+
+    static let subtitles: Set<String> = ["srt", "ass", "ssa", "vtt", "sub", "smi"]
+    static func isSubtitle(_ name: String) -> Bool { subtitles.contains(ext(name)) }
 
     static func ext(_ name: String) -> String { (name as NSString).pathExtension.lowercased() }
     static func isVideo(_ name: String) -> Bool { all.contains(ext(name)) }

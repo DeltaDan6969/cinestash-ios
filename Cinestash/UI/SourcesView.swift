@@ -8,6 +8,7 @@ struct SourcesView: View {
     @Query(sort: \SourceAccount.createdAt) private var accounts: [SourceAccount]
     @Query private var folders: [LibraryFolder]
     @State private var showingAdd = false
+    @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
@@ -30,6 +31,11 @@ struct SourcesView: View {
                     }
                     Button { showingAdd = true } label: { Label("Add Source", systemImage: "plus") }
                 }
+                Section {
+                    NavigationLink { DownloadsView() } label: {
+                        Label("Downloads", systemImage: "arrow.down.circle")
+                    }
+                }
                 if !folders.isEmpty {
                     Section {
                         ForEach(folders) { folder in
@@ -42,10 +48,18 @@ struct SourcesView: View {
                         .onDelete { offsets in
                             for i in offsets { scanner.removeFolder(folders[i]) }
                         }
-                        Button { scanner.scanAll() } label: {
-                            Label(scanner.isScanning ? scanner.status : "Rescan Library", systemImage: "arrow.clockwise")
+                        if scanner.isScanning {
+                            HStack {
+                                ProgressView()
+                                Text(scanner.status).font(.footnote).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Stop") { scanner.cancel() }
+                            }
+                        } else {
+                            Button { scanner.scanAll() } label: {
+                                Label("Rescan Library", systemImage: "arrow.clockwise")
+                            }
                         }
-                        .disabled(scanner.isScanning)
                     } header: {
                         Text("Library Folders")
                     } footer: {
@@ -54,8 +68,15 @@ struct SourcesView: View {
                 }
             }
             .navigationTitle("Sources")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("Settings")
+                }
+            }
             .navigationDestination(for: BrowseTarget.self) { FolderBrowserView(target: $0) }
             .sheet(isPresented: $showingAdd) { AddSourceView() }
+            .sheet(isPresented: $showSettings) { SettingsView(isSheet: true) }
         }
     }
 }
