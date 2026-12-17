@@ -25,6 +25,7 @@ struct Artwork: View {
                 ShimmerPlaceholder(symbol: placeholderSymbol)
             }
         }
+        .accessibilityHidden(true)   // decorative: the card's text says what it is
         .task(id: url) {
             guard let url else { image = nil; loading = false; return }
             if let hit = ImageCache.shared.cached(url) { image = hit; loading = false; return }
@@ -73,6 +74,21 @@ struct PosterCard: View {
             Text(title).font(.caption.weight(.semibold)).lineLimit(1)
             if let subtitle { Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(accessibilityStatus)
+    }
+
+    /// "2019, watched" / "1999, 40 percent watched" / "3 unwatched"
+    private var accessibilityStatus: String {
+        var parts: [String] = []
+        if let subtitle { parts.append(subtitle) }
+        if watched {
+            parts.append("Watched")
+        } else if let progress, progress > 0 {
+            parts.append("\(Int(progress * 100)) percent watched")
+        }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -83,6 +99,7 @@ struct WatchedTick: View {
             .foregroundStyle(.black, .orange)
             .font(.title3)
             .shadow(radius: 3)
+            .accessibilityLabel("Watched")
     }
 }
 

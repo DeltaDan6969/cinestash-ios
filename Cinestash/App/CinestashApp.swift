@@ -51,6 +51,9 @@ struct RootView: View {
     @EnvironmentObject private var scanner: LibraryScanner
     @EnvironmentObject private var lock: AppLock
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("hasOnboarded") private var hasOnboarded = false
+    @Query private var sources: [SourceAccount]
+    @State private var showOnboarding = false
 
     var body: some View {
         tabs
@@ -81,6 +84,17 @@ struct RootView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
                 }
             }
+        }
+        .fullScreenCover(isPresented: $showOnboarding) {
+            OnboardingView {
+                hasOnboarded = true
+                showOnboarding = false
+            }
+        }
+        .task {
+            // First launch only; people who already have storage connected skip it.
+            guard !hasOnboarded else { return }
+            if sources.isEmpty { showOnboarding = true } else { hasOnboarded = true }
         }
         .alert("Can't play this file", isPresented: Binding(
             get: { playback.errorMessage != nil },
