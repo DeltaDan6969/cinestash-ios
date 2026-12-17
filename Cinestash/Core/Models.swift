@@ -31,16 +31,38 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// Nil when the provider can be used; otherwise why not.
+    /// Nil when the provider can be used; otherwise why not (developer detail, shown in the info pop-up).
     var unavailableReason: String? {
         switch self {
         case .files, .webDAV, .mega, .s3: return nil
         case .box:
             return AppConfig.boxClientID == nil || AppConfig.boxClientSecret == nil
-                ? "Set BOX_CLIENT_ID and BOX_CLIENT_SECRET in Config/Secrets.xcconfig" : nil
-        case .googleDrive: return AppConfig.googleClientID == nil ? "Set GOOGLE_CLIENT_ID in Config/Secrets.xcconfig" : nil
-        case .dropbox: return AppConfig.dropboxAppKey == nil ? "Set DROPBOX_APP_KEY in Config/Secrets.xcconfig" : nil
-        case .oneDrive: return AppConfig.microsoftClientID == nil ? "Set MICROSOFT_CLIENT_ID in Config/Secrets.xcconfig" : nil
+                ? "Add BOX_CLIENT_ID and BOX_CLIENT_SECRET to Config/Secrets.xcconfig." : nil
+        case .googleDrive: return AppConfig.googleClientID == nil ? "Add GOOGLE_CLIENT_ID to Config/Secrets.xcconfig." : nil
+        case .dropbox: return AppConfig.dropboxAppKey == nil ? "Add DROPBOX_APP_KEY to Config/Secrets.xcconfig." : nil
+        case .oneDrive: return AppConfig.microsoftClientID == nil ? "Add MICROSOFT_CLIENT_ID to Config/Secrets.xcconfig." : nil
+        }
+    }
+
+    /// Where the app developer registers Cinestash with this provider.
+    var developerConsole: (title: String, url: URL)? {
+        switch self {
+        case .googleDrive: return ("Google Cloud Console", URL(string: "https://console.cloud.google.com/apis/credentials")!)
+        case .dropbox: return ("Dropbox App Console", URL(string: "https://www.dropbox.com/developers/apps")!)
+        case .oneDrive: return ("Microsoft Entra app registrations", URL(string: "https://entra.microsoft.com/")!)
+        case .box: return ("Box Developer Console", URL(string: "https://app.box.com/developers/console")!)
+        default: return nil
+        }
+    }
+
+    /// The provider's own app, which can add itself to the Files app (a no-setup alternative).
+    var filesAppAlternative: String? {
+        switch self {
+        case .googleDrive: return "Google Drive"
+        case .dropbox: return "Dropbox"
+        case .oneDrive: return "OneDrive"
+        case .box: return "Box"
+        default: return nil
         }
     }
 }
