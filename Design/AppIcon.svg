@@ -1,58 +1,45 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#232852"/>
-      <stop offset="1" stop-color="#0A0C1C"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.62" r="0.55">
-      <stop offset="0" stop-color="#FF7A1A" stop-opacity="0.35"/>
-      <stop offset="1" stop-color="#FF7A1A" stop-opacity="0"/>
+    <radialGradient id="bg" cx="0.5" cy="0.42" r="0.78">
+      <stop offset="0" stop-color="#33174F"/>
+      <stop offset="0.55" stop-color="#160B28"/>
+      <stop offset="1" stop-color="#07040E"/>
     </radialGradient>
-    <linearGradient id="front" x1="0" y1="0" x2="0.9" y2="1">
-      <stop offset="0" stop-color="#FFC15A"/>
-      <stop offset="1" stop-color="#FF5E00"/>
+    <radialGradient id="beam" cx="0.5" cy="0" r="1" fx="0.5" fy="0">
+      <stop offset="0" stop-color="#FFD9A8" stop-opacity="0.20"/>
+      <stop offset="0.7" stop-color="#FFD9A8" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#FFD9A8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0.25" y1="0" x2="0.55" y2="1">
+      <stop offset="0" stop-color="#FFCB5C"/>
+      <stop offset="0.45" stop-color="#FF7A2F"/>
+      <stop offset="1" stop-color="#E5245E"/>
     </linearGradient>
-    <linearGradient id="mid" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7A80C9"/>
-      <stop offset="1" stop-color="#4C5296"/>
+    <linearGradient id="play" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#FFE3C8"/>
     </linearGradient>
-    <linearGradient id="back" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#454A85"/>
-      <stop offset="1" stop-color="#2C3062"/>
-    </linearGradient>
-    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000" flood-opacity="0.45"/>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="42"/>
+    </filter>
+    <filter id="haze" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity="0.5"/>
     </filter>
   </defs>
-
   <rect width="1024" height="1024" fill="url(#bg)"/>
-  <rect width="1024" height="1024" fill="url(#glow)"/>
-
-  <!-- the "stash": a fanned stack of film frames -->
-  <g transform="translate(512 556) scale(1.1)">
-    <rect x="-280" y="-200" width="560" height="380" rx="64" fill="url(#back)"
-          transform="translate(-34 -118) rotate(-11)" filter="url(#shadow)"/>
-    <rect x="-280" y="-200" width="560" height="380" rx="64" fill="url(#mid)"
-          transform="translate(-14 -62) rotate(-5)" filter="url(#shadow)"/>
-
-    <g filter="url(#shadow)">
-      <rect x="-300" y="-205" width="600" height="410" rx="70" fill="url(#front)"/>
-      <!-- sprocket holes -->
-      <g fill="#9A3A00" fill-opacity="0.28">
-        <rect x="-226" y="-176" width="52" height="30" rx="12"/>
-        <rect x="-126" y="-176" width="52" height="30" rx="12"/>
-        <rect x="-26"  y="-176" width="52" height="30" rx="12"/>
-        <rect x="74"   y="-176" width="52" height="30" rx="12"/>
-        <rect x="174"  y="-176" width="52" height="30" rx="12"/>
-        <rect x="-226" y="146" width="52" height="30" rx="12"/>
-        <rect x="-126" y="146" width="52" height="30" rx="12"/>
-        <rect x="-26"  y="146" width="52" height="30" rx="12"/>
-        <rect x="74"   y="146" width="52" height="30" rx="12"/>
-        <rect x="174"  y="146" width="52" height="30" rx="12"/>
-      </g>
-      <!-- play button -->
-      <path d="M -62 -98 L 112 0 L -62 98 Z" fill="#FFFFFF"
-            stroke="#FFFFFF" stroke-width="44" stroke-linejoin="round"/>
-    </g>
+  <!-- soft projector light from above -->
+  <polygon points="452,-40 572,-40 980,1060 44,1060" fill="url(#beam)" filter="url(#haze)"/>
+  <g transform="translate(24 0)">
+    <!-- glow behind the mark -->
+    <path d="M 708 756 A 300 300 0 1 1 708 324" fill="none" stroke="#FF6A2B" stroke-width="140" stroke-linecap="round" filter="url(#glow)" opacity="0.7"/>
+    <!-- the C, opening to the right -->
+    <path d="M 708 756 A 300 300 0 1 1 708 324" fill="none" stroke="url(#ring)" stroke-width="128" stroke-linecap="round" filter="url(#soft)"/>
+    <!-- light catching the top of the C -->
+    <path d="M 318 340 A 300 300 0 0 1 548 246" fill="none" stroke="#FFFFFF" stroke-opacity="0.4" stroke-width="16" stroke-linecap="round"/>
+    <!-- play button, pointing out through the opening -->
+    <path d="M 446 424 L 446 656 L 640 540 Z" fill="url(#play)" stroke="url(#play)" stroke-width="54" stroke-linejoin="round" filter="url(#soft)"/>
   </g>
 </svg>
