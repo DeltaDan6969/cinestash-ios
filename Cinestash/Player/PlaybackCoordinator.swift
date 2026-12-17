@@ -306,8 +306,7 @@ final class NativePlayerController: AVPlayerViewController {
     // Skip Intro / Next Episode buttons over Apple's player.
     private lazy var skipIntroButton = overlayButton("Skip Intro", symbol: "forward.fill") { [weak self] in
         guard let self, let player = self.player else { return }
-        self.introSkipped = true
-        self.skipIntroButton.isHidden = true
+        self.introSkipped = true   // the next tick hides the button
         let skip = UserDefaults.standard.object(forKey: SettingsKeys.skipIntroSeconds) as? Double ?? 85
         player.seek(to: CMTime(seconds: player.currentTime().seconds + skip, preferredTimescale: 600))
     }
