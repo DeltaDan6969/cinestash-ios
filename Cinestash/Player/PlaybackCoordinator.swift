@@ -699,7 +699,8 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
 
     private func showFormatBadge(seen: String?) {
         // Title: what the file is, or failing that what Apple's player found.
-        var features = formatBadge.map { $0.hasPrefix("HDR10 (") ? "HDR10" : $0 }
+        // "Dolby Vision (converted from…)": the part in brackets becomes a note underneath.
+        var features = formatBadge.map { $0.components(separatedBy: " (")[0] }
         if features.isEmpty, let seen, seen != "SDR" { features = [seen] }
         guard !features.isEmpty else { return }
         let video = features.first { $0.hasPrefix("Dolby Vision") || $0.hasPrefix("HDR") || $0 == "HLG" }
@@ -711,8 +712,10 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         }
 
         var notes: [String] = []
-        if let original = formatBadge.first(where: { $0.hasPrefix("HDR10 (") }) {
-            notes.append(original.dropFirst("HDR10 (".count).dropLast().description + ", playing its HDR10 layer.")
+        for feature in formatBadge {
+            guard let open = feature.range(of: " ("), feature.hasSuffix(")") else { continue }
+            let note = feature[open.upperBound...].dropLast()
+            notes.append(note.prefix(1).uppercased() + note.dropFirst() + ".")
         }
         if video != nil {
             if ProcessInfo.processInfo.isLowPowerModeEnabled {

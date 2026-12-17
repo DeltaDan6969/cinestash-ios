@@ -47,6 +47,8 @@ struct RemuxVideoConfig {
     /// Drop Dolby Vision enhancement-layer and metadata NAL units (types 62 and 63), leaving
     /// plain HDR10. Used for dual-layer profile 7, which Apple devices can't decode.
     var stripDolbyVisionNALs = false
+    /// Convert Dolby Vision profile 7 metadata to profile 8.1 and drop the enhancement layer.
+    var convertDolbyVisionToProfile81 = false
     /// 16 (PQ) or 18 (HLG): written as a colour box (BT.2020) so Apple's player knows the
     /// video is HDR and switches the screen into HDR mode. Nil for SDR and Dolby Vision profile 5.
     var colourTransfer: Int? = nil

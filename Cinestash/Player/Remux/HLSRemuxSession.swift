@@ -183,6 +183,9 @@ enum RemuxCache {
     struct Entry: Codable {
         var header: MKVHeader
         var firstAudio: [String: Data]
+        /// Dolby Vision profile found in the video itself (0: none), for files whose
+        /// header doesn't declare it.
+        var rpuProfile: Int?
     }
 
     private static var folder: URL {
@@ -240,28 +243,54 @@ actor HLSRemuxSession {
         let segments = makeSegments(header)
         guard !segments.isEmpty else { throw RemuxError.unsupported("no segments") }
 
-        // The first audio frame describes the Dolby stream (channels, Atmos…).
+        // The first audio frame describes the Dolby stream (channels, Atmos…), and the
+        // first video frames show whether there's Dolby Vision metadata in the video.
         var firstAudio: Data? = entry.firstAudio[String(audioTrack.number)]
-        for segment in segments.prefix(3) where firstAudio == nil {
+        var rpuProfile = entry.rpuProfile
+        let nalLengthSize = Int(videoTrack.codecPrivate[21] & 3) + 1
+        for segment in segments.prefix(3) where firstAudio == nil || rpuProfile == nil {
             let probeRange = segment.byteRange.lowerBound ..< min(segment.byteRange.upperBound,
                                                                   segment.byteRange.lowerBound + (4 << 20))
             let data = try await source.read(probeRange)
-            firstAudio = MatroskaReader.frames(in: data, scale: header.timestampScale, tracks: [audioTrack.number])
-                .first?.data
+            let frames = MatroskaReader.frames(in: data, scale: header.timestampScale,
+                                               tracks: [audioTrack.number, videoTrack.number])
+            if firstAudio == nil { firstAudio = frames.first { $0.track == audioTrack.number }?.data }
+            if rpuProfile == nil {
+                let video = frames.filter { $0.track == videoTrack.number }.prefix(8)
+                if !video.isEmpty {
+                    rpuProfile = video.lazy.compactMap { DolbyVisionRPU.profile(inSample: $0.data, lengthSize: nalLengthSize) }
+                        .first ?? 0
+                }
+            }
         }
         guard let audio = RemuxAudioConfig.make(track: audioTrack, firstFrame: firstAudio) else {
             throw RemuxError.unsupported("audio \(audioTrack.codecID)")
         }
-        if let cacheKey, let firstAudio, cached == nil || entry.firstAudio[String(audioTrack.number)] == nil {
+        if let cacheKey, let firstAudio,
+           cached == nil || entry.firstAudio[String(audioTrack.number)] == nil || entry.rpuProfile != rpuProfile {
             entry.firstAudio[String(audioTrack.number)] = firstAudio
+            entry.rpuProfile = rpuProfile
             RemuxCache.save(entry, key: cacheKey, size: source.size)
         }
 
-        // Dolby Vision: profiles 5 and 8 play on Apple devices. Profile 7 (dual layer)
-        // falls back to its HDR10 base layer.
+        // Dolby Vision: profiles 5 and 8 play on Apple devices. Profile 7 (dual layer, from
+        // UHD Blu-rays) is converted to 8.1, as is metadata in files whose header doesn't
+        // mention it.
+        let declared = Int(videoTrack.transfer)
+        let transfer = declared != 0 && declared != 2 ? declared : (HEVCInfo.transfer(hvcC: videoTrack.codecPrivate) ?? declared)
         var dolbyVision = videoTrack.dolbyVision
         var dvInfo = dolbyVision.flatMap { FragmentedMP4.dolbyVisionInfo($0.record) }
-        if let info = dvInfo, info.profile != 5 && info.profile != 8 {
+        var convertDV = false
+        let fps = videoTrack.defaultDurationNs > 0 ? 1e9 / Double(videoTrack.defaultDurationNs) : 24
+        let streamProfile = rpuProfile ?? 0
+        if dvInfo == nil || dvInfo?.profile == 7, streamProfile == 7 || streamProfile == 8 {
+            convertDV = streamProfile == 7
+            let level = dvInfo?.level ?? DolbyVisionRPU.level(width: videoTrack.width, height: videoTrack.height, fps: fps)
+            let compatibility = transfer == 18 ? 4 : 1
+            dolbyVision = DolbyVisionConfig(boxType: "dvvC", record: DolbyVisionRPU.configRecord(
+                profile: 8, level: level, compatibility: compatibility))
+            dvInfo = (8, level, compatibility)
+        } else if let info = dvInfo, info.profile != 5 && info.profile != 8 {
             dolbyVision = nil
             dvInfo = nil
         }
@@ -272,6 +301,7 @@ actor HLSRemuxSession {
                                      dolbyVision: dolbyVision, width: videoTrack.width, height: videoTrack.height,
                                      timescale: timescale, frameDuration: frameDuration,
                                      stripDolbyVisionNALs: stripDV)
+        video.convertDolbyVisionToProfile81 = convertDV
 
         // HLS attributes.
         guard let hevcCodec = FragmentedMP4.hevcCodecString(videoTrack.codecPrivate) else {
@@ -281,12 +311,9 @@ actor HLSRemuxSession {
         var supplemental: String?
         var range = "SDR"
         var features: [String] = []
-        // Many MKVs don't state their colour in the header; the HEVC stream itself does.
-        let declared = Int(videoTrack.transfer)
-        let transfer = declared != 0 && declared != 2 ? declared : (HEVCInfo.transfer(hvcC: videoTrack.codecPrivate) ?? declared)
         if let info = dvInfo {
             let level = String(format: "%02d", info.level)
-            features.append("Dolby Vision")
+            features.append(convertDV ? "Dolby Vision (converted from Blu-ray profile 7)" : "Dolby Vision")
             if info.profile == 5 {
                 codecs = "dvh1.05.\(level)"
                 range = "PQ"
@@ -301,7 +328,7 @@ actor HLSRemuxSession {
             range = "PQ"
             // Dual-layer Dolby Vision (profile 7, from Blu-rays) isn't playable on Apple
             // devices; its HDR10 base layer is.
-            features.append(videoTrack.dolbyVision != nil ? "HDR10 (Dolby Vision profile 7 not supported)" : "HDR10")
+            features.append(videoTrack.dolbyVision != nil ? "HDR10 (its Dolby Vision layer couldn't be read)" : "HDR10")
         } else if transfer == 18 {
             range = "HLG"
             features.append("HLG")
@@ -468,9 +495,15 @@ actor HLSRemuxSession {
     /// Frames arrive in decode order with presentation times. Decode times are the
     /// presentation times sorted, so frame order and timing stay continuous across segments.
     private static func videoRun(_ frames: [MKVFrame], _ v: RemuxVideoConfig) -> FragmentedMP4.TrackRun {
-        let payloads: [Data] = v.stripDolbyVisionNALs
-            ? frames.map { removeDolbyVisionNALs($0.data, lengthSize: v.hvcC.count > 21 ? Int(v.hvcC[21] & 3) + 1 : 4) }
-            : frames.map(\.data)
+        let lengthSize = v.hvcC.count > 21 ? Int(v.hvcC[21] & 3) + 1 : 4
+        let payloads: [Data]
+        if v.convertDolbyVisionToProfile81 {
+            payloads = frames.map { DolbyVisionRPU.convertSample($0.data, lengthSize: lengthSize) }
+        } else if v.stripDolbyVisionNALs {
+            payloads = frames.map { removeDolbyVisionNALs($0.data, lengthSize: lengthSize) }
+        } else {
+            payloads = frames.map(\.data)
+        }
         let scale = Double(v.timescale) / 1e9
         let pts: [Int64] = frames.map { frame in
             let ticks = Double(max(0, frame.timeNs)) * scale
