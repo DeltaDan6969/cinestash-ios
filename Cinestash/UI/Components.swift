@@ -202,3 +202,60 @@ struct LibraryStatusBanner: View {
         .padding(.horizontal)
     }
 }
+
+/// A small pop-up with an explanation and optional links ("More info").
+struct InfoSheet: View {
+    struct Item: Identifiable {
+        let id = UUID()
+        let symbol: String
+        let title: String
+        let text: String
+    }
+
+    let title: String
+    let intro: String?
+    let items: [Item]
+    var links: [(title: String, url: URL)] = []
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let intro {
+                    Section { Text(intro).font(.subheadline).foregroundStyle(.secondary) }
+                }
+                Section {
+                    ForEach(items) { item in
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title).font(.subheadline.weight(.semibold))
+                                Text(item.text).font(.subheadline).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } icon: {
+                            Image(systemName: item.symbol).foregroundStyle(.orange)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+                if !links.isEmpty {
+                    Section("More info") {
+                        ForEach(links.indices, id: \.self) { index in
+                            let link = links[index]
+                            Link(destination: link.url) {
+                                Label(link.title, systemImage: "arrow.up.right.square")
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}

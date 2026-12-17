@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.enginePreference) private var engine = EnginePreference.automatic.rawValue
     @AppStorage(SettingsKeys.autoPlayNext) private var autoPlayNext = true
     @AppStorage(SettingsKeys.appleRemux) private var appleRemux = true
+    @State private var showPlaybackInfo = false
     @AppStorage(SettingsKeys.skipIntroSeconds) private var skipIntro = 85.0
     @AppStorage(SettingsKeys.openSubtitlesKey) private var openSubtitlesKey = ""
     @AppStorage(SettingsKeys.openSubtitlesUser) private var openSubtitlesUser = ""
@@ -83,7 +84,9 @@ struct SettingsView: View {
                 } header: {
                     Text("Playback")
                 } footer: {
-                    Text("Automatic uses Apple's player for MP4/MOV (HDR, AirPlay, Picture in Picture), and for MKV files with Dolby Vision, HDR10 or Dolby Atmos when “Dolby Vision & Atmos for MKV” is on (the file is repackaged as it plays, nothing is re-encoded; TrueHD and DTS audio and the MKV's own subtitles stay with VLC). VLC plays everything else (MKV, AVI, DTS, TrueHD, PGS subtitles, subtitle files next to the video). In the VLC player: double-tap the sides to skip, swipe up or down on the left for brightness and on the right for volume, and pinch to fill the screen.")
+                    Button { showPlaybackInfo = true } label: {
+                        Label("How playback works", systemImage: "info.circle").font(.footnote)
+                    }
                 }
 
                 Section {
@@ -242,6 +245,7 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .sheet(isPresented: $showPlaybackInfo) { PlaybackInfoSheet() }
             .navigationTitle("Settings")
             .toolbar {
                 if isSheet {
@@ -249,5 +253,28 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+}
+
+/// What "Automatic" does, in its own pop-up instead of a long footer.
+private struct PlaybackInfoSheet: View {
+    var body: some View {
+        InfoSheet(
+            title: "How Playback Works",
+            intro: "With the player engine on Automatic, Cinestash picks the best player for each file.",
+            items: [
+                .init(symbol: "apple.logo", title: "Apple's player",
+                      text: "MP4 and MOV files: HDR, Dolby Vision, AirPlay and Picture in Picture."),
+                .init(symbol: "sparkles.tv", title: "Dolby Vision & Atmos for MKV",
+                      text: "MKV files with Dolby Vision, HDR10 or Dolby Atmos are repackaged as they play (nothing is re-encoded) so Apple's player can show them at their best. TrueHD and DTS audio, and subtitles inside the MKV, stay with VLC."),
+                .init(symbol: "play.rectangle.on.rectangle", title: "VLC engine",
+                      text: "Everything else: other MKVs, AVI, DTS, TrueHD, PGS subtitles and subtitle files next to the video. If Apple's player can't play a file, VLC takes over from the same point."),
+                .init(symbol: "hand.tap", title: "VLC gestures",
+                      text: "Double-tap the sides to skip. Swipe up or down on the left for brightness and on the right for volume. Pinch to fill the screen."),
+            ],
+            links: [
+                ("About Dolby Vision", URL(string: "https://www.dolby.com/technologies/dolby-vision/")!),
+                ("About Dolby Atmos", URL(string: "https://www.dolby.com/technologies/dolby-atmos/")!),
+            ])
     }
 }

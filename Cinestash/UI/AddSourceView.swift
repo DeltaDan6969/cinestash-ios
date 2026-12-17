@@ -7,6 +7,7 @@ struct AddSourceView: View {
     @State private var pickingFolder = false
     @State private var working = false
     @State private var error: String?
+    @State private var setupInfo: SourceKind?
 
     var body: some View {
         NavigationStack {
@@ -23,8 +24,19 @@ struct AddSourceView: View {
 
                 Section("Sign in") {
                     ForEach([SourceKind.googleDrive, .dropbox, .oneDrive, .box]) { kind in
-                        Button { signIn(kind) } label: { row(kind, detail: kind.unavailableReason ?? "Sign in with your account") }
-                            .disabled(kind.unavailableReason != nil)
+                        if kind.unavailableReason == nil {
+                            Button { signIn(kind) } label: { row(kind, detail: "Sign in with your account") }
+                        } else {
+                            Button { setupInfo = kind } label: {
+                                HStack {
+                                    row(kind, detail: "Not available yet")
+                                    Spacer()
+                                    Image(systemName: "info.circle").foregroundStyle(.orange)
+                                }
+                            }
+                            .tint(.primary)
+                            .accessibilityHint("Shows why this isn't available and what to use instead")
+                        }
                     }
                 }
 
@@ -42,6 +54,7 @@ struct AddSourceView: View {
             }
             .disabled(working)
             .overlay { if working { ProgressView() } }
+            .sheet(item: $setupInfo) { kind in setupSheet(kind) }
             .navigationTitle("Add Source")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
@@ -58,6 +71,20 @@ struct AddSourceView: View {
                 Button("OK", role: .cancel) {}
             } message: { Text(error ?? "") }
         }
+    }
+
+    private func setupSheet(_ kind: SourceKind) -> some View {
+        var items: [InfoSheet.Item] = []
+        if let app = kind.filesAppAlternative {
+            items.append(.init(symbol: "folder", title: "Use it now through Files",
+                               text: "Install the \(app) app from the App Store and sign in there. Then choose Files & iCloud Drive above, tap Browse, and pick your \(app) folder. No setup needed."))
+        }
+        items.append(.init(symbol: "key", title: "Direct sign-in (app developer)",
+                           text: "Signing in to \(kind.title) from Cinestash needs the app to be registered with \(kind.title) first. Create an app in the developer console below, then: \(kind.unavailableReason ?? "")"))
+        var links: [(title: String, url: URL)] = []
+        if let console = kind.developerConsole { links.append(console) }
+        return InfoSheet(title: kind.title, intro: "\(kind.title) sign-in isn't switched on in this version of Cinestash.",
+                         items: items, links: links)
     }
 
     private func row(_ kind: SourceKind, detail: String) -> some View {
