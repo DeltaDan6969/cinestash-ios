@@ -14,6 +14,8 @@ final class LocalStreamProxy {
         let headers: (() async throws -> [String: String])?
         let planner: ((String?) async throws -> ProxyPlan)?
         let contentType: String?
+        /// Bytes to change on the way (MP4 labels Apple's player won't show).
+        var patches: [MP4SampleEntryFix.Patch] = []
     }
 
     private let queue = DispatchQueue(label: "cinestash.proxy")
@@ -57,6 +59,13 @@ final class LocalStreamProxy {
         // Keep the real extension so players can guess the container.
         let ext = VideoFormats.ext(request.fileName)
         return URL(string: "http://127.0.0.1:\(port)/stream/\(token)/video.\(ext.isEmpty ? "bin" : ext)")!
+    }
+
+    /// Makes the stream at `localURL` change these bytes whenever it sends them.
+    func setPatches(_ patches: [MP4SampleEntryFix.Patch], for localURL: URL) {
+        let parts = localURL.path.split(separator: "/")
+        guard parts.count >= 2, parts[0] == "stream" else { return }
+        lock.withLock { routes[String(parts[1])]?.patches = patches }
     }
 
     /// Serves an MKV repackaged as HLS for Apple's player; returns the playlist URL.
@@ -272,7 +281,8 @@ final class LocalStreamProxy {
                         return self.send(connection, plan.responseHead ?? ProxyResponse.head(status: 200, contentLength: 0))
                     }
                     StreamForwarder(connection: connection, contentType: route.contentType,
-                                    fixedHead: plan.responseHead, transform: plan.transform).start(request)
+                                    fixedHead: plan.responseHead, transform: plan.transform,
+                                    patches: route.patches).start(request)
                     return
                 }
                 var request = URLRequest(url: route.upstream)
@@ -282,7 +292,7 @@ final class LocalStreamProxy {
                     for (k, v) in try await headers() { request.setValue(v, forHTTPHeaderField: k) }
                 }
                 StreamForwarder(connection: connection, contentType: route.contentType,
-                                fixedHead: nil, transform: nil).start(request)
+                                fixedHead: nil, transform: nil, patches: route.patches).start(request)
             } catch {
                 var head = ProxyResponse.head(status: 502, contentLength: 0)
                 if let mega = error as? MegaError, mega.code == -17 {
@@ -384,14 +394,25 @@ private final class StreamForwarder: NSObject, URLSessionDataDelegate {
     private let contentType: String?
     private let fixedHead: String?
     private let transform: StreamTransform?
+    private let patches: [MP4SampleEntryFix.Patch]
+    /// File offset of the next byte sent to the player.
+    private var position: Int64 = 0
     private var session: URLSession?
     private var task: URLSessionDataTask?
 
-    init(connection: NWConnection, contentType: String?, fixedHead: String?, transform: StreamTransform?) {
+    init(connection: NWConnection, contentType: String?, fixedHead: String?, transform: StreamTransform?,
+         patches: [MP4SampleEntryFix.Patch] = []) {
         self.connection = connection
         self.contentType = contentType
         self.fixedHead = fixedHead
         self.transform = transform
+        self.patches = patches
+    }
+
+    /// Start of "Content-Range: bytes 100-199/1000", or 0 for a whole-file response.
+    private static func rangeStart(_ value: String?) -> Int64 {
+        guard let value, let bytes = value.range(of: "bytes ") else { return 0 }
+        return Int64(value[bytes.upperBound...].prefix { $0.isNumber }) ?? 0
     }
 
     func start(_ request: URLRequest) {
@@ -433,6 +454,9 @@ private final class StreamForwarder: NSObject, URLSessionDataDelegate {
                 return
             }
             head = fixedHead
+            let line = fixedHead.components(separatedBy: "\r\n")
+                .first { $0.lowercased().hasPrefix("content-range:") }
+            position = Self.rangeStart(line)
         } else {
             var h = "HTTP/1.1 \(http.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: http.statusCode))\r\n"
             for name in ["Content-Length", "Content-Range", "Last-Modified", "ETag"] {
@@ -443,6 +467,7 @@ private final class StreamForwarder: NSObject, URLSessionDataDelegate {
             if let contentType, upstreamType == nil || type.contains("octet-stream") || type.contains("binary") {
                 type = contentType
             }
+            position = http.statusCode == 206 ? Self.rangeStart(http.value(forHTTPHeaderField: "Content-Range")) : 0
             h += "Content-Type: \(type)\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
             head = h
         }
@@ -453,8 +478,10 @@ private final class StreamForwarder: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        let out = transform?.process(data) ?? data
+        var out = transform?.process(data) ?? data
         guard !out.isEmpty else { return }
+        if !patches.isEmpty { out = MP4SampleEntryFix.apply(patches, to: out, at: position) }
+        position += Int64(out.count)
         // Pause the download until the player has consumed this chunk.
         dataTask.suspend()
         connection.send(content: out, completion: .contentProcessed { error in
