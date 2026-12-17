@@ -9,7 +9,7 @@ workflows:
     max_build_duration: 60   # VLCKit SPM resolve downloads ~750 MB
 
     integrations:
-      app_store_connect: cinestash_asc   # API key name in Team settings > Team integrations > Developer Portal
+      app_store_connect: Rotalight App Store   # Existing team App Store Connect API key (Team settings > Team integrations > Developer Portal)
 
     environment:
       xcode: latest
