@@ -361,16 +361,14 @@ final class PlaybackCoordinator: ObservableObject {
                     return try? await self.openRemux(sourceURL: url, cacheKey: item.progressKey, audioTrack: track, cueStore: cueStore).url
                         .deletingLastPathComponent().appendingPathComponent("media.m3u8")
                 })
-            if remux != nil {
-                // If Apple's player can't handle the repackaged stream, carry on in VLC.
-                native.onFailed = { [weak self, weak native] position, detail in
-                    let resume = position > 1 ? position : resumeAt
-                    if let detail { remuxLog.error("Apple player failed: \(detail, privacy: .public)") }
-                    native?.dismiss(animated: false) {
-                        self?.present(url: url, session: session, resumeAt: resume, forceVLC: true,
-                                      vlcReason: "Apple's player stopped with an error, so VLC took over."
-                                        + (detail.map { " Details: \($0)" } ?? ""))
-                    }
+            // If Apple's player can't handle the video, carry on in VLC.
+            native.onFailed = { [weak self, weak native] position, detail in
+                let resume = position > 1 ? position : resumeAt
+                if let detail { remuxLog.error("Apple player failed: \(detail, privacy: .public)") }
+                let reason = detail.flatMap { $0.hasSuffix("so VLC took over.") ? $0 : nil }
+                    ?? "Apple's player stopped with an error, so VLC took over." + (detail.map { " Details: \($0)" } ?? "")
+                native?.dismiss(animated: false) {
+                    self?.present(url: url, session: session, resumeAt: resume, forceVLC: true, vlcReason: reason)
                 }
             }
             controller = native
@@ -667,6 +665,8 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     /// Set once the video turns out to be HDR; the boost is retried when the player appears,
     /// since the video can be ready before the player is on screen.
     private var wantsBrightnessBoost = false
+    /// What happened when turning the screen up, for the start badge.
+    private var brightnessNote: String?
 
     /// Turns the screen up to full while HDR plays (Settings → Full Brightness for HDR).
     /// Undone when the player closes or the app goes to the background, and redone on return.
@@ -674,10 +674,17 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         let activeScene = UIApplication.shared.connectedScenes
             .first { $0.activationState == .foregroundActive } as? UIWindowScene
         guard UserDefaults.standard.object(forKey: SettingsKeys.hdrFullBrightness) as? Bool ?? true,
-              savedBrightness == nil, brightnessObservers.isEmpty,
-              let screen = view.window?.windowScene?.screen ?? activeScene?.screen else { return }
+              savedBrightness == nil, brightnessObservers.isEmpty else { return }
+        guard let screen = view.window?.windowScene?.screen ?? activeScene?.screen else {
+            brightnessNote = "Couldn't turn the brightness up: no screen found yet."
+            return
+        }
         boostedScreen = screen
+        let before = screen.brightness
         applyBoost()
+        brightnessNote = screen.brightness > 0.99
+            ? "Brightness turned up to full (was \(Int((before * 100).rounded()))%)."
+            : "iPadOS didn't allow the brightness change (still \(Int((screen.brightness * 100).rounded()))%)."
         let center = NotificationCenter.default
         brightnessObservers = [
             // Only when leaving the app: pulling down Control Center shouldn't undo it.
@@ -725,7 +732,8 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         guard !badgeShown else { return }
         badgeShown = true
         Task { @MainActor [weak self] in
-            let seen = await NativePlayerController.videoRange(of: item)
+            let format = await NativePlayerController.videoFormat(of: item)
+            let seen = format.range
             if let self, self.formatBadge.contains(where: { $0.hasPrefix("Dolby Vision") || $0.hasPrefix("HDR") || $0 == "HLG" })
                 || (seen != nil && seen != "SDR") {
                 self.wantsBrightnessBoost = true
@@ -734,12 +742,44 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             // Give the screen a moment to switch into HDR before measuring it.
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             self?.showFormatBadge(seen: seen)
+            // Apple's player plays the sound of video it can't decode (Dolby Vision profile 7,
+            // for one) and shows a placeholder instead of the picture. Hand that over to VLC.
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self, item === self.player?.currentItem, item.status == .readyToPlay,
+                  item.presentationSize == .zero, (self.player?.currentTime().seconds ?? 0) > 1,   // sound is playing
+                  item.tracks.contains(where: { $0.assetTrack?.mediaType == .video }) else { return }
+            let what = format.dolbyVisionProfile.map { "Dolby Vision profile \($0)" } ?? "this video's format"
+            self.failOver(note: "Apple's player can't show the picture of \(what), so VLC took over.")
         }
     }
 
     /// What Apple's player itself found in the video: "Dolby Vision", "HDR10", "HLG",
     /// "SDR", or nil if it doesn't say.
     private static func videoRange(of item: AVPlayerItem) async -> String? {
+        await videoFormat(of: item).range
+    }
+
+    /// The video's range as Apple's player sees it, plus its Dolby Vision profile if any.
+    private static func videoFormat(of item: AVPlayerItem) async -> (range: String?, dolbyVisionProfile: Int?) {
+        var tracks = item.tracks.compactMap(\.assetTrack).filter { $0.mediaType == .video }
+        if tracks.isEmpty { tracks = (try? await item.asset.loadTracks(withMediaType: .video)) ?? [] }
+        for track in tracks {
+            guard let descriptions = try? await track.load(.formatDescriptions) else { continue }
+            for description in descriptions {
+                let extensions = CMFormatDescriptionGetExtensions(description) as? [String: Any] ?? [:]
+                let atoms = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any]
+                let record = (atoms?["dvcC"] ?? atoms?["dvvC"]) as? Data
+                let profile = record.flatMap { $0.count > 2 ? Int($0[$0.startIndex + 2] >> 1) : nil }
+                let subtype = CMFormatDescriptionGetMediaSubType(description)
+                if record != nil || subtype == FourCharCode(0x6476_6831) || subtype == FourCharCode(0x6476_6865) {
+                    return ("Dolby Vision", profile)
+                }
+            }
+        }
+        return (await legacyRange(of: item), nil)
+    }
+
+    private static func legacyRange(of item: AVPlayerItem) async -> String? {
         var tracks = item.tracks.compactMap(\.assetTrack).filter { $0.mediaType == .video }
         if tracks.isEmpty { tracks = (try? await item.asset.loadTracks(withMediaType: .video)) ?? [] }
         for track in tracks {
@@ -805,7 +845,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             } else if seen != nil {
                 notes.append("HDR is on.")
             }
-            if savedBrightness != nil { notes.append("Screen turned up to full brightness.") }
+            if let brightnessNote { notes.append(brightnessNote) }
         }
 
         let title = UILabel()
@@ -870,9 +910,9 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
-    private func failOver(_ reported: NSError? = nil) {
+    private func failOver(_ reported: NSError? = nil, note: String? = nil) {
         guard let onFailed, !failedOver else { return }
-        if let retry = retryURL, let player {
+        if note == nil, let retry = retryURL, let player {
             // Try once more, skipping the main playlist, before handing over to VLC.
             retryURL = nil
             firstFailure = failureDetail(reported)
@@ -891,6 +931,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             detail = "First try (media playlist): \(firstFailure) · Second try (main playlist): \(detail ?? "no details")"
         }
         if let playlistInfo { detail = (detail.map { $0 + " · " } ?? "") + playlistInfo }
+        if let note { detail = note }
         report()
         player?.pause()
         onFailed(position.isFinite ? position : 0, detail)
