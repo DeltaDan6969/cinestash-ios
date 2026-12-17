@@ -54,4 +54,6 @@ enum SettingsKeys {
     static let skipIntroSeconds = "skipIntroSeconds"
     static let iCloudSync = "iCloudSync"
     static let appLock = "appLock"
+    static let notifyNewVideos = "notifyNewVideos"
+    static let backgroundRefresh = "backgroundRefresh"
 }

@@ -15,6 +15,8 @@ struct SettingsView: View {
     @State private var openSubtitlesPassword = Keychain.get(String.self, for: "opensubtitles.password") ?? ""
     @AppStorage(SettingsKeys.iCloudSync) private var iCloudSync = true
     @AppStorage(SettingsKeys.appLock) private var appLockEnabled = false
+    @AppStorage(SettingsKeys.backgroundRefresh) private var backgroundRefresh = true
+    @AppStorage(SettingsKeys.notifyNewVideos) private var notifyNewVideos = false
     @EnvironmentObject private var trakt: TraktService
     @EnvironmentObject private var lock: AppLock
     @EnvironmentObject private var store: Store
@@ -171,6 +173,26 @@ struct SettingsView: View {
                     Text("Privacy")
                 } footer: {
                     Text("Locks Cinestash whenever you leave the app.")
+                }
+
+                Section {
+                    Toggle("Check for New Videos in the Background", isOn: $backgroundRefresh)
+                        .onChange(of: backgroundRefresh) { _, _ in BackgroundRefresh.schedule() }
+                    Toggle("Notify Me About New Episodes", isOn: Binding(
+                        get: { notifyNewVideos },
+                        set: { on in
+                            if on {
+                                Task { notifyNewVideos = await BackgroundRefresh.requestPermission() }
+                            } else {
+                                notifyNewVideos = false
+                            }
+                        }))
+                        .disabled(!backgroundRefresh)
+                } header: {
+                    Text("Library Updates")
+                } footer: {
+                    Text("iOS decides when to check, usually a few times a day when your phone is on Wi-Fi or charging. "
+                         + "If notifications are turned off for Cinestash in the Settings app, no alerts appear.")
                 }
 
                 Section("Storage") {

@@ -16,7 +16,7 @@ final class LibraryScanner: ObservableObject {
     private let context: ModelContext
     private let maxDepth = 8
     /// Bump when the artwork lookup starts filling new fields, so existing items get them too.
-    static let metadataVersion = 3
+    static let metadataVersion = 4
     private var scanTask: Task<Void, Never>?
 
     init(registry: SourceRegistry, context: ModelContext) {
@@ -56,6 +56,26 @@ final class LibraryScanner: ObservableObject {
         isScanning = true
         notice = nil
         scanTask = Task {
+            await runFullScan()
+            finish()
+        }
+    }
+
+    /// Used by background refresh: scans everything and returns the videos that are new.
+    func backgroundRefresh() async -> [LibraryItem] {
+        guard !isScanning else { return [] }
+        let before = Set(((try? context.fetch(FetchDescriptor<LibraryItem>())) ?? []).map(\.key))
+        isScanning = true
+        notice = nil
+        let task = Task { await runFullScan() }
+        scanTask = task
+        await task.value
+        finish()
+        return ((try? context.fetch(FetchDescriptor<LibraryItem>())) ?? []).filter { !before.contains($0.key) }
+    }
+
+    private func runFullScan() async {
+        do {   // (scope only)
             let folders = (try? context.fetch(FetchDescriptor<LibraryFolder>())) ?? []
             var added = 0
             var scanned = 0
@@ -72,7 +92,6 @@ final class LibraryScanner: ObservableObject {
                     : "Scan finished. No new videos: everything found is already in your library."
             }
             if !Task.isCancelled { await fetchMissingMetadata() }
-            finish()
         }
     }
 
@@ -230,6 +249,7 @@ final class LibraryScanner: ObservableObject {
         var runtime: Int?
         var rating: Double?
         var collection: TMDBClient.CollectionRef?
+        var cast: String?
     }
 
     private func fetchMissingMetadata() async {
@@ -274,7 +294,8 @@ final class LibraryScanner: ObservableObject {
                                                overview: movie.overview, posterPath: movie.poster_path,
                                                backdropPath: movie.backdrop_path,
                                                releaseDate: TMDBClient.date(movie.release_date))
-                        if let details = try? await tmdb.movieDetails(id: movie.id) {
+                        if let details = try? await tmdb.movieDetails(id: movie.id, credits: true) {
+                            u.cast = Self.castNames(details.credits)
                             u.genres = details.genres?.map(\.name).joined(separator: ", ")
                             u.runtime = details.runtime.flatMap { $0 > 0 ? $0 : nil }
                             u.rating = details.vote_average.flatMap { $0 > 0 ? $0 : nil }
@@ -300,12 +321,13 @@ final class LibraryScanner: ObservableObject {
                                                overview: show.overview, posterPath: show.poster_path,
                                                backdropPath: show.backdrop_path,
                                                releaseDate: TMDBClient.date(show.first_air_date))
-                        if showDetails[show.id] == nil, let d = try? await tmdb.showDetails(id: show.id) {
+                        if showDetails[show.id] == nil, let d = try? await tmdb.showDetails(id: show.id, credits: true) {
                             showDetails[show.id] = d
                         }
                         if let d = showDetails[show.id] {
                             u.genres = d.genres?.map(\.name).joined(separator: ", ")
                             u.runtime = d.episode_run_time?.first
+                            u.cast = Self.castNames(d.credits)
                             u.rating = d.vote_average.flatMap { $0 > 0 ? $0 : nil }
                         }
                         if let s = item.season, let e = item.episode {
@@ -346,6 +368,11 @@ final class LibraryScanner: ObservableObject {
         }
     }
 
+    private static func castNames(_ credits: TMDBClient.Credits?) -> String? {
+        guard let cast = credits?.cast, !cast.isEmpty else { return nil }
+        return cast.prefix(12).map(\.name).joined(separator: ", ")
+    }
+
     /// Applies updates and saves once, so the library redraws once per batch.
     private func apply(_ batch: [(LibraryItem, MetadataUpdate?)]) {
         guard !batch.isEmpty else { return }
@@ -365,6 +392,7 @@ final class LibraryScanner: ObservableObject {
             item.releaseDate = u.releaseDate
             item.genres = u.genres
             item.runtime = u.runtime
+            item.cast = u.cast
             item.rating = u.rating
             item.collectionID = u.collection?.id
             item.collectionName = u.collection?.name

@@ -35,6 +35,9 @@ struct ShowsView: View {
         let added: Date
         let released: Date
         let rating: Double
+        let played: Date
+        let size: Int64
+        let runtime: Int
         var id: String { show.id }
     }
 
@@ -49,7 +52,10 @@ struct ShowsView: View {
             return Entry(show: show, unwatched: unwatched,
                          added: eps.map(\.addedAt).max() ?? .distantPast,
                          released: eps.map(\.releaseSortDate).max() ?? .distantPast,
-                         rating: eps.first?.rating ?? -1)
+                         rating: eps.first?.rating ?? -1,
+                         played: eps.compactMap { watch.progress($0)?.updatedAt }.max() ?? .distantPast,
+                         size: eps.reduce(0) { $0 + $1.size },
+                         runtime: eps.reduce(0) { $0 + ($1.runtime ?? 0) })
         }
         .sorted { a, b in
             switch sort {
@@ -57,19 +63,26 @@ struct ShowsView: View {
             case .dateAdded: return a.added > b.added
             case .releaseDate: return a.released > b.released
             case .rating: return a.rating > b.rating
+            case .recentlyPlayed: return a.played > b.played
+            case .size: return a.size > b.size
+            case .runtime: return a.runtime > b.runtime
             }
         }
     }
 
     var body: some View {
+        let shown = entries
+        let firstForLetter = sort == .title ? Dictionary(shown.map { (AlphabetIndex.letter(for: $0.show.title), $0.id) },
+                                                         uniquingKeysWith: { a, _ in a }) : [:]
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 LibraryStatusBanner(hasItems: !episodes.isEmpty).padding(.top, 8)
                 if genre != nil || unwatchedOnly {
                     FilterSummary(genre: $genre, unwatchedOnly: $unwatchedOnly)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 14)], spacing: 18) {
-                    ForEach(entries) { entry in
+                    ForEach(shown) { entry in
                         NavigationLink(value: entry.show) {
                             PosterCard(title: entry.show.title,
                                        subtitle: entry.unwatched > 0 ? "\(entry.unwatched) unwatched" : "\(entry.show.episodeCount) episodes",
@@ -77,15 +90,26 @@ struct ShowsView: View {
                                        watched: entry.unwatched == 0, badge: entry.unwatched)
                         }
                         .buttonStyle(.plain)
+                        .id(entry.id)
                     }
                 }
                 .padding()
+                .padding(.trailing, firstForLetter.count > 1 ? 16 : 0)
+            }
+            .overlay(alignment: .trailing) {
+                if firstForLetter.count > 1 && shown.count > 24 {
+                    AlphabetIndex(letters: firstForLetter.keys.sorted { a, b in a == "#" ? false : (b == "#" ? true : a < b) }) { letter in
+                        if let id = firstForLetter[letter] { proxy.scrollTo(id, anchor: .top) }
+                    }
+                    .padding(.trailing, 2)
+                }
+            }
             }
             .overlay {
                 if episodes.isEmpty {
                     EmptyStateView(symbol: "tv", title: "No TV shows yet",
                                    message: "Add a folder with episodes (named like Show.S01E01.mkv) to your library.")
-                } else if entries.isEmpty {
+                } else if shown.isEmpty {
                     EmptyStateView(symbol: "line.3.horizontal.decrease.circle", title: "Nothing matches",
                                    message: "Try clearing the filters.")
                 }
@@ -123,6 +147,17 @@ struct ShowDetailView: View {
     private var seasons: [Int] { Array(Set(episodes.map { $0.season ?? 0 })).sorted() }
     private var first: LibraryItem? { episodes.first { $0.posterPath != nil } ?? episodes.first }
 
+    /// "Next episode: S03E04 · Fri 12 Jan" when TMDB knows one is coming.
+    private var nextAiring: String? {
+        guard let next = details?.next_episode_to_air, let date = TMDBClient.date(next.air_date) else { return nil }
+        var text = "Next episode"
+        if let s = next.season_number, let e = next.episode_number { text += String(format: " S%02dE%02d", s, e) }
+        let day = Calendar.current.isDateInToday(date) ? "today"
+            : Calendar.current.isDateInTomorrow(date) ? "tomorrow"
+            : date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        return text + " · " + day
+    }
+
     var body: some View {
         let watch = WatchIndex(progress)
         let eps = episodes
@@ -140,6 +175,14 @@ struct ShowDetailView: View {
                                 "\(watch.unwatchedCount(eps)) unwatched"].compactMap { $0 }
                     Text(info.joined(separator: " · ")).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                     if let genres = first?.genreList, !genres.isEmpty { GenreChips(genres: genres) }
+                    if let upcoming = nextAiring {
+                        Label(upcoming, systemImage: "calendar.badge.clock")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    } else if details?.status == "Ended" || details?.status == "Canceled" {
+                        Label(details?.status == "Ended" ? "Series ended" : "Series cancelled", systemImage: "flag.checkered")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
 
                     if let next {
                         Button {
@@ -167,14 +210,33 @@ struct ShowDetailView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(seasons, id: \.self) { s in
+                                let inSeason = eps.filter { ($0.season ?? 0) == s }
+                                let watched = inSeason.count - watch.unwatchedCount(inSeason)
                                 Button { withAnimation { selectedSeason = s } } label: {
-                                    Text(s == 0 ? "Specials" : "Season \(s)")
+                                    VStack(spacing: 4) {
+                                        HStack(spacing: 4) {
+                                            Text(s == 0 ? "Specials" : "Season \(s)")
+                                            if watched == inSeason.count { Image(systemName: "checkmark.circle.fill").font(.caption) }
+                                        }
                                         .font(.subheadline.weight(.semibold))
-                                        .padding(.horizontal, 14).padding(.vertical, 8)
-                                        .background(s == season ? Color.orange : Color.white.opacity(0.12), in: Capsule())
-                                        .foregroundStyle(s == season ? .black : .primary)
+                                        Text("\(watched)/\(inSeason.count)").font(.caption2.monospacedDigit()).opacity(0.75)
+                                    }
+                                    .padding(.horizontal, 14).padding(.vertical, 7)
+                                    .background(alignment: .bottomLeading) {
+                                        GeometryReader { geo in
+                                            Rectangle()
+                                                .fill(s == season ? Color.black.opacity(0.18) : Color.orange.opacity(0.35))
+                                                .frame(width: geo.size.width * CGFloat(watched) / CGFloat(max(1, inSeason.count)))
+                                        }
+                                    }
+                                    .background(s == season ? Color.orange : Color.white.opacity(0.12))
+                                    .clipShape(Capsule())
+                                    .foregroundStyle(s == season ? .black : .primary)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(s == 0 ? "Specials" : "Season \(s)")
+                                .accessibilityValue("\(watched) of \(inSeason.count) watched")
+                                .accessibilityAddTraits(s == season ? .isSelected : [])
                             }
                         }
                         .padding(.horizontal)
@@ -200,6 +262,9 @@ struct ShowDetailView: View {
                     Button("Mark Show as Unwatched", systemImage: "eye.slash") { playback.setWatched(eps, false) }
                     Button("Mark Season \(season) as Watched", systemImage: "checkmark.circle") {
                         playback.setWatched(eps.filter { ($0.season ?? 0) == season }, true)
+                    }
+                    Button("Mark Season \(season) as Unwatched", systemImage: "eye.slash") {
+                        playback.setWatched(eps.filter { ($0.season ?? 0) == season }, false)
                     }
                     DownloadMenu(items: eps.filter { ($0.season ?? 0) == season })
                     Button("Fix Match…", systemImage: "wand.and.stars") { showFixMatch = true }
