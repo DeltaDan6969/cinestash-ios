@@ -57,9 +57,19 @@ final class LibraryScanner: ObservableObject {
         notice = nil
         scanTask = Task {
             let folders = (try? context.fetch(FetchDescriptor<LibraryFolder>())) ?? []
+            var added = 0
+            var scanned = 0
             for folder in folders {
                 if Task.isCancelled { break }
-                await scan(folder)
+                if let count = await scan(folder) {
+                    added += count
+                    scanned += 1
+                }
+            }
+            if notice == nil && scanned > 0 {
+                notice = added > 0
+                    ? "Added \(added) new video\(added == 1 ? "" : "s") to your library."
+                    : "Scan finished. No new videos: everything found is already in your library."
             }
             if !Task.isCancelled { await fetchMissingMetadata() }
             finish()
@@ -89,20 +99,54 @@ final class LibraryScanner: ObservableObject {
         scanTask = nil
     }
 
-    private func scan(_ folder: LibraryFolder) async {
-        guard let source = try? registry.source(id: folder.sourceID) else { return }
+    /// Scans one library folder. New videos are saved as they're found (every 25),
+    /// so a long scan that is stopped or interrupted keeps what it found.
+    /// Returns how many new videos were added, or nil if the folder couldn't be scanned.
+    @discardableResult
+    private func scan(_ folder: LibraryFolder) async -> Int? {
         let folderName = folder.folderName
+        guard let source = try? registry.source(id: folder.sourceID) else {
+            notice = "“\(folderName)” belongs to a source that was removed. Remove this folder in Sources and add it again."
+            return nil
+        }
         status = "Scanning \(folderName)…"
 
-        var found: [RemoteItem] = []
-        var subtitlesFor: [String: [RemoteItem]] = [:]
+        let folderUUID = folder.id
+        let sourceUUID = folder.sourceID
+        // Items already in this folder (to update or remove), and every key this source
+        // already has in any folder (so overlapping folders never insert duplicates).
+        let mine = (try? context.fetch(FetchDescriptor<LibraryItem>(
+            predicate: #Predicate<LibraryItem> { $0.folderID == folderUUID }))) ?? []
+        let inFolder = Dictionary(mine.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        var knownKeys = Set(((try? context.fetch(FetchDescriptor<LibraryItem>(
+            predicate: #Predicate<LibraryItem> { $0.sourceID == sourceUUID }))) ?? []).map(\.key))
+
+        var seenKeys = Set<String>()
         var visited = Set<String>()
         var hadErrors = false
         var foldersListed = 0
+        var videosFound = 0
+        var added = 0
+        var unsaved = 0
         var queue: [(String?, Int)] = [(folder.folderID.isEmpty ? nil : folder.folderID, 0)]
 
+        func save() -> Bool {
+            guard context.hasChanges else { return true }
+            do {
+                try context.save()
+                return true
+            } catch {
+                context.rollback()
+                notice = "Couldn't save videos from “\(folderName)”: \(error.localizedDescription)"
+                return false
+            }
+        }
+
         while !queue.isEmpty {
-            if Task.isCancelled { return }
+            if Task.isCancelled {
+                _ = save()
+                return added
+            }
             let (id, depth) = queue.removeFirst()
             if let id {
                 guard !visited.contains(id) else { continue }   // guards against loops/symlinks
@@ -115,7 +159,7 @@ final class LibraryScanner: ObservableObject {
                 // Offline, expired sign-in… keep what's in the library.
                 if depth == 0 {
                     notice = "Couldn't open “\(folderName)”: \(error.localizedDescription)"
-                    return
+                    return nil
                 }
                 hadErrors = true
                 continue
@@ -128,61 +172,45 @@ final class LibraryScanner: ObservableObject {
                     if depth < maxDepth { queue.append((item.id, depth + 1)) }
                 } else if item.isVideo, !Self.isExtra(item.name) {
                     videosHere.append(item)
-                } else if !item.isFolder, VideoFormats.isSubtitle(item.name) {
+                } else if VideoFormats.isSubtitle(item.name) {
                     subtitlesHere.append(item)
                 }
             }
-            found += videosHere
-            // Pair subtitles with videos: same base name ("Movie.2020.en.srt" → "Movie.2020.mkv"),
-            // or every subtitle when the folder holds a single video.
+
             for video in videosHere {
+                let key = ProgressKey.make(sourceID: sourceUUID, fileID: video.id)
+                // The same file can be listed twice (shortcuts, shared folders…).
+                guard seenKeys.insert(key).inserted else { continue }
+                videosFound += 1
+                // Pair subtitles: same base name ("Movie.2020.en.srt" → "Movie.2020.mkv"),
+                // or every subtitle when the folder holds a single video.
                 let base = (video.name as NSString).deletingPathExtension.lowercased()
-                let matched = subtitlesHere.filter { videosHere.count == 1 || $0.name.lowercased().hasPrefix(base) }
-                if !matched.isEmpty { subtitlesFor[video.id] = matched }
+                let subs = subtitlesHere.filter { videosHere.count == 1 || $0.name.lowercased().hasPrefix(base) }
+                if let existing = inFolder[key] {
+                    if existing.subtitleFiles != subs { existing.subtitleFiles = subs }
+                } else if !knownKeys.contains(key) {
+                    let item = LibraryItem(sourceID: sourceUUID, folderID: folderUUID, file: video,
+                                           parsed: FileNameParser.parse(video.name))
+                    item.subtitleFiles = subs
+                    context.insert(item)
+                    knownKeys.insert(key)
+                    added += 1
+                    unsaved += 1
+                }
             }
-            status = "Scanning \(folderName)… \(foldersListed) folders, \(found.count) videos"
+            if unsaved >= 25 {
+                if !save() { return nil }
+                unsaved = 0
+            }
+            status = "Scanning \(folderName)… \(foldersListed) folders, \(videosFound) videos, \(added) new"
         }
 
-        // Write everything in one go.
-        let folderUUID = folder.id
-        let sourceUUID = folder.sourceID
-        let existing = (try? context.fetch(FetchDescriptor<LibraryItem>(
-            predicate: #Predicate<LibraryItem> { $0.folderID == folderUUID }))) ?? []
-        var byKey = Dictionary(existing.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-        // Files already in the library through another (overlapping) folder of the same source.
-        // Inserting them again would break the unique key and make the whole save fail.
-        let elsewhere = Set(((try? context.fetch(FetchDescriptor<LibraryItem>(
-            predicate: #Predicate<LibraryItem> { $0.sourceID == sourceUUID && $0.folderID != folderUUID }))) ?? []).map(\.key))
-        var seen = Set<String>()
-        var added = 0
-        for file in found {
-            let key = ProgressKey.make(sourceID: folder.sourceID, fileID: file.id)
-            // The same file can be listed twice (shortcuts, shared folders, files in several folders).
-            guard seen.insert(key).inserted else { continue }
-            let subs = subtitlesFor[file.id] ?? []
-            if let existingItem = byKey.removeValue(forKey: key) {
-                if existingItem.subtitleFiles != subs { existingItem.subtitleFiles = subs }
-            } else if !elsewhere.contains(key) {
-                let item = LibraryItem(sourceID: folder.sourceID, folderID: folder.id, file: file,
-                                       parsed: FileNameParser.parse(file.name))
-                item.subtitleFiles = subs
-                context.insert(item)
-                added += 1
-            }
-        }
         // Only remove missing files when every subfolder was read successfully.
         if !hadErrors {
-            for gone in byKey.values { context.delete(gone) }
+            for (key, item) in inFolder where !seenKeys.contains(key) { context.delete(item) }
         }
         folder.lastScanned = Date()
-        do {
-            try context.save()
-            if added > 0 { status = "Added \(added) new videos from \(folderName)" }
-        } catch {
-            // Don't leave half-written changes around to break later saves.
-            context.rollback()
-            notice = "Couldn't save “\(folderName)” to the library: \(error.localizedDescription)"
-        }
+        return save() ? added : nil
     }
 
     // MARK: Artwork
