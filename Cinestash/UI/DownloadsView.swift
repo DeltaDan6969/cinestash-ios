@@ -142,11 +142,13 @@ struct DownloadMenu: View {
             case .downloading, .queued:
                 Button("Cancel Download", systemImage: "xmark.circle") { downloads.cancel(items[0].key) }
             case .failed:
-                Button("Retry Download", systemImage: "arrow.clockwise") { downloads.download(items) }
+                Button("Retry Download", systemImage: "arrow.clockwise") {
+                    Store.shared.requirePro("Downloads") { downloads.download(items) }
+                }
             }
         } else {
             Button(items.count == 1 ? "Download" : "Download \(items.count) Episodes", systemImage: "arrow.down.circle") {
-                downloads.download(items)
+                Store.shared.requirePro("Downloads") { downloads.download(items) }
             }
         }
     }
