@@ -1,5 +1,7 @@
 # Cinestash
 
+<img src="Design/AppIcon-preview.png" alt="Cinestash app icon" width="420">
+
 A video player for iPhone and iPad that streams movies and TV shows straight from **the user's own storage**. There is no server, no hosting bill and nothing gets uploaded. Each person connects their own accounts.
 
 | Source | How it connects | Setup you need |
@@ -85,6 +87,8 @@ Cinestash/
   Library/    File-name parser, TMDB client, folder scanner
   Player/     Playback coordinator, AVPlayer, VLC player, local streaming proxy + range plans
   UI/         SwiftUI screens
+  Assets.xcassets/  App icon and logo
+Design/       Editable app icon source (AppIcon.svg) and preview
 project.yml   XcodeGen spec (generates the .xcodeproj)
 ```
 

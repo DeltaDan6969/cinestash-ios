@@ -30,6 +30,17 @@ struct SettingsView: View {
                 }
 
                 Section("About") {
+                    HStack(spacing: 14) {
+                        Image("Logo")
+                            .resizable()
+                            .frame(width: 56, height: 56)
+                            .clipShape(RoundedRectangle(cornerRadius: 12.5, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Cinestash").font(.headline)
+                            Text("Your movies, from your clouds.").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
                     LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
                     Text("Cinestash streams directly from your own storage. Nothing is uploaded anywhere and there is no Cinestash server.")
                         .font(.footnote).foregroundStyle(.secondary)
