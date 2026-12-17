@@ -64,6 +64,7 @@ enum MKVID {
     static let blockGroup: UInt32 = 0xA0
     static let block: UInt32 = 0xA1
     static let referenceBlock: UInt32 = 0xFB
+    static let blockDuration: UInt32 = 0x9B
     static let tags: UInt32 = 0x1254C367
     static let chapters: UInt32 = 0x1043A770
     static let attachments: UInt32 = 0x1941A469
@@ -165,8 +166,14 @@ struct EBMLBuffer {
     }
 }
 
-struct MKVTrack {
-    enum Kind: UInt64 { case video = 1, audio = 2, subtitle = 17, other = 0 }
+/// Dolby Vision configuration record ("dvcC" or "dvvC" box type and its payload).
+struct DolbyVisionConfig: Codable {
+    let boxType: String
+    let record: [UInt8]
+}
+
+struct MKVTrack: Codable {
+    enum Kind: UInt64, Codable { case video = 1, audio = 2, subtitle = 17, other = 0 }
 
     var number: UInt64 = 0
     var kind: Kind = .other
@@ -182,12 +189,11 @@ struct MKVTrack {
     var transfer: UInt64 = 0          // 16 = PQ, 18 = HLG
     var sampleRate: Double = 0
     var channels = 0
-    /// Dolby Vision configuration ("dvcC"/"dvvC" box type and its 24-byte record).
-    var dolbyVision: (boxType: String, record: [UInt8])?
+    var dolbyVision: DolbyVisionConfig?
     var hasContentEncoding = false
 }
 
-struct MKVCue {
+struct MKVCue: Codable {
     let timeNs: Int64
     let clusterPosition: Int64   // absolute file offset
 }
@@ -198,10 +204,12 @@ struct MKVFrame {
     let timeNs: Int64
     let keyframe: Bool
     let data: Data
+    /// From BlockDuration (subtitles), in nanoseconds; 0 when not given.
+    var durationNs: Int64 = 0
 }
 
 /// Everything needed to cut the file into segments.
-struct MKVHeader {
+struct MKVHeader: Codable {
     var timestampScale: UInt64 = 1_000_000
     var durationNs: Int64 = 0
     var tracks: [MKVTrack] = []
@@ -361,7 +369,7 @@ enum MatroskaReader {
                     }
                     let fourCC = String(bytes: (0 ..< 4).map { UInt8(truncatingIfNeeded: type >> (24 - 8 * $0)) }, encoding: .ascii) ?? ""
                     if (fourCC == "dvcC" || fourCC == "dvvC"), extra.count >= 5 {
-                        t.dolbyVision = (fourCC, extra)
+                        t.dolbyVision = DolbyVisionConfig(boxType: fourCC, record: extra)
                     }
                 default: break
                 }
@@ -430,13 +438,19 @@ enum MatroskaReader {
                 case MKVID.blockGroup:
                     var blockElement: EBMLElement?
                     var hasReference = false
+                    var duration: UInt64 = 0
                     for c in b.children(from: e.dataStart, to: e.dataStart + size) {
                         if c.id == MKVID.block { blockElement = c }
                         if c.id == MKVID.referenceBlock { hasReference = true }
+                        if c.id == MKVID.blockDuration { duration = b.uint(c) }
                     }
                     if let blk = blockElement, let blkEnd = blk.dataEnd {
+                        let before = frames.count
                         parseBlock(b, start: blk.dataStart, end: blkEnd, clusterTime: clusterTime, scale: scale,
                                    simple: false, keyframeHint: !hasReference, wanted: wanted, into: &frames)
+                        if duration > 0 {
+                            for i in before ..< frames.count { frames[i].durationNs = Int64(duration &* scale) }
+                        }
                     }
                 default:
                     break
