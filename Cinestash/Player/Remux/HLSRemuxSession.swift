@@ -362,8 +362,8 @@ actor HLSRemuxSession {
         let dts = pts.sorted()
         var diffs: [Int64] = []
         for i in 0 ..< max(0, dts.count - 1) { diffs.append(dts[i + 1] - dts[i]) }
-        let fallback = v.frameDuration > 0 ? v.frameDuration
-            : (diffs.filter { $0 > 0 }.sorted().dropFirst(diffs.count / 2).first ?? Int64(Double(v.timescale) / 24))
+        let median: Int64? = diffs.filter { $0 > 0 }.sorted().dropFirst(diffs.count / 2).first
+        let fallback: Int64 = v.frameDuration > 0 ? v.frameDuration : (median ?? Int64(v.timescale) / 24)
 
         var samples: [RemuxSample] = []
         for i in frames.indices {
