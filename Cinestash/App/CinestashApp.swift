@@ -38,23 +38,13 @@ struct CinestashApp: App {
 }
 
 struct RootView: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @EnvironmentObject private var playback: PlaybackCoordinator
     @EnvironmentObject private var scanner: LibraryScanner
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        TabView {
-            HomeView()
-                .tabItem { Label("Home", systemImage: "house.fill") }
-            MoviesView()
-                .tabItem { Label("Movies", systemImage: "film") }
-            ShowsView()
-                .tabItem { Label("TV Shows", systemImage: "tv") }
-            SourcesView()
-                .tabItem { Label("Sources", systemImage: "externaldrive.connected.to.line.below") }
-            SettingsView()
-                .tabItem { Label("Settings", systemImage: "gearshape") }
-        }
+        tabs
         .tint(.orange)
         // Keep the library fresh without the user having to press Rescan.
         .task { scanner.scanIfStale() }
@@ -78,6 +68,38 @@ struct RootView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(playback.errorMessage ?? "")
+        }
+    }
+}
+
+extension RootView {
+    /// iPhone: five tabs (Settings opens from Home and Sources).
+    /// iPad on iOS 18+: a sidebar that can collapse into tabs, with Settings included.
+    @ViewBuilder
+    var tabs: some View {
+        if #available(iOS 18.0, *), sizeClass == .regular {
+            TabView {
+                Tab("Home", systemImage: "house.fill") { HomeView() }
+                Tab("Movies", systemImage: "film") { MoviesView() }
+                Tab("TV Shows", systemImage: "tv") { ShowsView() }
+                Tab("Sources", systemImage: "externaldrive.connected.to.line.below") { SourcesView() }
+                Tab("Settings", systemImage: "gearshape") { SettingsView() }
+                Tab(role: .search) { SearchView() }
+            }
+            .tabViewStyle(.sidebarAdaptable)
+        } else {
+            TabView {
+                HomeView()
+                    .tabItem { Label("Home", systemImage: "house.fill") }
+                MoviesView()
+                    .tabItem { Label("Movies", systemImage: "film") }
+                ShowsView()
+                    .tabItem { Label("TV Shows", systemImage: "tv") }
+                SearchView()
+                    .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                SourcesView()
+                    .tabItem { Label("Sources", systemImage: "externaldrive.connected.to.line.below") }
+            }
         }
     }
 }

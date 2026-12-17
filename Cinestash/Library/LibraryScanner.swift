@@ -16,7 +16,7 @@ final class LibraryScanner: ObservableObject {
     private let context: ModelContext
     private let maxDepth = 8
     /// Bump when the artwork lookup starts filling new fields, so existing items get them too.
-    static let metadataVersion = 2
+    static let metadataVersion = 3
     private var scanTask: Task<Void, Never>?
 
     init(registry: SourceRegistry, context: ModelContext) {
@@ -163,6 +163,10 @@ final class LibraryScanner: ObservableObject {
         var episodeTitle: String?
         var stillPath: String?
         var releaseDate: Date?
+        var genres: String?
+        var runtime: Int?
+        var rating: Double?
+        var collection: TMDBClient.CollectionRef?
     }
 
     private func fetchMissingMetadata() async {
@@ -181,6 +185,7 @@ final class LibraryScanner: ObservableObject {
         guard !pending.isEmpty else { return }
 
         var shows: [String: TMDBClient.Show?] = [:]
+        var showDetails: [Int: TMDBClient.ShowDetails] = [:]
         var seasons: [String: [Int: TMDBClient.Episode]] = [:]
         var batch: [(LibraryItem, MetadataUpdate?)] = []
         var failures = 0
@@ -188,24 +193,41 @@ final class LibraryScanner: ObservableObject {
         itemLoop: for (index, item) in pending.enumerated() {
             if Task.isCancelled { break }
             status = "Fetching artwork \(index + 1) of \(pending.count)…"
+            let locked = item.matchLocked == true && item.tmdbID != nil
             do {
                 var update: MetadataUpdate?
                 switch item.kind {
                 case .movie:
-                    if let movie = try await tmdb.searchMovie(item.title, year: item.year) {
+                    let found: TMDBClient.Movie?
+                    if locked, let id = item.tmdbID {
+                        found = try await tmdb.movie(id: id)
+                    } else {
+                        found = try await tmdb.searchMovie(item.title, year: item.year)
+                    }
+                    if let movie = found {
                         var year = item.year
-                        if year == nil, let d = movie.release_date, d.count >= 4 { year = Int(d.prefix(4)) }
-                        update = MetadataUpdate(tmdbID: movie.id, title: movie.title, year: year,
-                                                overview: movie.overview, posterPath: movie.poster_path,
-                                                backdropPath: movie.backdrop_path,
-                                                releaseDate: TMDBClient.date(movie.release_date))
+                        if let d = movie.release_date, d.count >= 4, locked || year == nil { year = Int(d.prefix(4)) }
+                        var u = MetadataUpdate(tmdbID: movie.id, title: movie.title, year: year,
+                                               overview: movie.overview, posterPath: movie.poster_path,
+                                               backdropPath: movie.backdrop_path,
+                                               releaseDate: TMDBClient.date(movie.release_date))
+                        if let details = try? await tmdb.movieDetails(id: movie.id) {
+                            u.genres = details.genres?.map(\.name).joined(separator: ", ")
+                            u.runtime = details.runtime.flatMap { $0 > 0 ? $0 : nil }
+                            u.rating = details.vote_average.flatMap { $0 > 0 ? $0 : nil }
+                            u.collection = details.belongs_to_collection
+                        }
+                        update = u
                     }
                 case .episode:
                     let showName = item.showTitle ?? item.title
-                    let cacheKey = showName.lowercased()
+                    let cacheKey = locked ? "id:\(item.tmdbID!)" : showName.lowercased()
                     let show: TMDBClient.Show?
                     if let cached = shows[cacheKey] {
                         show = cached
+                    } else if locked, let id = item.tmdbID {
+                        show = try await tmdb.show(id: id)
+                        shows[cacheKey] = show
                     } else {
                         show = try await tmdb.searchShow(showName, year: item.year)
                         shows[cacheKey] = show
@@ -215,6 +237,14 @@ final class LibraryScanner: ObservableObject {
                                                overview: show.overview, posterPath: show.poster_path,
                                                backdropPath: show.backdrop_path,
                                                releaseDate: TMDBClient.date(show.first_air_date))
+                        if showDetails[show.id] == nil, let d = try? await tmdb.showDetails(id: show.id) {
+                            showDetails[show.id] = d
+                        }
+                        if let d = showDetails[show.id] {
+                            u.genres = d.genres?.map(\.name).joined(separator: ", ")
+                            u.runtime = d.episode_run_time?.first
+                            u.rating = d.vote_average.flatMap { $0 > 0 ? $0 : nil }
+                        }
                         if let s = item.season, let e = item.episode {
                             // One request per season instead of one per episode.
                             let seasonKey = "\(show.id)-\(s)"
@@ -270,8 +300,44 @@ final class LibraryScanner: ObservableObject {
             item.episodeTitle = u.episodeTitle
             item.stillPath = u.stillPath
             item.releaseDate = u.releaseDate
+            item.genres = u.genres
+            item.runtime = u.runtime
+            item.rating = u.rating
+            item.collectionID = u.collection?.id
+            item.collectionName = u.collection?.name
+            item.collectionPosterPath = u.collection?.poster_path
+            item.collectionBackdropPath = u.collection?.backdrop_path
         }
         try? context.save()
+    }
+
+    // MARK: Fix Match
+
+    /// Points a movie at the TMDB entry the user picked and refreshes its info.
+    func fixMatch(movie item: LibraryItem, tmdbID: Int) {
+        lockMatch([item], tmdbID: tmdbID)
+    }
+
+    /// Points every episode of a show at the TMDB show the user picked.
+    func fixMatch(showGroupKey: String, tmdbID: Int) {
+        let episodes = ((try? context.fetch(FetchDescriptor<LibraryItem>(
+            predicate: #Predicate<LibraryItem> { $0.kindRaw == "episode" }))) ?? [])
+            .filter { $0.showGroupKey == showGroupKey }
+        lockMatch(episodes, tmdbID: tmdbID)
+    }
+
+    private func lockMatch(_ items: [LibraryItem], tmdbID: Int) {
+        for item in items {
+            item.tmdbID = tmdbID
+            item.matchLocked = true
+            item.metadataAttempted = false
+        }
+        try? context.save()
+        Task {
+            if isScanning { cancel() }
+            while isScanning { try? await Task.sleep(nanoseconds: 200_000_000) }
+            fetchArtworkOnly()
+        }
     }
 
     /// Skips samples and trailers that clutter the library.
@@ -284,7 +350,7 @@ final class LibraryScanner: ObservableObject {
     func refreshMetadata() {
         if isScanning { cancel() }
         let all = (try? context.fetch(FetchDescriptor<LibraryItem>())) ?? []
-        for item in all where item.tmdbID == nil { item.metadataAttempted = false }
+        for item in all where item.tmdbID == nil && item.matchLocked != true { item.metadataAttempted = false }
         try? context.save()
         Task {
             // Let a cancelled scan wind down first.

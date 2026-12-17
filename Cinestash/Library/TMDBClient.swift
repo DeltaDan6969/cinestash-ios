@@ -12,6 +12,34 @@ struct TMDBClient {
         let still_path: String?
     }
     private struct Season: Decodable { let episodes: [Episode] }
+    struct Genre: Decodable, Hashable { let id: Int; let name: String }
+    struct CollectionRef: Decodable { let id: Int; let name: String; let poster_path: String?; let backdrop_path: String? }
+    struct CastMember: Decodable, Identifiable, Hashable {
+        let id: Int
+        let name: String
+        let character: String?
+        let profile_path: String?
+    }
+    struct Credits: Decodable { let cast: [CastMember] }
+    struct MovieDetails: Decodable {
+        let id: Int
+        let runtime: Int?
+        let vote_average: Double?
+        let genres: [Genre]?
+        let tagline: String?
+        let belongs_to_collection: CollectionRef?
+        let credits: Credits?
+    }
+    struct ShowDetails: Decodable {
+        let id: Int
+        let vote_average: Double?
+        let genres: [Genre]?
+        let overview: String?
+        let episode_run_time: [Int]?
+        let tagline: String?
+        let number_of_seasons: Int?
+        let credits: Credits?
+    }
     private struct Page<T: Decodable>: Decodable { let results: [T] }
 
     let key: String
@@ -68,6 +96,30 @@ struct TMDBClient {
         if let hit = try await get("/search/tv", q, as: Page<Show>.self).results.first { return hit }
         if year != nil { return try await get("/search/tv", ["query": title], as: Page<Show>.self).results.first }
         return nil
+    }
+
+    func searchMovies(_ query: String) async throws -> [Movie] {
+        try await get("/search/movie", ["query": query, "include_adult": "false"], as: Page<Movie>.self).results
+    }
+
+    func searchShows(_ query: String) async throws -> [Show] {
+        try await get("/search/tv", ["query": query], as: Page<Show>.self).results
+    }
+
+    func movie(id: Int) async throws -> Movie {
+        try await get("/movie/\(id)", as: Movie.self)
+    }
+
+    func show(id: Int) async throws -> Show {
+        try await get("/tv/\(id)", as: Show.self)
+    }
+
+    func movieDetails(id: Int, credits: Bool = false) async throws -> MovieDetails {
+        try await get("/movie/\(id)", credits ? ["append_to_response": "credits"] : [:], as: MovieDetails.self)
+    }
+
+    func showDetails(id: Int, credits: Bool = false) async throws -> ShowDetails {
+        try await get("/tv/\(id)", credits ? ["append_to_response": "credits"] : [:], as: ShowDetails.self)
     }
 
     func season(show: Int, season: Int) async throws -> [Episode] {

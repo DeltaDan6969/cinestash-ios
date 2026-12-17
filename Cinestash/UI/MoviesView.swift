@@ -1,25 +1,82 @@
 import SwiftUI
 import SwiftData
 
+/// A movie collection (e.g. "The Dark Knight Collection") built from TMDB data.
+struct MovieCollection: Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let posterPath: String?
+    let backdropPath: String?
+}
+
 struct MoviesView: View {
     @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "movie" }, sort: \LibraryItem.title)
     private var movies: [LibraryItem]
-    @State private var search = ""
+    @Query private var progress: [PlaybackProgress]
+    @AppStorage("moviesSort") private var sortRaw = GridSort.title.rawValue
+    @AppStorage("moviesUnwatchedOnly") private var unwatchedOnly = false
+    @AppStorage("moviesGroupCollections") private var groupCollections = true
+    @State private var genre: String?
+
+    private var sort: GridSort { GridSort(rawValue: sortRaw) ?? .title }
+    private var watch: WatchIndex { WatchIndex(progress) }
+    private var genres: [String] { Array(Set(movies.flatMap(\.genreList))).sorted() }
 
     private var filtered: [LibraryItem] {
-        search.isEmpty ? movies : movies.filter { $0.title.localizedCaseInsensitiveContains(search) }
+        let w = watch
+        return movies.filter { item in
+            (!unwatchedOnly || !w.isWatched(item)) && (genre == nil || item.genreList.contains(genre!))
+        }
+        .sorted(by: sort)
+    }
+
+    /// Collections with at least two of the user's movies.
+    private var collections: [MovieCollection] {
+        let grouped = Dictionary(grouping: movies.filter { $0.collectionID != nil }, by: { $0.collectionID! })
+        return grouped.compactMap { id, items in
+            guard items.count >= 2, let first = items.first else { return nil }
+            return MovieCollection(id: id, name: first.collectionName ?? "Collection",
+                                   posterPath: first.collectionPosterPath ?? first.posterPath,
+                                   backdropPath: first.collectionBackdropPath)
+        }
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LibraryStatusBanner(hasItems: !movies.isEmpty).padding(.top, 8)
+                if groupCollections && !collections.isEmpty && genre == nil && !unwatchedOnly {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Collections").font(.title3.bold()).padding(.horizontal)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 14) {
+                                ForEach(collections) { collection in
+                                    NavigationLink(value: collection) {
+                                        PosterCard(title: collection.name,
+                                                   subtitle: "\(movies.filter { $0.collectionID == collection.id }.count) movies",
+                                                   posterPath: collection.posterPath)
+                                            .frame(width: 110)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+                if genre != nil || unwatchedOnly {
+                    FilterSummary(genre: $genre, unwatchedOnly: $unwatchedOnly)
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 14)], spacing: 18) {
                     ForEach(filtered) { item in
                         NavigationLink(value: item) {
-                            PosterCard(title: item.title, subtitle: item.year.map(String.init), posterPath: item.posterPath)
+                            PosterCard(title: item.title, subtitle: subtitle(item), posterPath: item.posterPath,
+                                       progress: watch.inProgress(item)?.fraction, watched: watch.isWatched(item))
                         }
                         .buttonStyle(.plain)
+                        .contextMenu { WatchedMenu(items: [item], watched: watch.isWatched(item)) }
                     }
                 }
                 .padding()
@@ -28,11 +85,122 @@ struct MoviesView: View {
                 if movies.isEmpty {
                     EmptyStateView(symbol: "film", title: "No movies yet",
                                    message: "Add a folder with movies to your library from the Sources tab.")
+                } else if filtered.isEmpty {
+                    EmptyStateView(symbol: "line.3.horizontal.decrease.circle", title: "Nothing matches",
+                                   message: "Try clearing the filters.")
                 }
             }
-            .searchable(text: $search)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    GridOptionsMenu(sortRaw: $sortRaw, unwatchedOnly: $unwatchedOnly, genre: $genre, genres: genres,
+                                    groupCollections: $groupCollections)
+                }
+            }
             .navigationTitle("Movies")
             .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0) }
+            .navigationDestination(for: MovieCollection.self) { CollectionDetailView(collection: $0) }
+        }
+    }
+
+    private func subtitle(_ item: LibraryItem) -> String? {
+        switch sort {
+        case .rating: return item.rating.map { "★ " + Format.rating($0) } ?? item.year.map(String.init)
+        case .releaseDate: return item.releaseDate?.formatted(.dateTime.month(.abbreviated).year()) ?? item.year.map(String.init)
+        default: return item.year.map(String.init)
+        }
+    }
+}
+
+extension Array where Element == LibraryItem {
+    func sorted(by sort: GridSort) -> [LibraryItem] {
+        switch sort {
+        case .title: return sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .dateAdded: return sorted { $0.addedAt > $1.addedAt }
+        case .releaseDate: return sorted { $0.releaseSortDate > $1.releaseSortDate }
+        case .rating: return sorted { ($0.rating ?? -1) > ($1.rating ?? -1) }
+        }
+    }
+}
+
+/// Sort and filter menu shared by Movies and TV Shows.
+struct GridOptionsMenu: View {
+    @Binding var sortRaw: String
+    @Binding var unwatchedOnly: Bool
+    @Binding var genre: String?
+    let genres: [String]
+    var groupCollections: Binding<Bool>? = nil
+
+    var body: some View {
+        Menu {
+            Picker("Sort By", selection: $sortRaw) {
+                ForEach(GridSort.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            Toggle("Unwatched Only", systemImage: "eye.slash", isOn: $unwatchedOnly)
+            if let groupCollections {
+                Toggle("Show Collections", systemImage: "square.stack", isOn: groupCollections)
+            }
+            if !genres.isEmpty {
+                Menu("Genre") {
+                    Button { genre = nil } label: {
+                        if genre == nil { Label("All Genres", systemImage: "checkmark") } else { Text("All Genres") }
+                    }
+                    ForEach(genres, id: \.self) { g in
+                        Button { genre = g } label: {
+                            if genre == g { Label(g, systemImage: "checkmark") } else { Text(g) }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label("Sort & Filter", systemImage: (unwatchedOnly || genre != nil)
+                  ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+    }
+}
+
+struct FilterSummary: View {
+    @Binding var genre: String?
+    @Binding var unwatchedOnly: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let genre {
+                chip(genre) { self.genre = nil }
+            }
+            if unwatchedOnly {
+                chip("Unwatched") { unwatchedOnly = false }
+            }
+            Spacer()
+        }
+        .padding(.horizontal)
+        .padding(.top, 8)
+    }
+
+    private func chip(_ text: String, clear: @escaping () -> Void) -> some View {
+        Button(action: clear) {
+            HStack(spacing: 4) {
+                Text(text)
+                Image(systemName: "xmark.circle.fill")
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(.orange.opacity(0.25), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Context-menu entries to mark items watched or unwatched.
+struct WatchedMenu: View {
+    let items: [LibraryItem]
+    let watched: Bool
+    @EnvironmentObject private var playback: PlaybackCoordinator
+
+    var body: some View {
+        if watched {
+            Button("Mark as Unwatched", systemImage: "eye.slash") { playback.setWatched(items, false) }
+        } else {
+            Button("Mark as Watched", systemImage: "checkmark.circle") { playback.setWatched(items, true) }
         }
     }
 }
@@ -41,6 +209,10 @@ struct MovieDetailView: View {
     let item: LibraryItem
     @EnvironmentObject private var playback: PlaybackCoordinator
     @Query private var progress: [PlaybackProgress]
+    @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "movie" }) private var allMovies: [LibraryItem]
+    @State private var details: TMDBClient.MovieDetails?
+    @State private var showFixMatch = false
+    @State private var playTick = 0
 
     init(item: LibraryItem) {
         self.item = item
@@ -48,47 +220,172 @@ struct MovieDetailView: View {
         _progress = Query(filter: #Predicate<PlaybackProgress> { $0.key == key })
     }
 
-    private var resume: PlaybackProgress? { progress.first.flatMap { $0.isInProgress ? $0 : nil } }
+    private var record: PlaybackProgress? { progress.first }
+    private var resume: PlaybackProgress? { record.flatMap { $0.isInProgress && !$0.isWatched ? $0 : nil } }
+    private var watched: Bool { record?.isWatched == true }
+    private var collectionMates: [LibraryItem] {
+        guard let id = item.collectionID else { return [] }
+        return allMovies.filter { $0.collectionID == id && $0.key != item.key }.sorted { $0.releaseSortDate < $1.releaseSortDate }
+    }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Artwork(path: item.backdropPath ?? item.posterPath, size: "w780")
-                    .frame(height: 220)
-                    .clipped()
-                    .overlay(LinearGradient(colors: [.clear, .black], startPoint: .center, endPoint: .bottom))
+            VStack(alignment: .leading, spacing: 20) {
+                DetailHero(backdropPath: item.backdropPath, posterPath: item.posterPath)
 
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
                     Text(item.title).font(.largeTitle.bold())
-                    HStack {
-                        if let year = item.year { Text(String(year)) }
-                        Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
-                        Text(VideoFormats.ext(item.fileName).uppercased())
+                    if let tagline = details?.tagline, !tagline.isEmpty {
+                        Text(tagline).font(.subheadline.italic()).foregroundStyle(.secondary)
                     }
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    if !item.infoLine.isEmpty {
+                        Text(item.infoLine).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                    if !item.genreList.isEmpty { GenreChips(genres: item.genreList) }
 
                     HStack {
                         Button {
+                            playTick += 1
                             playback.play(item.playable())
                         } label: {
-                            Label(resume == nil ? "Play" : "Resume \(VLCPlayerScreen.format(resume!.position))", systemImage: "play.fill")
-                                .frame(maxWidth: .infinity)
+                            VStack(spacing: 2) {
+                                Label(resume == nil ? "Play" : "Resume", systemImage: "play.fill").font(.headline)
+                                if let resume, resume.duration > 0 {
+                                    Text(Format.remaining(seconds: resume.remaining)).font(.caption2)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                         if resume != nil {
                             Button { playback.play(item.playable(), fromStart: true) } label: {
-                                Label("From Start", systemImage: "backward.end.fill")
+                                Image(systemName: "backward.end.fill").frame(height: 30)
                             }
                             .buttonStyle(.bordered)
+                            .accessibilityLabel("Play from start")
                         }
+                        Button {
+                            playTick += 1
+                            playback.setWatched([item], !watched)
+                        } label: {
+                            Image(systemName: watched ? "checkmark.circle.fill" : "checkmark.circle").frame(height: 30)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel(watched ? "Mark as unwatched" : "Mark as watched")
                     }
                     .controlSize(.large)
+                    .sensoryFeedback(.impact, trigger: playTick)
 
-                    if let overview = item.overview { Text(overview).font(.body) }
-                    Text(item.fileName).font(.caption).foregroundStyle(.tertiary)
+                    if let resume, resume.duration > 0 {
+                        ProgressView(value: resume.fraction).tint(.orange)
+                    }
+
+                    if let overview = item.overview, !overview.isEmpty { Text(overview).font(.body) }
                 }
                 .padding(.horizontal)
+
+                CastRow(cast: details?.credits?.cast ?? [])
+
+                if !collectionMates.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(item.collectionName ?? "Collection").font(.title3.bold()).padding(.horizontal)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 14) {
+                                ForEach(collectionMates) { mate in
+                                    NavigationLink(value: mate) {
+                                        PosterCard(title: mate.title, subtitle: mate.year.map(String.init), posterPath: mate.posterPath)
+                                            .frame(width: 110)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
+                    }
+                }
+
+                FileInfo(item: item).padding(.horizontal)
             }
+            .padding(.bottom, 30)
+        }
+        .ignoresSafeArea(edges: .top)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    WatchedMenu(items: [item], watched: watched)
+                    Button("Fix Match…", systemImage: "wand.and.stars") { showFixMatch = true }
+                } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
+        .sheet(isPresented: $showFixMatch) { FixMatchView(target: .movie(item)) }
+        .task(id: item.tmdbID) {
+            if let id = item.tmdbID { details = await DetailsCache.shared.movie(id) }
+        }
+    }
+}
+
+/// Big backdrop with the poster overlapping it, fading into the page.
+struct DetailHero: View {
+    let backdropPath: String?
+    let posterPath: String?
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Artwork(path: backdropPath ?? posterPath, size: "w1280")
+                .frame(height: 300)
+                .frame(maxWidth: .infinity)
+                .clipped()
+                .overlay(LinearGradient(colors: [.black.opacity(0.3), .clear, .black], startPoint: .top, endPoint: .bottom))
+            if backdropPath != nil, posterPath != nil {
+                Artwork(path: posterPath, size: "w342")
+                    .frame(width: 100, height: 150)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .shadow(radius: 12)
+                    .padding(.leading)
+                    .offset(y: 30)
+            }
+        }
+        .padding(.bottom, backdropPath != nil && posterPath != nil ? 30 : 0)
+    }
+}
+
+struct FileInfo: View {
+    let item: LibraryItem
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("File").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(item.fileName).font(.caption).foregroundStyle(.tertiary).lineLimit(2)
+            Text("\(VideoFormats.ext(item.fileName).uppercased()) · \(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))")
+                .font(.caption).foregroundStyle(.tertiary)
+        }
+    }
+}
+
+struct CollectionDetailView: View {
+    let collection: MovieCollection
+    @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "movie" }) private var movies: [LibraryItem]
+    @Query private var progress: [PlaybackProgress]
+
+    private var items: [LibraryItem] {
+        movies.filter { $0.collectionID == collection.id }.sorted { $0.releaseSortDate < $1.releaseSortDate }
+    }
+
+    var body: some View {
+        let watch = WatchIndex(progress)
+        ScrollView {
+            DetailHero(backdropPath: collection.backdropPath, posterPath: collection.posterPath)
+            Text(collection.name).font(.largeTitle.bold()).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 14)], spacing: 18) {
+                ForEach(items) { item in
+                    NavigationLink(value: item) {
+                        PosterCard(title: item.title, subtitle: item.year.map(String.init), posterPath: item.posterPath,
+                                   progress: watch.inProgress(item)?.fraction, watched: watch.isWatched(item))
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu { WatchedMenu(items: [item], watched: watch.isWatched(item)) }
+                }
+            }
+            .padding()
         }
         .ignoresSafeArea(edges: .top)
     }

@@ -11,7 +11,45 @@ struct HomeView: View {
 
     private var sort: LibrarySort { LibrarySort(rawValue: sortRaw) ?? .dateAdded }
 
-    private var continueWatching: [PlaybackProgress] { Array(progress.filter(\.isInProgress).prefix(20)) }
+    @State private var showSettings = false
+
+    private var continueWatching: [PlaybackProgress] {
+        Array(progress.filter { $0.isInProgress && !$0.isWatched }.prefix(20))
+    }
+
+    /// Next episode of each show the user has been watching (finished the last one).
+    private var upNext: [LibraryItem] {
+        let watch = WatchIndex(progress)
+        let episodes = items.filter { $0.kind == .episode }
+        let grouped = Dictionary(grouping: episodes, by: \.showGroupKey)
+        var lastActivity: [String: Date] = [:]
+        for ep in episodes {
+            if let p = watch.progress(ep), p.position > 0 || p.isWatched {
+                lastActivity[ep.showGroupKey] = max(lastActivity[ep.showGroupKey] ?? .distantPast, p.updatedAt)
+            }
+        }
+        return lastActivity.sorted { $0.value > $1.value }.compactMap { entry -> LibraryItem? in
+            let key = entry.key
+            guard let next = watch.upNext(grouped[key] ?? []), watch.inProgress(next) == nil else { return nil }
+            return next
+        }
+        .prefix(20).map { $0 }
+    }
+
+    /// Big banner: things in progress first, then the newest additions with artwork.
+    private var featured: [LibraryItem] {
+        let byKey = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        var result: [LibraryItem] = []
+        var seen = Set<String>()
+        func add(_ item: LibraryItem) {
+            guard item.backdropPath != nil, seen.insert(item.kind == .movie ? item.key : item.showGroupKey).inserted else { return }
+            result.append(item)
+        }
+        for p in continueWatching { if let item = byKey[p.key] { add(item) } }
+        for item in upNext { add(item) }
+        for item in items.prefix(60) { add(item) }
+        return Array(result.prefix(6))
+    }
 
     /// Movies and shows watched lately, newest first, one entry per movie or show.
     private var recentlyWatched: [WatchedEntry] {
@@ -61,6 +99,9 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
+                    if !featured.isEmpty {
+                        HeroBanner(items: featured, progress: WatchIndex(progress))
+                    }
                     LibraryStatusBanner(hasItems: !items.isEmpty)
                     if !continueWatching.isEmpty {
                         shelf("Continue Watching") {
@@ -72,6 +113,16 @@ struct HomeView: View {
                                 .contextMenu {
                                     Button("Remove from Continue Watching", systemImage: "xmark") { p.position = 0 }
                                 }
+                            }
+                        }
+                    }
+                    if !upNext.isEmpty {
+                        shelf("Up Next") {
+                            ForEach(upNext) { ep in
+                                Button { playback.play(ep.playable()) } label: {
+                                    EpisodeCard(episode: ep)
+                                }
+                                .contextMenu { WatchedMenu(items: [ep], watched: false) }
                             }
                         }
                     }
@@ -117,6 +168,10 @@ struct HomeView: View {
             }
             .navigationTitle("Cinestash")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("Settings")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Picker("Sort New Movies & Shows By", selection: $sortRaw) {
@@ -132,6 +187,7 @@ struct HomeView: View {
             .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0) }
             .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0) }
             .refreshable { scanner.scanAll() }
+            .sheet(isPresented: $showSettings) { SettingsView(isSheet: true) }
         }
     }
 
@@ -194,4 +250,92 @@ private struct WatchedEntry: Identifiable {
     let id: String
     let progress: PlaybackProgress
     let destination: Destination
+}
+
+/// Landscape card for an episode (Up Next).
+struct EpisodeCard: View {
+    let episode: LibraryItem
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Artwork(path: episode.stillPath ?? episode.backdropPath ?? episode.posterPath, size: "w300", placeholderSymbol: "tv")
+                .frame(width: 220, height: 124)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay {
+                    Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white.opacity(0.9)).shadow(radius: 4)
+                }
+            Text(episode.showTitle ?? episode.title).font(.caption.weight(.semibold)).lineLimit(1)
+            Text(episode.displayTitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .frame(width: 220)
+    }
+}
+
+/// Swipeable full-width banner at the top of Home.
+struct HeroBanner: View {
+    let items: [LibraryItem]
+    let progress: WatchIndex
+    @EnvironmentObject private var playback: PlaybackCoordinator
+    @State private var page = 0
+    @State private var tick = 0
+
+    var body: some View {
+        TabView(selection: $page) {
+            ForEach(Array(items.enumerated()), id: \.element.key) { index, item in
+                slide(item).tag(index)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: items.count > 1 ? .always : .never))
+        .frame(height: 420)
+        .sensoryFeedback(.impact, trigger: tick)
+        .task(id: items.count) {
+            // Auto-advance every 8 seconds.
+            while !Task.isCancelled && items.count > 1 {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                if Task.isCancelled { break }
+                withAnimation(.easeInOut) { page = (page + 1) % items.count }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func slide(_ item: LibraryItem) -> some View {
+        let resume = progress.inProgress(item)
+        ZStack(alignment: .bottomLeading) {
+            Artwork(path: item.backdropPath, size: "w1280")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .overlay(LinearGradient(colors: [.clear, .clear, .black.opacity(0.95)], startPoint: .top, endPoint: .bottom))
+            VStack(alignment: .leading, spacing: 8) {
+                Text(item.kind == .episode ? (item.showTitle ?? item.title) : item.title)
+                    .font(.title.bold()).lineLimit(2)
+                Text(item.kind == .episode ? item.displayTitle : item.infoLine)
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 10) {
+                    Button {
+                        tick += 1
+                        playback.play(item.playable())
+                    } label: {
+                        Label(resume == nil ? "Play" : "Resume", systemImage: "play.fill")
+                            .font(.headline).frame(minWidth: 110)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    if item.kind == .movie {
+                        NavigationLink(value: item) {
+                            Label("Details", systemImage: "info.circle").font(.headline)
+                        }
+                        .buttonStyle(.bordered)
+                    } else if let show = ShowGroup.groups(from: [item]).first {
+                        NavigationLink(value: show) {
+                            Label("Episodes", systemImage: "list.bullet").font(.headline)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .controlSize(.large)
+                if let resume { ProgressView(value: resume.fraction).tint(.orange).frame(maxWidth: 240) }
+            }
+            .padding()
+            .padding(.bottom, 24)
+        }
+    }
 }

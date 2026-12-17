@@ -130,6 +130,18 @@ final class LibraryItem {
     var releaseDate: Date?
     /// Which version of the artwork lookup filled this item (lets new fields be backfilled).
     var metadataVersion: Int?
+    /// Comma-separated genre names from TMDB.
+    var genres: String?
+    /// Runtime in minutes (movies) or typical episode length (shows).
+    var runtime: Int?
+    /// TMDB average vote, 0–10.
+    var rating: Double?
+    var collectionID: Int?
+    var collectionName: String?
+    var collectionPosterPath: String?
+    var collectionBackdropPath: String?
+    /// Set when the user picked the match by hand; automatic lookups leave it alone.
+    var matchLocked: Bool?
 
     init(sourceID: UUID, folderID: UUID, file: RemoteItem, parsed: ParsedName) {
         self.key = ProgressKey.make(sourceID: sourceID, fileID: file.id)
@@ -158,6 +170,10 @@ final class LibraryItem {
             return date
         }
         return .distantPast
+    }
+
+    var genreList: [String] {
+        (genres ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
     var showGroupKey: String {
@@ -191,6 +207,11 @@ final class PlaybackProgress {
     var position: Double
     var duration: Double
     var updatedAt: Date
+    /// Finished, or marked as watched by hand.
+    var watched: Bool?
+    /// Audio/subtitle language picked by the user (remembered per show).
+    var audioLanguage: String?
+    var subtitleLanguage: String?
 
     init(key: String, sourceID: UUID, fileID: String, fileName: String, title: String) {
         self.key = key
@@ -205,6 +226,8 @@ final class PlaybackProgress {
 
     var fraction: Double { duration > 0 ? min(1, position / duration) : 0 }
     var isInProgress: Bool { position > 30 && (duration <= 0 || position < duration * 0.93) }
+    var isWatched: Bool { watched == true }
+    var remaining: Double { max(0, duration - position) }
 }
 
 /// How the Home page orders new movies and shows.
@@ -212,6 +235,20 @@ enum LibrarySort: String, CaseIterable, Identifiable {
     case dateAdded, releaseDate
     var id: String { rawValue }
     var title: String { self == .dateAdded ? "Date Added" : "Release Date" }
+}
+
+/// Orders for the Movies and TV Shows grids.
+enum GridSort: String, CaseIterable, Identifiable {
+    case title, dateAdded, releaseDate, rating
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .title: return "Title"
+        case .dateAdded: return "Date Added"
+        case .releaseDate: return "Release Date"
+        case .rating: return "Rating"
+        }
+    }
 }
 
 enum ProgressKey {

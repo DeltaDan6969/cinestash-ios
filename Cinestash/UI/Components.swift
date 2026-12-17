@@ -5,15 +5,31 @@ struct Artwork: View {
     var size = "w342"
     var placeholderSymbol = "film"
 
+    @State private var image: UIImage?
+    @State private var loading = true
+
+    private var url: URL? { TMDBClient.imageURL(path, size: size) }
+
     var body: some View {
-        AsyncImage(url: TMDBClient.imageURL(path, size: size)) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
+        ZStack {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .transition(.opacity)
+            } else if loading && url != nil {
+                ShimmerPlaceholder()
             } else {
-                ZStack {
-                    LinearGradient(colors: [Color(white: 0.22), Color(white: 0.12)], startPoint: .top, endPoint: .bottom)
-                    Image(systemName: placeholderSymbol).font(.largeTitle).foregroundStyle(.secondary)
-                }
+                ShimmerPlaceholder(symbol: placeholderSymbol)
+            }
+        }
+        .task(id: url) {
+            guard let url else { image = nil; loading = false; return }
+            if let hit = ImageCache.shared.cached(url) { image = hit; loading = false; return }
+            image = nil
+            loading = true
+            let loaded = await ImageCache.shared.image(for: url)
+            withAnimation(.easeOut(duration: 0.25)) {
+                image = loaded
+                loading = false
             }
         }
     }
@@ -24,6 +40,9 @@ struct PosterCard: View {
     let subtitle: String?
     let posterPath: String?
     var progress: Double? = nil
+    var watched = false
+    /// Unwatched-episode count shown in the corner (TV shows).
+    var badge: Int? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -31,13 +50,35 @@ struct PosterCard: View {
                 .aspectRatio(2/3, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(alignment: .bottom) {
-                    if let progress, progress > 0 {
+                    if let progress, progress > 0, !watched {
                         ProgressView(value: progress).tint(.orange).padding(6)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if watched {
+                        WatchedTick().padding(6)
+                    } else if let badge, badge > 0 {
+                        Text("\(badge)")
+                            .font(.caption2.bold().monospacedDigit())
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(.orange, in: Capsule())
+                            .foregroundStyle(.black)
+                            .padding(6)
                     }
                 }
             Text(title).font(.caption.weight(.semibold)).lineLimit(1)
             if let subtitle { Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
         }
+    }
+}
+
+struct WatchedTick: View {
+    var body: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.black, .orange)
+            .font(.title3)
+            .shadow(radius: 3)
     }
 }
 

@@ -8,6 +8,7 @@ struct SourcesView: View {
     @Query(sort: \SourceAccount.createdAt) private var accounts: [SourceAccount]
     @Query private var folders: [LibraryFolder]
     @State private var showingAdd = false
+    @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
@@ -62,8 +63,15 @@ struct SourcesView: View {
                 }
             }
             .navigationTitle("Sources")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("Settings")
+                }
+            }
             .navigationDestination(for: BrowseTarget.self) { FolderBrowserView(target: $0) }
             .sheet(isPresented: $showingAdd) { AddSourceView() }
+            .sheet(isPresented: $showSettings) { SettingsView(isSheet: true) }
         }
     }
 }

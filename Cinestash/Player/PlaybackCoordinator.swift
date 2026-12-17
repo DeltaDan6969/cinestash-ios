@@ -81,7 +81,19 @@ final class PlaybackCoordinator: ObservableObject {
         let record = progressRecord(for: item)
         record.position = position
         if duration > 0 { record.duration = duration }
+        if duration > 0, position >= duration * 0.93 { record.watched = true }
         record.updatedAt = Date()
+        try? context.save()
+    }
+
+    /// Marks library items watched or unwatched by hand.
+    func setWatched(_ items: [LibraryItem], _ watched: Bool) {
+        for item in items {
+            let record = progressRecord(for: item.playable())
+            record.watched = watched
+            record.position = 0
+            if watched { record.updatedAt = Date() }
+        }
         try? context.save()
     }
 
