@@ -126,6 +126,10 @@ final class LibraryItem {
     var stillPath: String?
     var metadataAttempted: Bool
     var addedAt: Date
+    /// Movie release date or episode air date, from TMDB.
+    var releaseDate: Date?
+    /// Which version of the artwork lookup filled this item (lets new fields be backfilled).
+    var metadataVersion: Int?
 
     init(sourceID: UUID, folderID: UUID, file: RemoteItem, parsed: ParsedName) {
         self.key = ProgressKey.make(sourceID: sourceID, fileID: file.id)
@@ -147,6 +151,15 @@ final class LibraryItem {
     var kind: LibraryKind { LibraryKind(rawValue: kindRaw) ?? .movie }
 
     /// Groups episodes of the same show.
+    /// Release date for sorting; falls back to 1 January of the year from the file name.
+    var releaseSortDate: Date {
+        if let releaseDate { return releaseDate }
+        if let year, let date = Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: 1, day: 1)) {
+            return date
+        }
+        return .distantPast
+    }
+
     var showGroupKey: String {
         if let tmdbID { return "tmdb:\(tmdbID)" }
         return "name:\((showTitle ?? title).lowercased())"
@@ -192,6 +205,13 @@ final class PlaybackProgress {
 
     var fraction: Double { duration > 0 ? min(1, position / duration) : 0 }
     var isInProgress: Bool { position > 30 && (duration <= 0 || position < duration * 0.93) }
+}
+
+/// How the Home page orders new movies and shows.
+enum LibrarySort: String, CaseIterable, Identifiable {
+    case dateAdded, releaseDate
+    var id: String { rawValue }
+    var title: String { self == .dateAdded ? "Date Added" : "Release Date" }
 }
 
 enum ProgressKey {

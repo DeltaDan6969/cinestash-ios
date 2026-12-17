@@ -31,4 +31,5 @@ enum AppConfig {
 enum SettingsKeys {
     static let tmdbKey = "tmdbKey"
     static let enginePreference = "enginePreference"
+    static let homeSort = "homeSort"
 }

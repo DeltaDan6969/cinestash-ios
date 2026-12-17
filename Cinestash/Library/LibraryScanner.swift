@@ -15,6 +15,8 @@ final class LibraryScanner: ObservableObject {
     private let registry: SourceRegistry
     private let context: ModelContext
     private let maxDepth = 8
+    /// Bump when the artwork lookup starts filling new fields, so existing items get them too.
+    static let metadataVersion = 2
     private var scanTask: Task<Void, Never>?
 
     init(registry: SourceRegistry, context: ModelContext) {
@@ -160,6 +162,7 @@ final class LibraryScanner: ObservableObject {
         var backdropPath: String?
         var episodeTitle: String?
         var stillPath: String?
+        var releaseDate: Date?
     }
 
     private func fetchMissingMetadata() async {
@@ -171,8 +174,10 @@ final class LibraryScanner: ObservableObject {
             }
             return
         }
-        let pending = (try? context.fetch(FetchDescriptor<LibraryItem>(
-            predicate: #Predicate<LibraryItem> { !$0.metadataAttempted }))) ?? []
+        let version = Self.metadataVersion
+        let pending = ((try? context.fetch(FetchDescriptor<LibraryItem>())) ?? []).filter {
+            !$0.metadataAttempted || ($0.metadataVersion ?? 0) < version
+        }
         guard !pending.isEmpty else { return }
 
         var shows: [String: TMDBClient.Show?] = [:]
@@ -192,7 +197,8 @@ final class LibraryScanner: ObservableObject {
                         if year == nil, let d = movie.release_date, d.count >= 4 { year = Int(d.prefix(4)) }
                         update = MetadataUpdate(tmdbID: movie.id, title: movie.title, year: year,
                                                 overview: movie.overview, posterPath: movie.poster_path,
-                                                backdropPath: movie.backdrop_path)
+                                                backdropPath: movie.backdrop_path,
+                                                releaseDate: TMDBClient.date(movie.release_date))
                     }
                 case .episode:
                     let showName = item.showTitle ?? item.title
@@ -207,7 +213,8 @@ final class LibraryScanner: ObservableObject {
                     if let show {
                         var u = MetadataUpdate(tmdbID: show.id, title: show.name, showTitle: show.name,
                                                overview: show.overview, posterPath: show.poster_path,
-                                               backdropPath: show.backdrop_path)
+                                               backdropPath: show.backdrop_path,
+                                               releaseDate: TMDBClient.date(show.first_air_date))
                         if let s = item.season, let e = item.episode {
                             // One request per season instead of one per episode.
                             let seasonKey = "\(show.id)-\(s)"
@@ -220,6 +227,7 @@ final class LibraryScanner: ObservableObject {
                                 u.episodeTitle = ep.name
                                 if let o = ep.overview, !o.isEmpty { u.overview = o }
                                 u.stillPath = ep.still_path
+                                if let aired = TMDBClient.date(ep.air_date) { u.releaseDate = aired }
                             }
                         }
                         update = u
@@ -250,6 +258,7 @@ final class LibraryScanner: ObservableObject {
         guard !batch.isEmpty else { return }
         for (item, update) in batch {
             item.metadataAttempted = true
+            item.metadataVersion = Self.metadataVersion
             guard let u = update else { continue }
             item.tmdbID = u.tmdbID
             if let t = u.title { item.title = t }
@@ -260,6 +269,7 @@ final class LibraryScanner: ObservableObject {
             item.backdropPath = u.backdropPath
             item.episodeTitle = u.episodeTitle
             item.stillPath = u.stillPath
+            item.releaseDate = u.releaseDate
         }
         try? context.save()
     }

@@ -6,6 +6,7 @@ struct TMDBClient {
     struct Show: Decodable { let id: Int; let name: String; let overview: String?; let poster_path: String?; let backdrop_path: String?; let first_air_date: String? }
     struct Episode: Decodable {
         let episode_number: Int
+        let air_date: String?
         let name: String?
         let overview: String?
         let still_path: String?
@@ -18,6 +19,16 @@ struct TMDBClient {
     init?() {
         guard let key = AppConfig.tmdbKey else { return nil }
         self.key = key
+    }
+
+    /// Parses TMDB's "yyyy-MM-dd" dates.
+    static func date(_ string: String?) -> Date? {
+        guard let string, string.count >= 10 else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.date(from: String(string.prefix(10)))
     }
 
     static func imageURL(_ path: String?, size: String = "w342") -> URL? {

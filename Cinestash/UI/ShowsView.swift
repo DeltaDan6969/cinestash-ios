@@ -7,6 +7,15 @@ struct ShowGroup: Identifiable, Hashable {
     let posterPath: String?
     let backdropPath: String?
     let episodeCount: Int
+
+    /// Groups episodes into shows (unsorted).
+    static func groups(from episodes: [LibraryItem]) -> [ShowGroup] {
+        Dictionary(grouping: episodes, by: \.showGroupKey).map { key, eps in
+            let first = eps.first { $0.posterPath != nil } ?? eps[0]
+            return ShowGroup(id: key, title: first.showTitle ?? first.title, posterPath: first.posterPath,
+                             backdropPath: first.backdropPath, episodeCount: eps.count)
+        }
+    }
 }
 
 struct ShowsView: View {
@@ -14,12 +23,7 @@ struct ShowsView: View {
     @State private var search = ""
 
     private var shows: [ShowGroup] {
-        Dictionary(grouping: episodes, by: \.showGroupKey)
-            .map { key, eps in
-                let first = eps.first { $0.posterPath != nil } ?? eps[0]
-                return ShowGroup(id: key, title: first.showTitle ?? first.title, posterPath: first.posterPath,
-                                 backdropPath: first.backdropPath, episodeCount: eps.count)
-            }
+        ShowGroup.groups(from: episodes)
             .filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
