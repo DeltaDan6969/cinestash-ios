@@ -279,12 +279,7 @@ struct MovieDetailView: View {
                     if let resume, resume.duration > 0 {
                         ProgressView(value: resume.fraction).tint(.orange)
                     }
-                    HStack(spacing: 6) {
-                        DownloadBadge(key: item.key)
-                        Menu { DownloadMenu(items: [item]) } label: {
-                            Label("Download", systemImage: "arrow.down.circle").font(.subheadline.weight(.semibold))
-                        }
-                    }
+                    DownloadStatusRow(item: item)
 
                     if let overview = item.overview, !overview.isEmpty { Text(overview).font(.body) }
                 }
