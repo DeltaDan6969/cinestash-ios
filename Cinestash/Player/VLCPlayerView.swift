@@ -26,7 +26,10 @@ final class VLCPlayerModel: ObservableObject {
     /// What the user asked for (play vs pause), independent of VLC's state reporting.
     private var wantsToPlay = true
     private var lastTime: Int32 = -1
+    private var lastFraction: Float = -1
     private var lastProgressAt = Date()
+    /// Set once video is actually running; before that the spinner always shows.
+    private var hasStarted = false
 
     init(url: URL, resumeAt: Double, onProgress: @escaping (Double, Double) -> Void) {
         self.url = url
@@ -50,17 +53,23 @@ final class VLCPlayerModel: ObservableObject {
         let state = player.state
         let time = player.time.intValue
 
-        // VLC keeps reporting "buffering" for the whole time a stream plays, so
-        // the state can't drive the spinner. Instead: buffering means the user
-        // wants playback but the clock hasn't moved for a moment.
-        if time != lastTime {
+        // VLC can report "buffering" for the whole time a network stream plays,
+        // so the state alone can't drive the spinner. Playback counts as running
+        // once the clock or position moves, VLC says "playing", or video is on
+        // screen. After that the spinner only returns for a real stall.
+        let fraction = player.position
+        if time != lastTime || abs(fraction - lastFraction) > 0.00001 {
+            if lastTime >= 0 && time > 0 { hasStarted = true }
             lastTime = time
+            lastFraction = fraction
             lastProgressAt = Date()
         }
-        let stalled = Date().timeIntervalSince(lastProgressAt) > 1.2
+        if state == .playing || (player.hasVideoOut && time > 0) { hasStarted = true }
+        let stalled = Date().timeIntervalSince(lastProgressAt) > 3
         let finished = state == .ended || state == .stopped
         let nowFailed = state == .error
-        let nowBuffering = wantsToPlay && !finished && !nowFailed && (time <= 0 || stalled)
+        let nowBuffering = wantsToPlay && !finished && !nowFailed
+            && (!hasStarted || (stalled && state != .playing))
         let nowPlaying = wantsToPlay && !finished && !nowFailed
 
         if isBuffering != nowBuffering { isBuffering = nowBuffering }
