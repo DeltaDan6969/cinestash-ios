@@ -658,12 +658,67 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     /// phone won't show HDR right now (iOS turns HDR off in Low Power Mode).
     private var badgeShown = false
 
+    // MARK: Full brightness for HDR
+
+    /// The brightness to go back to, while the screen is turned up for HDR.
+    private var savedBrightness: CGFloat?
+    private weak var boostedScreen: UIScreen?
+    private var brightnessObservers: [NSObjectProtocol] = []
+
+    /// Turns the screen up to full while HDR plays (Settings → Full Brightness for HDR).
+    /// Undone when the player closes or the app goes to the background, and redone on return.
+    private func boostBrightness() {
+        guard UserDefaults.standard.object(forKey: SettingsKeys.hdrFullBrightness) as? Bool ?? true,
+              savedBrightness == nil, brightnessObservers.isEmpty,
+              let screen = view.window?.windowScene?.screen else { return }
+        boostedScreen = screen
+        applyBoost()
+        let center = NotificationCenter.default
+        brightnessObservers = [
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.undoBoost() }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.applyBoost() }
+            },
+        ]
+    }
+
+    private func applyBoost() {
+        guard let screen = boostedScreen, savedBrightness == nil else { return }
+        savedBrightness = screen.brightness
+        screen.brightness = 1
+    }
+
+    private func undoBoost() {
+        guard let screen = boostedScreen, let saved = savedBrightness else { return }
+        // Only put it back if the user hasn't changed it themselves meanwhile.
+        if screen.brightness > 0.99 { screen.brightness = saved }
+        savedBrightness = nil
+    }
+
+    private func endBrightnessBoost() {
+        undoBoost()
+        for observer in brightnessObservers { NotificationCenter.default.removeObserver(observer) }
+        brightnessObservers = []
+        boostedScreen = nil
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isBeingDismissed || isMovingFromParent { endBrightnessBoost() }
+    }
+
     /// Once the video is ready, says what it is: "Dolby Vision", "HDR10", "Dolby Atmos"…
     private func videoStarted(_ item: AVPlayerItem) {
         guard !badgeShown else { return }
         badgeShown = true
         Task { @MainActor [weak self] in
             let seen = await NativePlayerController.videoRange(of: item)
+            if let self, self.formatBadge.contains(where: { $0.hasPrefix("Dolby Vision") || $0.hasPrefix("HDR") || $0 == "HLG" })
+                || (seen != nil && seen != "SDR") {
+                self.boostBrightness()
+            }
             // Give the screen a moment to switch into HDR before measuring it.
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             self?.showFormatBadge(seen: seen)

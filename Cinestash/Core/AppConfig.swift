@@ -45,6 +45,8 @@ enum SettingsKeys {
     static let tmdbKey = "tmdbKey"
     static let enginePreference = "enginePreference"
     static let appleRemux = "appleRemux"
+    /// Turn the screen up to full brightness while HDR or Dolby Vision video plays.
+    static let hdrFullBrightness = "hdrFullBrightness"
     static let homeSort = "homeSort"
     static let openSubtitlesKey = "openSubtitlesKey"
     static let openSubtitlesUser = "openSubtitlesUser"
