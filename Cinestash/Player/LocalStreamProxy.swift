@@ -23,6 +23,11 @@ final class LocalStreamProxy {
     private var routes: [String: Route] = [:]
     private var callbacks: [String: (URL) -> Void] = [:]
     private var remuxes: [(token: String, session: HLSRemuxSession)] = []
+    /// Second listener on the Wi-Fi network, started only for casting. It serves just the
+    /// streams in `lanTokens` (never OAuth callbacks or anything else).
+    private var lanListener: NWListener?
+    private var lanPort: UInt16 = 0
+    private var lanTokens: Set<String> = []
 
     /// Returns a local URL that serves `request`'s bytes.
     func localURL(for request: PlaybackRequest) async throws -> URL {
@@ -54,6 +59,61 @@ final class LocalStreamProxy {
         return URL(string: "http://127.0.0.1:\(port)/oauth/\(name)")!
     }
 
+    /// Makes a stream from `localURL(for:)` reachable by a Chromecast on the same Wi-Fi.
+    func lanURL(for local: URL) async throws -> URL {
+        let parts = local.path.split(separator: "/")
+        guard parts.count >= 2, let ip = Self.wifiAddress() else { throw URLError(.notConnectedToInternet) }
+        lock.withLock { _ = lanTokens.insert(String(parts[1])) }
+        let port = try await ensureLANStarted()
+        var components = URLComponents(url: local, resolvingAgainstBaseURL: false)
+        components?.host = ip
+        components?.port = Int(port)
+        guard let url = components?.url else { throw URLError(.badURL) }
+        return url
+    }
+
+    /// Stops serving cast streams on the network.
+    func stopLAN() {
+        let listener = lock.withLock { () -> NWListener? in
+            let l = lanListener
+            lanListener = nil
+            lanPort = 0
+            lanTokens.removeAll()
+            return l
+        }
+        listener?.cancel()
+    }
+
+    private func ensureLANStarted() async throws -> UInt16 {
+        let running: UInt16? = lock.withLock { lanListener != nil && lanPort != 0 ? lanPort : nil }
+        if let running { return running }
+        let started = try await startListener(port: .any, lan: true)
+        lock.withLock {
+            lanListener = started.0
+            lanPort = started.1
+        }
+        return started.1
+    }
+
+    /// This device's IPv4 address on Wi-Fi (en0).
+    static func wifiAddress() -> String? {
+        var pointer: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&pointer) == 0, let first = pointer else { return nil }
+        defer { freeifaddrs(pointer) }
+        var result: String?
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let ifa = entry.pointee
+            guard let addr = ifa.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
+                  String(cString: ifa.ifa_name) == "en0" else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                result = String(cString: host)
+                break
+            }
+        }
+        return result
+    }
+
     /// Preferred port, so loopback OAuth redirect URIs stay the same between launches.
     static let preferredPort: UInt16 = 53682
 
@@ -74,13 +134,18 @@ final class LocalStreamProxy {
         return started.1
     }
 
-    private func startListener(port requested: NWEndpoint.Port) async throws -> (NWListener, UInt16) {
+    private func startListener(port requested: NWEndpoint.Port, lan: Bool = false) async throws -> (NWListener, UInt16) {
         let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: requested)
         params.allowLocalEndpointReuse = true
-        let listener = try NWListener(using: params)
+        let listener: NWListener
+        if lan {
+            listener = try NWListener(using: params, on: requested)
+        } else {
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: requested)
+            listener = try NWListener(using: params)
+        }
         listener.newConnectionHandler = { [weak self] connection in
-            self?.handle(connection)
+            self?.handle(connection, lan: lan)
         }
         let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
             // All state updates arrive on `queue`, so this flag is only touched there.
@@ -95,7 +160,7 @@ final class LocalStreamProxy {
                     guard once.claim() else { self?.reset(); return }
                     continuation.resume(throwing: error)
                 case .cancelled:
-                    if once.isClaimed { self?.reset() }
+                    if once.isClaimed && !lan { self?.reset() }
                 default:
                     break
                 }
@@ -114,34 +179,46 @@ final class LocalStreamProxy {
 
     // MARK: Connections
 
-    private func handle(_ connection: NWConnection) {
+    private func handle(_ connection: NWConnection, lan: Bool) {
         connection.start(queue: queue)
-        readHead(connection, buffer: Data())
+        readHead(connection, buffer: Data(), lan: lan)
     }
 
-    private func readHead(_ connection: NWConnection, buffer: Data) {
+    private func readHead(_ connection: NWConnection, buffer: Data, lan: Bool) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else { connection.cancel(); return }
             var buffer = buffer
             if let data { buffer.append(data) }
             if let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
                 let head = String(decoding: buffer[buffer.startIndex..<end.lowerBound], as: UTF8.self)
-                self.respond(to: head, on: connection)
+                self.respond(to: head, on: connection, lan: lan)
             } else if error != nil || isComplete || buffer.count > 64 * 1024 {
                 connection.cancel()
             } else {
-                self.readHead(connection, buffer: buffer)
+                self.readHead(connection, buffer: buffer, lan: lan)
             }
         }
     }
 
-    private func respond(to head: String, on connection: NWConnection) {
+    private func respond(to head: String, on connection: NWConnection, lan: Bool) {
         let lines = head.components(separatedBy: "\r\n")
         let parts = (lines.first ?? "").split(separator: " ")
         guard parts.count >= 2 else { return send(connection, ProxyResponse.head(status: 400, contentLength: 0)) }
         let method = String(parts[0]).uppercased()
         let target = String(parts[1])
         let pathParts = target.split(separator: "?", maxSplits: 1)[0].split(separator: "/")
+
+        if lan {
+            // Only streams handed to a Chromecast are visible on the network.
+            let allowed = pathParts.count >= 2 && (pathParts[0] == "hls" || pathParts[0] == "stream")
+                && lock.withLock { lanTokens.contains(String(pathParts[1])) }
+            if method == "OPTIONS" && allowed {
+                return send(connection, "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n"
+                            + "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\n"
+                            + "Content-Length: 0\r\nConnection: close\r\n\r\n")
+            }
+            guard allowed else { return send(connection, ProxyResponse.head(status: 404, contentLength: 0)) }
+        }
 
         if pathParts.count == 2, pathParts[0] == "oauth" {
             return handleOAuth(name: String(pathParts[1]), target: target, on: connection)
@@ -203,7 +280,8 @@ final class LocalStreamProxy {
             do {
                 let (body, type) = try await remux.response(for: file)
                 var head = "HTTP/1.1 200 OK\r\nContent-Length: \(body.count)\r\nContent-Type: \(type)\r\n"
-                head += "Cache-Control: no-cache\r\nConnection: close\r\n\r\n"
+                // Chromecasts fetch playlists and segments from a web page, which needs CORS.
+                head += "Access-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
                 var payload = Data(head.utf8)
                 if !headOnly { payload.append(body) }
                 connection.send(content: payload, isComplete: true, completion: .contentProcessed { _ in
@@ -315,7 +393,7 @@ private final class StreamForwarder: NSObject, URLSessionDataDelegate {
             if let contentType, upstreamType == nil || type.contains("octet-stream") || type.contains("binary") {
                 type = contentType
             }
-            h += "Content-Type: \(type)\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+            h += "Content-Type: \(type)\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
             head = h
         }
         connection.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] error in

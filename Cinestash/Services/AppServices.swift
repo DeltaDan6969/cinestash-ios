@@ -55,6 +55,7 @@ final class AppServices {
     /// Runs once the first window is up.
     func didLaunch() {
         Diagnostics.shared.start()
+        CastManager.shared.setUp()
         sync.pull()
         downloads.resumeInterrupted()
         downloads.removeAllWatched()

@@ -41,7 +41,7 @@ PLAYS NEARLY ANYTHING
 • 4K, HDR10, Dolby Vision and Dolby Atmos on supported devices and speakers
 • Subtitles from your files, inside the video, or downloaded from OpenSubtitles
 • Choose audio tracks and subtitles, remembered per show
-• Skip Intro, Next Episode, playback speed, AirPlay and Picture in Picture
+• Skip Intro, Next Episode, playback speed, AirPlay, Chromecast and Picture in Picture
 
 WATCH OFFLINE
 • Download movies and episodes for flights and commutes
@@ -103,6 +103,11 @@ Never put your own real storage account here. Use a separate, throwaway test acc
 - **Do you or your third-party partners collect data from this app?** → **No, we do not collect data from this app.**
   This matches `Cinestash/PrivacyInfo.xcprivacy` and `docs/PRIVACY.md`. Requests to TMDB, OpenSubtitles,
   Trakt and the user's storage come from the user's device on their behalf and aren't collected by you.
+- **Google Cast SDK**: the Chromecast library is Google's code. Before answering, read Google's
+  "Data disclosure" page for the Google Cast iOS sender SDK (linked from the Cast developer docs) and
+  add any data types it lists to your answers and to `docs/PRIVACY.md`. If you'd rather keep
+  "Data Not Collected", remove the `GoogleCast` package from `project.yml`: the app compiles without it
+  and the Cast button simply disappears.
 - **Privacy Policy URL**: the hosted copy of `docs/PRIVACY.md`.
 - **Support URL**: the hosted copy of `docs/SUPPORT.md`.
 

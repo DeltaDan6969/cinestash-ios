@@ -14,6 +14,9 @@ packages:
   VLCKitSPM:
     url: https://github.com/tylerjonesio/vlckit-spm
     exactVersion: 3.6.0
+  GoogleCast:
+    url: https://github.com/googlecast/google-cast-ios-sdk
+    exactVersion: 4.8.6
 targets:
   Cinestash:
     type: application
@@ -23,6 +26,8 @@ targets:
       - path: Shared
     dependencies:
       - package: VLCKitSPM
+      - package: GoogleCast
+        product: GoogleCastDynamic
     scheme:
       # Lets the subscription be tested in the simulator / from Xcode without App Store Connect.
       storeKitConfiguration: Config/Cinestash.storekit
@@ -60,7 +65,10 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSLocalNetworkUsageDescription: Cinestash connects to media servers and network drives on your local network.
+        NSLocalNetworkUsageDescription: Cinestash connects to media servers and network drives on your local network, and finds Chromecasts to play videos on.
+        NSBonjourServices:
+          - _googlecast._tcp
+          - _CC1AD845._googlecast._tcp
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         CinestashGoogleClientID: $(GOOGLE_CLIENT_ID)

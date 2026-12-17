@@ -335,6 +335,7 @@ struct MovieDetailView: View {
         }
         .ignoresSafeArea(edges: .top)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { CastButton() }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     WatchedMenu(items: [item], watched: watched)
