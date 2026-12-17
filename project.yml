@@ -34,6 +34,7 @@ targets:
       path: Cinestash/Info.plist
       properties:
         CFBundleDisplayName: Cinestash
+        ITSAppUsesNonExemptEncryption: false
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
