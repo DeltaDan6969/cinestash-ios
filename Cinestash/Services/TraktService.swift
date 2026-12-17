@@ -4,35 +4,28 @@ import SwiftData
 /// Optional Trakt.tv account: scrobbles what you watch and imports your watched history.
 @MainActor
 final class TraktService: ObservableObject {
-    struct DeviceCode: Decodable {
-        let device_code: String
-        let user_code: String
-        let verification_url: String
-        let expires_in: Int
-        let interval: Int
-    }
-    private struct Tokens: Codable {
-        let access_token: String
-        let refresh_token: String
-        let created_at: Int
-        let expires_in: Int
-        var expiresAt: Date { Date(timeIntervalSince1970: TimeInterval(created_at + expires_in)) }
-    }
-
     @Published private(set) var isConnected = false
     @Published private(set) var username: String?
-    @Published var pendingCode: DeviceCode?
     @Published var status: String?
 
     private let context: ModelContext
     private static let base = "https://api.trakt.tv"
-    private static let keychainKey = "trakt.tokens"
+    private static let keychainKey = "trakt.oauth"
+    /// Must also be added under Redirect URIs in the Trakt app's settings.
+    static let redirectURI = "cinestash://trakt"
 
-    var isConfigured: Bool { AppConfig.traktClientID != nil && AppConfig.traktClientSecret != nil }
+    var isConfigured: Bool { AppConfig.traktClientID != nil }
+
+    /// Trakt signs apps in with OAuth + PKCE: only the public Client ID is needed.
+    private static func oauthConfig(clientID: String) -> OAuthConfig {
+        OAuthConfig(authorizeURL: URL(string: "https://trakt.tv/oauth/authorize")!,
+                    tokenURL: URL(string: "https://api.trakt.tv/oauth/token")!,
+                    clientID: clientID, redirectURI: redirectURI, scopes: [])
+    }
 
     init(context: ModelContext) {
         self.context = context
-        isConnected = Keychain.get(Tokens.self, for: Self.keychainKey) != nil
+        isConnected = Keychain.get(OAuthTokens.self, for: Self.keychainKey) != nil
         username = UserDefaults.standard.string(forKey: "traktUsername")
     }
 
@@ -51,58 +44,38 @@ final class TraktService: ObservableObject {
     }
 
     private func accessToken() async throws -> String {
-        guard var tokens = Keychain.get(Tokens.self, for: Self.keychainKey) else { throw SourceError.notSignedIn }
-        if tokens.expiresAt < Date().addingTimeInterval(3600),
-           let id = AppConfig.traktClientID, let secret = AppConfig.traktClientSecret {
-            let data = try await request("/oauth/token", method: "POST", body: [
-                "refresh_token": tokens.refresh_token, "client_id": id, "client_secret": secret,
-                "redirect_uri": "urn:ietf:wg:oauth:2.0:oob", "grant_type": "refresh_token"
-            ], auth: false)
-            tokens = try JSONDecoder().decode(Tokens.self, from: data)
+        guard var tokens = Keychain.get(OAuthTokens.self, for: Self.keychainKey) else { throw SourceError.notSignedIn }
+        if tokens.expiresAt < Date().addingTimeInterval(3600), let refresh = tokens.refreshToken,
+           let id = AppConfig.traktClientID {
+            tokens = try await OAuthTokenEndpoint.request(config: Self.oauthConfig(clientID: id), params: [
+                "grant_type": "refresh_token", "refresh_token": refresh,
+                "client_id": id, "redirect_uri": Self.redirectURI,
+            ], previousRefreshToken: refresh)
             Keychain.set(tokens, for: Self.keychainKey)
         }
-        return tokens.access_token
+        return tokens.accessToken
     }
 
-    // MARK: Sign in (device code: the user types a short code on trakt.tv)
+    // MARK: Sign in (Trakt's page opens in a browser sheet, PKCE)
 
     func connect() async {
-        guard let id = AppConfig.traktClientID, let secret = AppConfig.traktClientSecret else {
-            status = "Trakt isn't set up in this build (TRAKT_CLIENT_ID / TRAKT_CLIENT_SECRET)."
+        guard let id = AppConfig.traktClientID else {
+            status = "Trakt isn't set up in this build (TRAKT_CLIENT_ID)."
             return
         }
+        status = nil
         do {
-            let data = try await request("/oauth/device/code", method: "POST", body: ["client_id": id], auth: false)
-            let code = try JSONDecoder().decode(DeviceCode.self, from: data)
-            pendingCode = code
-            status = nil
-            let deadline = Date().addingTimeInterval(TimeInterval(code.expires_in))
-            while Date() < deadline, pendingCode != nil {
-                try await Task.sleep(nanoseconds: UInt64(max(code.interval, 5)) * 1_000_000_000)
-                do {
-                    let tokenData = try await request("/oauth/device/token", method: "POST", body: [
-                        "code": code.device_code, "client_id": id, "client_secret": secret
-                    ], auth: false)
-                    let tokens = try JSONDecoder().decode(Tokens.self, from: tokenData)
-                    Keychain.set(tokens, for: Self.keychainKey)
-                    pendingCode = nil
-                    isConnected = true
-                    await loadUsername()
-                    await importWatched()
-                    return
-                } catch SourceError.http(let status, _) where status == 400 || status == 429 {
-                    continue   // not approved yet / polling too fast
-                }
-            }
-            if pendingCode != nil { status = "The code expired. Try again." }
-            pendingCode = nil
+            let tokens = try await OAuthSignIn().signIn(with: Self.oauthConfig(clientID: id))
+            Keychain.set(tokens, for: Self.keychainKey)
+            isConnected = true
+            await loadUsername()
+            await importWatched()
+        } catch SourceError.cancelled {
+            // closed the sign-in sheet
         } catch {
-            pendingCode = nil
             status = "Couldn't connect: \(error.localizedDescription)"
         }
     }
-
-    func cancelConnect() { pendingCode = nil }
 
     func disconnect() {
         Keychain.delete(Self.keychainKey)
