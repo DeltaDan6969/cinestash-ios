@@ -228,6 +228,7 @@ struct HomeView: View {
                     Button { showSettings = true } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel("Settings")
                 }
+                ToolbarItem(placement: .topBarTrailing) { CastButton() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Picker("Sort New Movies & Shows By", selection: $sortRaw) {

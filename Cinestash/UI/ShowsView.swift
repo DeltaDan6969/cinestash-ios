@@ -256,6 +256,7 @@ struct ShowDetailView: View {
         }
         .ignoresSafeArea(edges: .top)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { CastButton() }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("Mark Show as Watched", systemImage: "checkmark.circle") { playback.setWatched(eps, true) }

@@ -83,6 +83,10 @@ final class PlaybackCoordinator: ObservableObject {
         Task {
             defer { isPreparing = false }
             do {
+                if CastManager.shared.isConnected {
+                    try await cast(item, fromStart: fromStart)
+                    return
+                }
                 let url: URL
                 if let downloaded = localFile?(item.progressKey) {
                     // Saved on the device: plays offline, no cloud needed.
@@ -106,6 +110,37 @@ final class PlaybackCoordinator: ObservableObject {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Plays on the connected Chromecast. The Chromecast fetches the video from this phone over Wi-Fi.
+    private func cast(_ item: PlayableItem, fromStart: Bool) async throws {
+        let source = try registry.source(id: item.sourceID)
+        let request = try await source.playbackRequest(for: item.file)
+        let local = try await LocalStreamProxy.shared.localURL(for: request)
+        let progress = progressRecord(for: item)
+        let resume = fromStart || progress.isWatched ? 0 : (progress.isInProgress ? progress.position : 0)
+        let library = libraryItem(key: item.progressKey)
+
+        var url = try await LocalStreamProxy.shared.lanURL(for: local)
+        var contentType = VideoFormats.mimeType(item.file.name) ?? "video/mp4"
+        var isHLS = false
+        // Chromecasts can't open MKV files; repackage HEVC ones as HLS.
+        if VideoFormats.ext(item.file.name) == "mkv",
+           let stream = try? await openRemux(sourceURL: local, cacheKey: item.progressKey) {
+            url = try await LocalStreamProxy.shared.lanURL(for: stream.url)
+            contentType = "application/x-mpegurl"
+            isHLS = true
+        }
+        let started = CastManager.shared.load(url: url, contentType: contentType, isHLS: isHLS,
+                                              title: item.title, subtitle: item.subtitle,
+                                              posterPath: library?.posterPath ?? item.artworkPath,
+                                              isEpisode: library?.kind == .episode, startAt: resume)
+        if !started { throw CastError.notConnected }
+    }
+
+    enum CastError: LocalizedError {
+        case notConnected
+        var errorDescription: String? { "Couldn't reach the Chromecast. Check it's on the same Wi-Fi and try again." }
     }
 
     /// Closes the current player and starts the next episode.
