@@ -51,6 +51,33 @@ struct HomeView: View {
         return Array(result.prefix(6))
     }
 
+    /// Why each banner item is featured, shown as a small label above its title.
+    private var featuredReasons: [String: String] {
+        let resuming = Set(continueWatching.map(\.key))
+        let next = Set(upNext.map(\.key))
+        var reasons: [String: String] = [:]
+        for item in featured {
+            reasons[item.key] = resuming.contains(item.key) ? "Continue Watching"
+                : next.contains(item.key) ? "Up Next" : "New in Your Library"
+        }
+        return reasons
+    }
+
+    /// The best-rated movies in the library (needs TMDB ratings).
+    private var topRated: [LibraryItem] {
+        let rated = items.filter { $0.kind == .movie && ($0.rating ?? 0) >= 7 }
+            .sorted { ($0.rating ?? 0) > ($1.rating ?? 0) }
+        return rated.count >= 4 ? Array(rated.prefix(20)) : []
+    }
+
+    private var byKey: [String: LibraryItem] {
+        Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    private var showsStatus: Bool {
+        scanner.isScanning || scanner.notice != nil || (!items.isEmpty && AppConfig.tmdbKey == nil)
+    }
+
     /// Movies and shows watched lately, newest first, one entry per movie or show.
     private var recentlyWatched: [WatchedEntry] {
         let byKey = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
@@ -96,19 +123,22 @@ struct HomeView: View {
     }
 
     var body: some View {
+        let hasHero = !featured.isEmpty
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    if !featured.isEmpty {
-                        HeroBanner(items: featured, progress: WatchIndex(progress))
+                VStack(alignment: .leading, spacing: 30) {
+                    if hasHero {
+                        HeroBanner(items: featured, reasons: featuredReasons, progress: WatchIndex(progress))
                     }
-                    LibraryStatusBanner(hasItems: !items.isEmpty)
+                    if showsStatus {
+                        LibraryStatusBanner(hasItems: !items.isEmpty)
+                    }
                     if !continueWatching.isEmpty {
+                        let lookup = byKey
                         shelf("Continue Watching") {
                             ForEach(continueWatching) { p in
                                 Button { play(p) } label: {
-                                    PosterCard(title: p.title, subtitle: p.subtitle, posterPath: p.artworkPath, progress: p.fraction)
-                                        .frame(width: 120)
+                                    ContinueCard(progress: p, item: lookup[p.key])
                                 }
                                 .contextMenu {
                                     Button("Remove from Continue Watching", systemImage: "xmark") { p.position = 0 }
@@ -138,7 +168,7 @@ struct HomeView: View {
                             ForEach(newMovies) { item in
                                 NavigationLink(value: item) {
                                     PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
-                                        .frame(width: 120)
+                                        .frame(width: Self.posterWidth)
                                 }
                             }
                         }
@@ -148,26 +178,52 @@ struct HomeView: View {
                             ForEach(newShows) { show in
                                 NavigationLink(value: show) {
                                     PosterCard(title: show.title, subtitle: "\(show.episodeCount) episodes", posterPath: show.posterPath)
-                                        .frame(width: 120)
+                                        .frame(width: Self.posterWidth)
+                                }
+                            }
+                        }
+                    }
+                    if !topRated.isEmpty {
+                        shelf("Top Rated in Your Library") {
+                            ForEach(topRated) { item in
+                                NavigationLink(value: item) {
+                                    PosterCard(title: item.title,
+                                               subtitle: item.rating.map { "★ " + Format.rating($0) },
+                                               posterPath: item.posterPath)
+                                        .frame(width: Self.posterWidth)
                                 }
                             }
                         }
                     }
                 }
-                .padding(.vertical)
+                .padding(.top, hasHero ? 0 : 8)
+                .padding(.bottom, 32)
                 .buttonStyle(.plain)
             }
+            .ignoresSafeArea(edges: hasHero ? .top : [])
+            .scrollIndicators(.hidden)
             .overlay {
                 if accounts.isEmpty {
                     EmptyStateView(symbol: "externaldrive.badge.plus", title: "Add your first source",
-                                   message: "Go to Sources and connect iCloud Drive, Google Drive, Dropbox, OneDrive or a WebDAV server.")
+                                   message: "Go to Sources and connect iCloud Drive, Google Drive, Dropbox, OneDrive, MEGA or a WebDAV server.")
                 } else if items.isEmpty && progress.isEmpty && !scanner.isScanning {
                     EmptyStateView(symbol: "rectangle.stack.badge.plus", title: "Your library is empty",
                                    message: "Open a source, browse to your movies or TV folder and choose “Add to Library”.")
                 }
             }
-            .navigationTitle("Cinestash")
+            .navigationTitle("Home")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(hasHero ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 6) {
+                        Image("Logo").resizable().scaledToFit().frame(width: 22, height: 22)
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                        Text("Cinestash").font(.headline)
+                    }
+                    .shadow(color: .black.opacity(hasHero ? 0.6 : 0), radius: 6)
+                    .accessibilityElement(children: .combine)
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     Button { showSettings = true } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel("Settings")
@@ -191,6 +247,8 @@ struct HomeView: View {
         }
     }
 
+    static let posterWidth: CGFloat = 124
+
     @ViewBuilder
     private func watchedCard(_ entry: WatchedEntry) -> some View {
         let p = entry.progress
@@ -198,17 +256,17 @@ struct HomeView: View {
         case .movie(let item):
             NavigationLink(value: item) {
                 PosterCard(title: item.title, subtitle: watchedSubtitle(p), posterPath: item.posterPath ?? p.artworkPath)
-                    .frame(width: 120)
+                    .frame(width: Self.posterWidth)
             }
         case .show(let show):
             NavigationLink(value: show) {
                 PosterCard(title: show.title, subtitle: p.subtitle ?? watchedSubtitle(p), posterPath: show.posterPath ?? p.artworkPath)
-                    .frame(width: 120)
+                    .frame(width: Self.posterWidth)
             }
         case .file:
             Button { play(p) } label: {
                 PosterCard(title: p.title, subtitle: watchedSubtitle(p), posterPath: p.artworkPath)
-                    .frame(width: 120)
+                    .frame(width: Self.posterWidth)
             }
         }
     }
@@ -231,11 +289,17 @@ struct HomeView: View {
     }
 
     private func shelf<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.title3.bold()).padding(.horizontal)
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.title3.weight(.bold))
+                .padding(.horizontal, 20)
+                .accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) { content() }.padding(.horizontal)
+                LazyHStack(alignment: .top, spacing: 14) { content() }
+                    .padding(.horizontal, 20)
+                    .scrollTargetLayout()
             }
+            .scrollTargetBehavior(.viewAligned)
         }
     }
 }
@@ -257,35 +321,121 @@ struct EpisodeCard: View {
     let episode: LibraryItem
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Artwork(path: episode.stillPath ?? episode.backdropPath ?? episode.posterPath, size: "w300", placeholderSymbol: "tv")
-                .frame(width: 220, height: 124)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay {
-                    Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white.opacity(0.9)).shadow(radius: 4)
+            Artwork(path: episode.stillPath ?? episode.backdropPath ?? episode.posterPath, size: "w500", placeholderSymbol: "tv")
+                .frame(width: LandscapeCard.width, height: LandscapeCard.height)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(alignment: .bottomLeading) {
+                    Label("Play", systemImage: "play.fill")
+                        .labelStyle(.iconOnly)
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .padding(10)
                 }
-            Text(episode.showTitle ?? episode.title).font(.caption.weight(.semibold)).lineLimit(1)
-            Text(episode.displayTitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.08)))
+            Text(episode.showTitle ?? episode.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            Text(episode.displayTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
-        .frame(width: 220)
+        .frame(width: LandscapeCard.width)
     }
 }
 
-/// Swipeable full-width banner at the top of Home.
+enum LandscapeCard {
+    static let width: CGFloat = 250
+    static let height: CGFloat = 141
+}
+
+/// Landscape card with a progress bar and time left (Continue Watching).
+struct ContinueCard: View {
+    let progress: PlaybackProgress
+    let item: LibraryItem?
+
+    private var title: String {
+        guard let item else { return progress.title }
+        return item.kind == .episode ? (item.showTitle ?? item.title) : item.title
+    }
+
+    private var detail: String {
+        var parts: [String] = []
+        if let item, item.kind == .episode, let s = item.season, let e = item.episode {
+            parts.append(String(format: "S%d E%d", s, e))
+        } else if let subtitle = progress.subtitle, item == nil {
+            parts.append(subtitle)
+        }
+        if progress.duration > 0 { parts.append(Format.remaining(seconds: progress.remaining)) }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Artwork(path: item?.stillPath ?? item?.backdropPath ?? progress.artworkPath, size: "w500")
+                .frame(width: LandscapeCard.width, height: LandscapeCard.height)
+                .overlay(LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom))
+                .overlay(alignment: .bottom) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.white.opacity(0.25))
+                            Capsule().fill(Color.orange).frame(width: max(6, geo.size.width * progress.fraction))
+                        }
+                    }
+                    .frame(height: 4)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+                }
+                .overlay(alignment: .center) {
+                    Image(systemName: "play.fill")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 46, height: 46)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.08)))
+            Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            if !detail.isEmpty {
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
+            }
+        }
+        .frame(width: LandscapeCard.width)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Resumes playback")
+    }
+}
+
+/// Swipeable full-bleed banner at the top of Home.
 struct HeroBanner: View {
     let items: [LibraryItem]
+    let reasons: [String: String]
     let progress: WatchIndex
     @EnvironmentObject private var playback: PlaybackCoordinator
     @State private var page = 0
     @State private var tick = 0
 
+    static let height: CGFloat = 580
+
     var body: some View {
-        TabView(selection: $page) {
-            ForEach(Array(items.enumerated()), id: \.element.key) { index, item in
-                slide(item).tag(index)
+        ZStack(alignment: .bottom) {
+            TabView(selection: $page) {
+                ForEach(Array(items.enumerated()), id: \.element.key) { index, item in
+                    slide(item).tag(index)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            if items.count > 1 {
+                HStack(spacing: 6) {
+                    ForEach(items.indices, id: \.self) { index in
+                        Capsule()
+                            .fill(index == page ? Color.orange : Color.white.opacity(0.35))
+                            .frame(width: index == page ? 18 : 6, height: 6)
+                    }
+                }
+                .animation(.spring(duration: 0.3), value: page)
+                .padding(.bottom, 6)
+                .accessibilityHidden(true)
             }
         }
-        .tabViewStyle(.page(indexDisplayMode: items.count > 1 ? .always : .never))
-        .frame(height: 420)
+        .frame(height: Self.height)
         .sensoryFeedback(.impact, trigger: tick)
         .task(id: items.count) {
             // Auto-advance every 8 seconds.
@@ -304,38 +454,80 @@ struct HeroBanner: View {
             Artwork(path: item.backdropPath, size: "w1280")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-                .overlay(LinearGradient(colors: [.clear, .clear, .black.opacity(0.95)], startPoint: .top, endPoint: .bottom))
-            VStack(alignment: .leading, spacing: 8) {
+                .overlay {
+                    // Dark at the top for the toolbar, fading into the page at the bottom.
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.55), location: 0),
+                        .init(color: .clear, location: 0.22),
+                        .init(color: .clear, location: 0.45),
+                        .init(color: .black.opacity(0.75), location: 0.75),
+                        .init(color: .black, location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+            VStack(alignment: .leading, spacing: 10) {
+                if let reason = reasons[item.key] {
+                    Text(reason.uppercased())
+                        .font(.caption.weight(.heavy)).tracking(1.2)
+                        .foregroundStyle(.orange)
+                }
                 Text(item.kind == .episode ? (item.showTitle ?? item.title) : item.title)
-                    .font(.title.bold()).lineLimit(2)
-                Text(item.kind == .episode ? item.displayTitle : item.infoLine)
-                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                HStack(spacing: 10) {
+                    .font(.system(size: 36, weight: .heavy))
+                    .lineLimit(2).minimumScaleFactor(0.7)
+                    .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
+                Text(item.kind == .episode ? item.displayTitle : metaLine(item))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+                if let resume, resume.duration > 0 {
+                    HStack(spacing: 10) {
+                        ProgressView(value: resume.fraction).tint(.orange).frame(maxWidth: 160)
+                        Text(Format.remaining(seconds: resume.remaining))
+                            .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85)).monospacedDigit()
+                    }
+                }
+                HStack(spacing: 12) {
                     Button {
                         tick += 1
                         playback.play(item.playable())
                     } label: {
                         Label(resume == nil ? "Play" : "Resume", systemImage: "play.fill")
-                            .font(.headline).frame(minWidth: 110)
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .foregroundStyle(.black)
+                            .background(Color.orange, in: Capsule())
                     }
-                    .buttonStyle(.borderedProminent)
-                    if item.kind == .movie {
-                        NavigationLink(value: item) {
-                            Label("Details", systemImage: "info.circle").font(.headline)
-                        }
-                        .buttonStyle(.bordered)
-                    } else if let show = ShowGroup.groups(from: [item]).first {
-                        NavigationLink(value: show) {
-                            Label("Episodes", systemImage: "list.bullet").font(.headline)
-                        }
-                        .buttonStyle(.bordered)
-                    }
+                    secondaryButton(item)
                 }
-                .controlSize(.large)
-                if let resume { ProgressView(value: resume.fraction).tint(.orange).frame(maxWidth: 240) }
+                .padding(.top, 6)
             }
-            .padding()
-            .padding(.bottom, 24)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 20)
+            .padding(.bottom, items.count > 1 ? 30 : 16)
         }
+    }
+
+    @ViewBuilder
+    private func secondaryButton(_ item: LibraryItem) -> some View {
+        let label: (String, String) = item.kind == .movie ? ("Details", "info.circle") : ("Episodes", "list.bullet")
+        let content = Label(label.0, systemImage: label.1)
+            .font(.headline)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .foregroundStyle(.white)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.15)))
+        if item.kind == .movie {
+            NavigationLink(value: item) { content }
+        } else if let show = ShowGroup.groups(from: [item]).first {
+            NavigationLink(value: show) { content }
+        }
+    }
+
+    /// "2026 · 1h 46m · ★ 7.2 · Thriller"
+    private func metaLine(_ item: LibraryItem) -> String {
+        var parts = [item.infoLine]
+        if let genre = item.genreList.first { parts.append(genre) }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
