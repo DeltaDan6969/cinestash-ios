@@ -664,7 +664,8 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         badgeShown = true
         Task { @MainActor [weak self] in
             let seen = await NativePlayerController.videoRange(of: item)
-            try? await Task.sleep(nanoseconds: 600_000_000)   // let the first frame appear
+            // Give the screen a moment to switch into HDR before measuring it.
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
             self?.showFormatBadge(seen: seen)
         }
     }
@@ -698,6 +699,10 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     }
 
     private func showFormatBadge(seen: String?) {
+        var edrHeadroom: CGFloat?
+        if #available(iOS 16.0, *), let screen = view.window?.windowScene?.screen {
+            edrHeadroom = screen.currentEDRHeadroom
+        }
         // Title: what the file is, or failing that what Apple's player found.
         // "Dolby Vision (converted from…)": the part in brackets becomes a note underneath.
         var features = formatBadge.map { $0.components(separatedBy: " (")[0] }
@@ -724,6 +729,12 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
                 notes.append("This screen can't show HDR right now, so it plays in standard range.")
             } else if seen == "SDR" {
                 notes.append("Apple's player is treating this video as standard range.")
+            } else if let headroom = edrHeadroom {
+                // How much brighter than normal white the screen is allowed to go right now:
+                // the real sign that it switched into HDR.
+                notes.append(headroom > 1.05
+                    ? String(format: "HDR is on: bright highlights can go up to %.1f× brighter than normal white.", headroom)
+                    : "The video is HDR, but the screen hasn't switched into HDR mode.")
             } else if seen != nil {
                 notes.append("HDR is on.")
             }
