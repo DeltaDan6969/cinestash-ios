@@ -41,9 +41,13 @@ final class AppServices {
             sync.push(record)
             widget.scheduleUpdate()
         }
-        playback.onWatchedChanged = { [trakt] items, watched in trakt.setWatched(items, watched) }
-        playback.onPlaybackEnded = { [trakt] item, position, duration in
+        playback.onWatchedChanged = { [trakt, downloads] items, watched in
+            trakt.setWatched(items, watched)
+            if watched { downloads.removeWatched(keys: items.map(\.key)) }
+        }
+        playback.onPlaybackEnded = { [trakt, downloads] item, position, duration in
             trakt.scrobbleStop(key: item.progressKey, position: position, duration: duration)
+            downloads.removeIfWatched(item.progressKey)
         }
         Self.shared = self
     }
@@ -53,6 +57,7 @@ final class AppServices {
         Diagnostics.shared.start()
         sync.pull()
         downloads.resumeInterrupted()
+        downloads.removeAllWatched()
         lock.lockIfEnabled()
         Task { await widget.update() }
     }

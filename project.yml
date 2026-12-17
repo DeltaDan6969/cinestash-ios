@@ -74,6 +74,7 @@ targets:
         CinestashAppGroup: $(CINESTASH_APP_GROUP)
         CinestashPrivacyURL: $(CINESTASH_PRIVACY_URL)
         CinestashProProductID: $(CINESTASH_PRO_PRODUCT_ID)
+        NSSupportsLiveActivities: true
         NSFaceIDUsageDescription: Cinestash uses Face ID to unlock the app when you turn on the app lock.
         CFBundleURLTypes:
           - CFBundleURLName: Cinestash

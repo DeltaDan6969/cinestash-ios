@@ -268,7 +268,7 @@ final class PlaybackProgress {
     var remaining: Double { max(0, duration - position) }
 }
 
-enum DownloadState: String, Codable { case queued, downloading, done, failed }
+enum DownloadState: String, Codable { case queued, downloading, paused, done, failed }
 
 /// A file saved on the device for offline viewing.
 @Model

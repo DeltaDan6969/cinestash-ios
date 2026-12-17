@@ -267,6 +267,14 @@ struct ShowDetailView: View {
                         playback.setWatched(eps.filter { ($0.season ?? 0) == season }, false)
                     }
                     DownloadMenu(items: eps.filter { ($0.season ?? 0) == season })
+                    if let next, let start = eps.firstIndex(where: { $0.key == next.key }) {
+                        let upcoming = Array(eps[start...].prefix(3))
+                        if upcoming.count > 1 {
+                            Button("Download Next \(upcoming.count) Episodes", systemImage: "arrow.down.circle") {
+                                Store.shared.requirePro("Downloads") { AppServices.shared.downloads.download(upcoming) }
+                            }
+                        }
+                    }
                     Button("Fix Match…", systemImage: "wand.and.stars") { showFixMatch = true }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
