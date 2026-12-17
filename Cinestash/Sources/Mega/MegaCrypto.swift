@@ -139,12 +139,18 @@ final class MegaCTRDecryptor: StreamTransform {
     }
 
     private func nextBlocks(_ count: Int) -> Data {
-        var counters = Data(capacity: count * 16)
-        for _ in 0 ..< count {
-            counters.append(nonce)
-            withUnsafeBytes(of: counter.bigEndian) { counters.append(contentsOf: $0) }
-            counter += 1
+        // Build all counter blocks in one buffer (nonce ‖ big-endian counter).
+        var counters = Data(count: count * 16)
+        let nonceBytes = [UInt8](nonce.prefix(8))
+        counters.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+            let base = raw.baseAddress!
+            for i in 0 ..< count {
+                let block = base + i * 16
+                nonceBytes.withUnsafeBytes { block.copyMemory(from: $0.baseAddress!, byteCount: 8) }
+                block.storeBytes(of: (counter &+ UInt64(i)).bigEndian, toByteOffset: 8, as: UInt64.self)
+            }
         }
+        counter &+= UInt64(count)
         return cipher.process(counters)
     }
 
@@ -154,14 +160,22 @@ final class MegaCTRDecryptor: StreamTransform {
             keystream.append(nextBlocks((needed + 15) / 16))
         }
         var out = Data(count: data.count)
+        let n = data.count
         out.withUnsafeMutableBytes { (o: UnsafeMutableRawBufferPointer) in
             data.withUnsafeBytes { (d: UnsafeRawBufferPointer) in
                 keystream.withUnsafeBytes { (k: UnsafeRawBufferPointer) in
-                    for i in 0 ..< data.count { o[i] = d[i] ^ k[i] }
+                    // XOR 8 bytes at a time, then the tail.
+                    let words = n / 8
+                    for w in 0 ..< words {
+                        let x = d.loadUnaligned(fromByteOffset: w * 8, as: UInt64.self)
+                              ^ k.loadUnaligned(fromByteOffset: w * 8, as: UInt64.self)
+                        o.storeBytes(of: x, toByteOffset: w * 8, as: UInt64.self)
+                    }
+                    for i in (words * 8) ..< n { o[i] = d[i] ^ k[i] }
                 }
             }
         }
-        keystream = Data(keystream.dropFirst(data.count))
+        keystream = keystream.count == n ? Data() : keystream.subdata(in: keystream.startIndex + n ..< keystream.endIndex)
         return out
     }
 }

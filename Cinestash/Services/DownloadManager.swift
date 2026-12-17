@@ -165,71 +165,149 @@ final class DownloadManager: ObservableObject {
         }
     }
 
-    /// Downloads `url` in 8 MB ranges into a partial file, resuming where an earlier
-    /// attempt stopped. Small requests work with every source (MEGA refuses or throttles
-    /// whole-file requests) and a dropped connection only costs one piece.
+    /// Downloads `url` as 16 MB ranges, six at a time, into a partial file. Several
+    /// connections are much faster than one (MEGA in particular limits each connection),
+    /// a dropped connection only costs one piece, and a stopped download resumes from
+    /// the last piece that was fully written.
     private func fetchInChunks(key: String, url: URL, fileName: String, expected: Int64) async throws -> String {
         let ext = VideoFormats.ext(fileName).isEmpty ? "mkv" : VideoFormats.ext(fileName)
         let partial = Self.folder.appendingPathComponent(Self.partialName(for: key))
+        let finalName = "\(UUID().uuidString).\(ext)"
+        let session = self.session
+
+        let probe = try await Self.probe(session: session, url: url)
+        guard probe.supportsRanges, probe.size > 0 else {
+            // The server can't send pieces: fetch the whole file in one go.
+            let temp = try await Self.fetchPiece(session: session, url: url, range: nil)
+            try? FileManager.default.removeItem(at: partial)
+            try FileManager.default.moveItem(at: temp, to: Self.folder.appendingPathComponent(finalName))
+            return finalName
+        }
+        let total = probe.size
+
         if !FileManager.default.fileExists(atPath: partial.path) {
             FileManager.default.createFile(atPath: partial.path, contents: nil)
         }
-        let handle = try FileHandle(forWritingTo: partial)
+        let handle = try FileHandle(forUpdating: partial)
         defer { try? handle.close() }
-        var written = Int64(try handle.seekToEnd())
-        var total = expected
-        let chunk: Int64 = 8 * 1024 * 1024
-        report(key, written: written, total: total)
+        // Resume from the last point known to be complete (pieces finish out of order).
+        let onDisk = Int64(try handle.seekToEnd())
+        var done = min(onDisk, record(key)?.bytes ?? 0, total)
+        try handle.truncate(atOffset: UInt64(done))
 
-        while total == 0 || written < total {
-            try Task.checkCancellation()
-            let end = total > 0 ? min(written + chunk, total) - 1 : written + chunk - 1
-            var request = URLRequest(url: url)
-            request.setValue("bytes=\(written)-\(end)", forHTTPHeaderField: "Range")
-            request.timeoutInterval = 60
+        let pieceSize: Int64 = 16 * 1024 * 1024
+        let parallel = 6
+        var nextStart = done
+        var finished: [Int64: Int64] = [:]     // start → length, waiting to join `done`
+        var received = done
+        var lastSaved = done
+        report(key, written: received, total: total)
 
-            var attempt = 0
-            while true {
-                do {
-                    let (temp, response) = try await session.download(for: request)
-                    defer { try? FileManager.default.removeItem(at: temp) }
-                    guard let http = response as? HTTPURLResponse else { throw DownloadError.badResponse(nil, nil) }
-                    if http.statusCode == 416, total == 0 { total = written; break }   // past the end
-                    guard http.statusCode == 206 || (http.statusCode == 200 && written == 0) else {
-                        throw DownloadError.badResponse(http.statusCode, http.value(forHTTPHeaderField: "X-Upstream-Status"))
-                    }
-                    if total == 0, let range = http.value(forHTTPHeaderField: "Content-Range"),
-                       let size = range.split(separator: "/").last.flatMap({ Int64($0) }) {
-                        total = size
-                    }
-                    let data = try Data(contentsOf: temp, options: .alwaysMapped)
-                    if data.isEmpty { total = written; break }
-                    try handle.write(contentsOf: data)
-                    written += Int64(data.count)
-                    if http.statusCode == 200 { total = written }   // server sent the whole file
-                    break
-                } catch let error as DownloadError {
-                    // Quota or permission problems won't fix themselves by retrying now.
-                    if case .badResponse(let status, let upstream) = error,
-                       let code = Int(upstream ?? "") ?? status, [401, 403, 404, 509].contains(code) {
-                        throw error
-                    }
-                    attempt += 1
-                    if attempt >= 4 { throw error }
-                } catch {
-                    if error is CancellationError || Task.isCancelled { throw CancellationError() }
-                    attempt += 1
-                    if attempt >= 4 { throw error }
-                }
-                try await Task.sleep(nanoseconds: UInt64(attempt) * 2_000_000_000)
+        try await withThrowingTaskGroup(of: (Int64, Int64, URL).self) { group in
+            var inFlight = 0
+            while inFlight < parallel && nextStart < total {
+                let start = nextStart, end = min(nextStart + pieceSize, total) - 1
+                group.addTask { (start, end - start + 1, try await Self.fetchPiece(session: session, url: url, range: (start, end))) }
+                nextStart = end + 1
+                inFlight += 1
             }
-            report(key, written: written, total: total)
+            while let (start, length, temp) = try await group.next() {
+                inFlight -= 1
+                defer { try? FileManager.default.removeItem(at: temp) }
+                try Task.checkCancellation()
+                let data = try Data(contentsOf: temp, options: .alwaysMapped)
+                try handle.seek(toOffset: UInt64(start))
+                try handle.write(contentsOf: data)
+                finished[start] = length
+                received += length
+                while let joined = finished.removeValue(forKey: done) { done += joined }
+                if done - lastSaved >= 64 * 1024 * 1024, let record = record(key) {
+                    record.bytes = done
+                    try? context.save()
+                    lastSaved = done
+                }
+                report(key, written: received, total: total)
+
+                if nextStart < total {
+                    let start = nextStart, end = min(nextStart + pieceSize, total) - 1
+                    group.addTask { (start, end - start + 1, try await Self.fetchPiece(session: session, url: url, range: (start, end))) }
+                    nextStart = end + 1
+                    inFlight += 1
+                }
+            }
         }
 
         try handle.close()
-        let name = "\(UUID().uuidString).\(ext)"
-        try FileManager.default.moveItem(at: partial, to: Self.folder.appendingPathComponent(name))
-        return name
+        try FileManager.default.moveItem(at: partial, to: Self.folder.appendingPathComponent(finalName))
+        return finalName
+    }
+
+    /// Asks for the first byte to learn the file's size and whether ranges work.
+    nonisolated private static func probe(session: URLSession, url: URL) async throws -> (size: Int64, supportsRanges: Bool) {
+        var request = URLRequest(url: url)
+        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        request.timeoutInterval = 60
+        var attempt = 0
+        while true {
+            do {
+                let (_, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else { throw DownloadError.badResponse(nil, nil) }
+                if http.statusCode == 206, let range = http.value(forHTTPHeaderField: "Content-Range"),
+                   let size = range.split(separator: "/").last.flatMap({ Int64($0) }) {
+                    return (size, true)
+                }
+                if http.statusCode == 200 { return (http.expectedContentLength, false) }
+                throw DownloadError.badResponse(http.statusCode, http.value(forHTTPHeaderField: "X-Upstream-Status"))
+            } catch {
+                attempt += 1
+                try Self.rethrowIfFinal(error, attempt: attempt)
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000)
+            }
+        }
+    }
+
+    /// Fetches one range (or the whole file) to a temporary file, retrying a few times.
+    nonisolated private static func fetchPiece(session: URLSession, url: URL, range: (Int64, Int64)?) async throws -> URL {
+        var request = URLRequest(url: url)
+        if let range { request.setValue("bytes=\(range.0)-\(range.1)", forHTTPHeaderField: "Range") }
+        request.timeoutInterval = 60
+        var attempt = 0
+        while true {
+            do {
+                let (temp, response) = try await session.download(for: request)
+                guard let http = response as? HTTPURLResponse else { throw DownloadError.badResponse(nil, nil) }
+                let ok = range == nil ? (200..<300).contains(http.statusCode) : http.statusCode == 206
+                guard ok else {
+                    try? FileManager.default.removeItem(at: temp)
+                    throw DownloadError.badResponse(http.statusCode, http.value(forHTTPHeaderField: "X-Upstream-Status"))
+                }
+                // Keep the file: move it somewhere we own before the next await.
+                let kept = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.moveItem(at: temp, to: kept)
+                if let range {
+                    let size = (try? kept.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+                    guard size == range.1 - range.0 + 1 else {
+                        try? FileManager.default.removeItem(at: kept)
+                        throw DownloadError.badResponse(nil, nil)   // cut short: retry
+                    }
+                }
+                return kept
+            } catch {
+                attempt += 1
+                try rethrowIfFinal(error, attempt: attempt)
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000)
+            }
+        }
+    }
+
+    /// Gives up on cancellation, on errors retrying can't fix, or after 5 attempts.
+    nonisolated private static func rethrowIfFinal(_ error: Error, attempt: Int) throws {
+        if error is CancellationError || Task.isCancelled { throw CancellationError() }
+        if case DownloadError.badResponse(let status, let upstream)? = error as? DownloadError,
+           let code = Int(upstream ?? "") ?? status, [401, 403, 404, 509].contains(code) {
+            throw error
+        }
+        if attempt >= 5 { throw error }
     }
 
     private func report(_ key: String, written: Int64, total: Int64) {
