@@ -136,18 +136,6 @@ struct SettingsView: View {
                         LabeledContent("Connected", value: trakt.username ?? "Trakt")
                         Button("Import Watched History") { Task { await trakt.importWatched() } }
                         Button("Disconnect Trakt", role: .destructive) { trakt.disconnect() }
-                    } else if let code = trakt.pendingCode {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Go to \(code.verification_url) and enter:").font(.subheadline)
-                            Text(code.user_code).font(.system(.title, design: .monospaced).bold()).textSelection(.enabled)
-                            HStack {
-                                if let url = URL(string: code.verification_url) { Link("Open Trakt", destination: url) }
-                                Spacer()
-                                Button("Copy Code") { UIPasteboard.general.string = code.user_code }
-                                Button("Cancel") { trakt.cancelConnect() }
-                            }
-                            .buttonStyle(.bordered)
-                        }
                     } else {
                         Button {
                             store.requirePro("Trakt") { Task { await trakt.connect() } }
@@ -162,7 +150,7 @@ struct SettingsView: View {
                 } footer: {
                     Text(trakt.isConfigured
                          ? "Tracks what you watch on trakt.tv and imports what you've already seen."
-                         : "This build has no Trakt app keys. Set TRAKT_CLIENT_ID and TRAKT_CLIENT_SECRET to enable it.")
+                         : "Trakt isn't available in this version yet.")
                 }
 
                 Section {
