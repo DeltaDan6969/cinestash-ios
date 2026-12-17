@@ -2,10 +2,32 @@ import SwiftUI
 import AVKit
 import VLCKitSPM
 
+/// Lets the VLC player be used from its own queue.
+private final class VLCBox: @unchecked Sendable {
+    let player = VLCMediaPlayer()
+}
+
+/// One reading of VLC's state, taken off the main thread.
+private struct VLCSnapshot: Sendable {
+    var state: VLCMediaPlayerState
+    var time: Int32
+    var fraction: Float
+    var length: Double
+    var hasVideo: Bool
+    var audio: [VLCPlayerModel.Track]?
+    var subtitles: [VLCPlayerModel.Track]?
+    var currentAudio: Int32
+    var currentSubtitle: Int32
+}
+
 /// Drives VLC (MobileVLCKit). Plays MKV, AVI, WebM, DTS/TrueHD/AC3 audio, PGS/ASS subtitles, etc.
+///
+/// Every call into VLC happens on `vlcQueue`, never on the main thread. On iOS, VLC itself
+/// needs the main thread to set up video, so calling it from the main thread can lock both
+/// up: the movie keeps playing but the screen stops responding.
 @MainActor
 final class VLCPlayerModel: ObservableObject {
-    struct Track: Identifiable, Hashable { let id: Int32; let name: String }
+    struct Track: Identifiable, Hashable, Sendable { let id: Int32; let name: String }
 
     enum SleepTimer: Equatable {
         case off
@@ -16,7 +38,8 @@ final class VLCPlayerModel: ObservableObject {
     static let subtitleSizes: [(name: String, value: Int)] = [("Small", 20), ("Normal", 16), ("Large", 12), ("Extra Large", 8)]
     static let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
-    let player = VLCMediaPlayer()
+    private let box = VLCBox()
+    private let vlcQueue = DispatchQueue(label: "cinestash.vlc", qos: .userInitiated)
     let session: PlayerSession
     @Published var isPlaying = false
     @Published var isBuffering = true
@@ -46,6 +69,8 @@ final class VLCPlayerModel: ObservableObject {
     private let onProgress: (Double, Double) -> Void
     private let onPlayNext: (PlayableItem) -> Void
     private var timer: Timer?
+    private var started = false
+    private var stopped = false
     private var lastReport = Date.distantPast
     /// What the user asked for (play vs pause), independent of VLC's state reporting.
     private var wantsToPlay = true
@@ -58,6 +83,9 @@ final class VLCPlayerModel: ObservableObject {
     private var upNextCancelled = false
     private var advanced = false
     private var appliedRememberedTracks = false
+    private var pollInFlight = false
+    private var pollStartedAt = Date()
+    private var tickCount = 0
     private weak var drawable: UIView?
 
     init(url: URL, session: PlayerSession, resumeAt: Double,
@@ -71,15 +99,26 @@ final class VLCPlayerModel: ObservableObject {
 
     private var autoPlayNext: Bool { UserDefaults.standard.object(forKey: SettingsKeys.autoPlayNext) as? Bool ?? true }
 
+    /// Runs a VLC call on the VLC queue.
+    private func vlc(_ work: @escaping @Sendable (VLCMediaPlayer) -> Void) {
+        let box = self.box
+        vlcQueue.async { work(box.player) }
+    }
+
     func start(in view: UIView) {
-        guard player.media == nil else { return }
+        guard !started else { return }
+        started = true
         drawable = view
-        player.drawable = view
-        let media = VLCMedia(url: url)
-        media.addOption(":network-caching=3000")
-        media.addOption(":freetype-rel-fontsize=\(subtitleSize)")
-        player.media = media
-        player.play()
+        let url = self.url
+        let fontSize = subtitleSize
+        vlc { player in
+            player.drawable = view
+            let media = VLCMedia(url: url)
+            media.addOption(":network-caching=3000")
+            media.addOption(":freetype-rel-fontsize=\(fontSize)")
+            player.media = media
+            player.play()
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -89,37 +128,80 @@ final class VLCPlayerModel: ObservableObject {
     private func loadSidecars() {
         guard let loadSidecar, !session.sidecarSubtitles.isEmpty else { return }
         let files = session.sidecarSubtitles
+        let rememberedSubtitle = TrackMemory.load(session.memoryKey).subtitle
         Task {
             for (index, file) in files.enumerated() {
                 guard let local = await loadSidecar(file) else { continue }
                 // Turn on the first one unless the user has a remembered choice.
-                let enforce = index == 0 && TrackMemory.load(session.memoryKey).subtitle == nil
-                player.addPlaybackSlave(local, type: .subtitle, enforce: enforce)
+                let enforce = index == 0 && rememberedSubtitle == nil
+                vlc { $0.addPlaybackSlave(local, type: .subtitle, enforce: enforce) }
             }
         }
     }
 
     /// Adds a subtitle downloaded from the internet and switches to it.
     func addSubtitle(_ file: URL) {
-        player.addPlaybackSlave(file, type: .subtitle, enforce: true)
+        vlc { $0.addPlaybackSlave(file, type: .subtitle, enforce: true) }
     }
 
+    /// Every half second: read VLC's state off the main thread, then update the screen.
     private func tick() {
-        let state = player.state
-        let time = player.time.intValue
+        guard !stopped else { return }
+        if pollInFlight {
+            // VLC is busy (e.g. waiting on the network). Keep the UI usable meanwhile.
+            if Date().timeIntervalSince(pollStartedAt) > 2, isBuffering, hasStarted { isBuffering = false }
+            return
+        }
+        pollInFlight = true
+        pollStartedAt = Date()
+        tickCount += 1
+        // Track lists change rarely; read them every 2 seconds.
+        let readTracks = tickCount % 4 == 1
+        let box = self.box
+        vlcQueue.async { [weak self] in
+            let p = box.player
+            let snapshot = VLCSnapshot(
+                state: p.state,
+                time: p.time.intValue,
+                fraction: p.position,
+                length: Double(p.media?.length.intValue ?? 0) / 1000,
+                hasVideo: p.hasVideoOut,
+                audio: readTracks ? Self.tracks(names: p.audioTrackNames, indexes: p.audioTrackIndexes) : nil,
+                subtitles: readTracks ? Self.tracks(names: p.videoSubTitlesNames, indexes: p.videoSubTitlesIndexes) : nil,
+                currentAudio: p.currentAudioTrackIndex,
+                currentSubtitle: p.currentVideoSubTitleIndex)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.pollInFlight = false
+                    self?.apply(snapshot)
+                }
+            }
+        }
+    }
+
+    nonisolated private static func tracks(names: [Any], indexes: [Any]) -> [Track] {
+        zip(indexes, names).compactMap { index, name in
+            guard let i = (index as? NSNumber)?.int32Value else { return nil }
+            return Track(id: i, name: (name as? String) ?? "Track \(i)")
+        }
+    }
+
+    private func apply(_ snap: VLCSnapshot) {
+        guard !stopped else { return }
+        let state = snap.state
+        let time = snap.time
 
         // VLC can report "buffering" for the whole time a network stream plays,
         // so the state alone can't drive the spinner. Playback counts as running
         // once the clock or position moves, VLC says "playing", or video is on
         // screen. After that the spinner only returns for a real stall.
-        let fraction = player.position
-        if time != lastTime || abs(fraction - lastFraction) > 0.00001 {
+        if time != lastTime || abs(snap.fraction - lastFraction) > 0.00001 {
             if lastTime >= 0 && time > 0 { hasStarted = true }
             lastTime = time
-            lastFraction = fraction
+            lastFraction = snap.fraction
             lastProgressAt = Date()
         }
-        if state == .playing || (player.hasVideoOut && time > 0) { hasStarted = true }
+        if state == .playing || (snap.hasVideo && time > 0) { hasStarted = true }
         let stalled = Date().timeIntervalSince(lastProgressAt) > 3
         let finished = state == .ended || state == .stopped
         let nowFailed = state == .error
@@ -130,18 +212,23 @@ final class VLCPlayerModel: ObservableObject {
         if isBuffering != nowBuffering { isBuffering = nowBuffering }
         if isPlaying != nowPlaying { isPlaying = nowPlaying }
         if failed != nowFailed { failed = nowFailed }
-        let length = Double(player.media?.length.intValue ?? 0) / 1000
-        if length > 0, length != duration { duration = length }
+        if snap.length > 0, snap.length != duration { duration = snap.length }
         if !isScrubbing {
             let seconds = Double(max(0, time)) / 1000
             if abs(seconds - position) >= 0.25 { position = seconds }
         }
 
         if resumeAt > 0, duration > 0, state == .playing || state == .buffering {
-            player.time = VLCTime(int: Int32(resumeAt * 1000))
+            let target = Int32(resumeAt * 1000)
+            vlc { $0.time = VLCTime(int: target) }
             resumeAt = 0
         }
-        refreshTracks()
+        if let audio = snap.audio, audio != audioTracks { audioTracks = audio }
+        if let subs = snap.subtitles, subs != subtitleTracks { subtitleTracks = subs }
+        if currentAudio != snap.currentAudio { currentAudio = snap.currentAudio }
+        if currentSubtitle != snap.currentSubtitle { currentSubtitle = snap.currentSubtitle }
+        applyRememberedTracks()
+
         if Date().timeIntervalSince(lastReport) > 5, position > 0 {
             lastReport = Date()
             onProgress(position, duration)
@@ -177,52 +264,41 @@ final class VLCPlayerModel: ObservableObject {
         }
     }
 
-    private func refreshTracks() {
-        func tracks(names: [Any], indexes: [Any]) -> [Track] {
-            zip(indexes, names).compactMap { index, name in
-                guard let i = (index as? NSNumber)?.int32Value else { return nil }
-                return Track(id: i, name: (name as? String) ?? "Track \(i)")
-            }
-        }
-        let audio = tracks(names: player.audioTrackNames, indexes: player.audioTrackIndexes)
-        let subs = tracks(names: player.videoSubTitlesNames, indexes: player.videoSubTitlesIndexes)
-        if audio != audioTracks { audioTracks = audio }
-        if subs != subtitleTracks { subtitleTracks = subs }
-        if currentAudio != player.currentAudioTrackIndex { currentAudio = player.currentAudioTrackIndex }
-        if currentSubtitle != player.currentVideoSubTitleIndex { currentSubtitle = player.currentVideoSubTitleIndex }
-        applyRememberedTracks()
-    }
-
     /// Picks the audio and subtitle tracks the user chose last time for this show or movie.
     private func applyRememberedTracks() {
         guard !appliedRememberedTracks, hasStarted, !audioTracks.isEmpty else { return }
         appliedRememberedTracks = true
         let memory = TrackMemory.load(session.memoryKey)
         if let name = memory.audio, let track = audioTracks.first(where: { $0.name == name }) {
-            player.currentAudioTrackIndex = track.id
+            let id = track.id
+            vlc { $0.currentAudioTrackIndex = id }
         }
         if let name = memory.subtitle {
             if name == "off" {
-                player.currentVideoSubTitleIndex = -1
+                vlc { $0.currentVideoSubTitleIndex = -1 }
             } else if let track = subtitleTracks.first(where: { $0.name == name }) {
-                player.currentVideoSubTitleIndex = track.id
+                let id = track.id
+                vlc { $0.currentVideoSubTitleIndex = id }
             }
         }
     }
 
     func togglePlay() {
         wantsToPlay.toggle()
-        if wantsToPlay { player.play() } else { player.pause() }
+        let play = wantsToPlay
+        vlc { if play { $0.play() } else { $0.pause() } }
         lastProgressAt = Date()
         isPlaying = wantsToPlay
         if !wantsToPlay { isBuffering = false }
     }
     func skip(_ seconds: Int32) {
-        if seconds > 0 { player.jumpForward(seconds) } else { player.jumpBackward(-seconds) }
+        vlc { if seconds > 0 { $0.jumpForward(seconds) } else { $0.jumpBackward(-seconds) } }
+        position = max(0, min(duration > 0 ? duration : .infinity, position + Double(seconds)))
         lastProgressAt = Date()
     }
     func seek(to seconds: Double) {
-        player.time = VLCTime(int: Int32(seconds * 1000))
+        let target = Int32(max(0, seconds) * 1000)
+        vlc { $0.time = VLCTime(int: target) }
         lastProgressAt = Date()
     }
     func skipIntro() {
@@ -232,50 +308,61 @@ final class VLCPlayerModel: ObservableObject {
         seek(to: position + skip)
     }
     func selectAudio(_ track: Track) {
-        player.currentAudioTrackIndex = track.id
+        let id = track.id
+        vlc { $0.currentAudioTrackIndex = id }
+        currentAudio = id
         TrackMemory.save(session.memoryKey, audio: track.name)
     }
     func selectSubtitle(_ track: Track) {
-        player.currentVideoSubTitleIndex = track.id
+        let id = track.id
+        vlc { $0.currentVideoSubTitleIndex = id }
+        currentSubtitle = id
         // VLC lists "Disable" as track -1.
-        TrackMemory.save(session.memoryKey, subtitle: track.id < 0 ? "off" : track.name)
+        TrackMemory.save(session.memoryKey, subtitle: id < 0 ? "off" : track.name)
     }
     func setRate(_ value: Float) {
-        player.rate = value
+        vlc { $0.rate = value }
         rate = value
     }
     func shiftSubtitles(by seconds: Double) {
         subtitleDelay = (subtitleDelay + seconds).rounded(toPlaces: 1)
-        player.currentVideoSubTitleDelay = Int(subtitleDelay * 1_000_000)
+        let micro = Int(subtitleDelay * 1_000_000)
+        vlc { $0.currentVideoSubTitleDelay = micro }
     }
     func resetSubtitleDelay() {
         subtitleDelay = 0
-        player.currentVideoSubTitleDelay = 0
+        vlc { $0.currentVideoSubTitleDelay = 0 }
     }
     func setSubtitleSize(_ value: Int) {
         subtitleSize = value
         UserDefaults.standard.set(value, forKey: SettingsKeys.subtitleScale)
-        let selector = NSSelectorFromString("setTextRendererFontSize:")
-        if player.responds(to: selector) { player.perform(selector, with: NSNumber(value: value)) }
+        vlc { player in
+            let selector = NSSelectorFromString("setTextRendererFontSize:")
+            if player.responds(to: selector) { player.perform(selector, with: NSNumber(value: value)) }
+        }
     }
     func setFill(_ fill: Bool) {
         fillScreen = fill
         guard fill, let view = drawable else {
-            player.scaleFactor = 0   // 0 = fit
+            vlc { $0.scaleFactor = 0 }   // 0 = fit
             return
         }
-        let video = player.videoSize
-        guard video.width > 0, video.height > 0 else { return }
-        let scale = view.window?.screen.scale ?? 2
-        let factor = max(view.bounds.width * scale / video.width, view.bounds.height * scale / video.height)
-        player.scaleFactor = Float(factor)
+        let screenScale = view.window?.screen.scale ?? 2
+        let bounds = view.bounds.size
+        vlc { player in
+            let video = player.videoSize
+            guard video.width > 0, video.height > 0 else { return }
+            let factor = max(bounds.width * screenScale / video.width, bounds.height * screenScale / video.height)
+            player.scaleFactor = Float(factor)
+        }
     }
-    /// VLC's own volume, 0–200 (100 = normal).
+    /// VLC's own volume, 0–200 (100 = normal). Tracked here so the main thread never waits on VLC.
+    private var volume: Double = 100
     func changeVolume(by delta: Double) -> Double {
-        guard let audio = player.audio else { return 0 }
-        let value = min(200, max(0, Double(audio.volume) + delta * 200))
-        audio.volume = Int32(value)
-        return value / 200
+        volume = min(200, max(0, volume + delta * 200))
+        let value = Int32(volume)
+        vlc { $0.audio?.volume = value }
+        return volume / 200
     }
     func cancelUpNext() {
         upNextCancelled = true
@@ -294,11 +381,17 @@ final class VLCPlayerModel: ObservableObject {
     }
 
     func stop() {
+        guard !stopped else { return }
+        stopped = true
         timer?.invalidate()
         timer = nil
         if position > 0 { onProgress(position, duration) }
-        player.stop()
-        player.drawable = nil
+        // Stopping VLC can take a moment; do it off the main thread so closing is instant.
+        let box = self.box
+        vlcQueue.async {
+            box.player.stop()
+            box.player.drawable = nil
+        }
     }
 }
 
