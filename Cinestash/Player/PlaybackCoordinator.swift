@@ -299,20 +299,49 @@ final class NativePlayerController: AVPlayerViewController {
             onProgress(position, duration)
         }
 
-        var actions: [UIAction] = []
-        if session.isEpisode, !introSkipped, position > 5, position < 600 {
-            let skip = UserDefaults.standard.object(forKey: SettingsKeys.skipIntroSeconds) as? Double ?? 85
-            actions.append(UIAction(title: "Skip Intro", image: UIImage(systemName: "forward.fill")) { [weak self] _ in
-                self?.introSkipped = true
-                player.seek(to: CMTime(seconds: position + skip, preferredTimescale: 600))
-            })
-        }
-        if let next = session.next, duration > 0, duration - position <= 40, !nextCancelled {
-            actions.append(UIAction(title: "Next Episode", image: UIImage(systemName: "forward.end.fill")) { [weak self] _ in
-                self?.goToNext(next)
-            })
-        }
-        if contextualActions.map(\.title) != actions.map(\.title) { contextualActions = actions }
+        skipIntroButton.isHidden = !(session.isEpisode && !introSkipped && position > 5 && position < 600)
+        nextButton.isHidden = !(session.next != nil && duration > 0 && duration - position <= 40 && !nextCancelled)
+    }
+
+    // Skip Intro / Next Episode buttons over Apple's player.
+    private lazy var skipIntroButton = overlayButton("Skip Intro", symbol: "forward.fill") { [weak self] in
+        guard let self, let player = self.player else { return }
+        self.introSkipped = true
+        self.skipIntroButton.isHidden = true
+        let skip = UserDefaults.standard.object(forKey: SettingsKeys.skipIntroSeconds) as? Double ?? 85
+        player.seek(to: CMTime(seconds: player.currentTime().seconds + skip, preferredTimescale: 600))
+    }
+    private lazy var nextButton = overlayButton("Next Episode", symbol: "forward.end.fill") { [weak self] in
+        guard let self, let next = self.session.next else { return }
+        self.goToNext(next)
+    }
+
+    private func overlayButton(_ title: String, symbol: String, action: @escaping () -> Void) -> UIButton {
+        var config = UIButton.Configuration.filled()
+        config.title = title
+        config.image = UIImage(systemName: symbol)
+        config.imagePadding = 8
+        config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.6)
+        config.baseForegroundColor = .white
+        config.cornerStyle = .medium
+        let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
+        button.isHidden = true
+        button.translatesAutoresizingMaskIntoConstraints = false
+        return button
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let stack = UIStackView(arrangedSubviews: [skipIntroButton, nextButton])
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.alignment = .trailing
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -90),
+        ])
     }
 
     private func didFinish() {

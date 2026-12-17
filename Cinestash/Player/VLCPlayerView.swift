@@ -451,17 +451,17 @@ struct VLCPlayerScreen: View {
                 guard abs(value.translation.height) > abs(value.translation.width) else { return }
                 if dragStart == nil {
                     let isLeft = value.startLocation.x < size.width / 2
-                    dragStart = (isLeft, isLeft ? Double(UIScreen.main.brightness) : 0)
+                    dragStart = (isLeft: isLeft, value: isLeft ? Double(UIScreen.main.brightness) : 0)
                 }
                 guard let start = dragStart else { return }
-                let delta = -value.translation.height / max(size.height, 1)
+                let delta = Double(-value.translation.height / max(size.height, 1))
                 if start.isLeft {
                     let brightness = min(1, max(0, start.value + delta))
                     UIScreen.main.brightness = CGFloat(brightness)
                     flash("sun.max.fill", "\(Int(brightness * 100))%")
                 } else {
                     let step = delta - start.value
-                    dragStart = (false, delta)
+                    dragStart = (isLeft: false, value: Double(delta))
                     let volume = model.changeVolume(by: step)
                     flash(volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", "\(Int(volume * 200))%")
                 }
