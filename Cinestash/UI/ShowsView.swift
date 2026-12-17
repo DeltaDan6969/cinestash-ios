@@ -331,6 +331,9 @@ struct EpisodeRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(watched ? "Watched" : (progress?.isInProgress == true ? "In progress" : ""))
+        .accessibilityHint("Plays this episode")
         .contextMenu {
             WatchedMenu(items: [episode], watched: watched)
             DownloadMenu(items: [episode])

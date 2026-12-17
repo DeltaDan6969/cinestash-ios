@@ -338,6 +338,9 @@ struct EpisodeCard: View {
             Text(episode.displayTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(width: LandscapeCard.width)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(episode.showTitle ?? episode.title), \(episode.displayTitle)")
+        .accessibilityHint("Plays this episode")
     }
 }
 
