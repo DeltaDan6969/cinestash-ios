@@ -16,7 +16,7 @@ struct HTTPByteSource: RemuxByteSource {
     static func open(_ url: URL) async throws -> HTTPByteSource {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 60
-        config.httpMaximumConnectionsPerHost = 8
+        config.httpMaximumConnectionsPerHost = 16
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(configuration: config)
         var request = URLRequest(url: url)
@@ -36,7 +36,7 @@ struct HTTPByteSource: RemuxByteSource {
         let length = range.upperBound - range.lowerBound
         guard length > 0 else { return Data() }
         // Big reads go out as several requests at once: cloud servers limit each connection.
-        let partSize: Int64 = 6 << 20
+        let partSize: Int64 = 4 << 20
         guard length > partSize else { return try await fetch(range) }
         var parts: [Range<Int64>] = []
         var start = range.lowerBound
@@ -49,7 +49,7 @@ struct HTTPByteSource: RemuxByteSource {
             var results = [Data?](repeating: nil, count: parts.count)
             var next = 0
             var running = 0
-            while next < parts.count && running < 4 {
+            while next < parts.count && running < 6 {
                 let index = next, part = parts[index]
                 group.addTask { (index, try await fetch(part)) }
                 next += 1; running += 1
@@ -268,7 +268,7 @@ actor HLSRemuxSession {
         let isProfile5 = dvInfo?.profile == 5
         let stripDV = videoTrack.dolbyVision != nil && dolbyVision == nil
         let (timescale, frameDuration) = videoTiming(defaultDurationNs: videoTrack.defaultDurationNs)
-        let video = RemuxVideoConfig(sampleEntryType: isProfile5 ? "dvh1" : "hvc1", hvcC: videoTrack.codecPrivate,
+        var video = RemuxVideoConfig(sampleEntryType: isProfile5 ? "dvh1" : "hvc1", hvcC: videoTrack.codecPrivate,
                                      dolbyVision: dolbyVision, width: videoTrack.width, height: videoTrack.height,
                                      timescale: timescale, frameDuration: frameDuration,
                                      stripDolbyVisionNALs: stripDV)
@@ -307,6 +307,8 @@ actor HLSRemuxSession {
             features.append("HLG")
         }
         if audio.isAtmos { features.append("Dolby Atmos") }
+        // Profile 5 uses its own colour space, which the dvh1 entry already says.
+        if !isProfile5, range == "PQ" || range == "HLG" { video.colourTransfer = range == "PQ" ? 16 : 18 }
 
         let totalBytes = segments.reduce(Int64(0)) { $0 + ($1.byteRange.upperBound - $1.byteRange.lowerBound) }
         let totalSeconds = max(1, segments.reduce(0) { $0 + $1.duration })
@@ -413,8 +415,9 @@ actor HLSRemuxSession {
                 throw RemuxError.malformed("unknown segment")
             }
             let data = try await segment(index)
-            // Fetch the next one while the player works through this one.
-            if index + 1 < plan.segments.count { _ = task(for: index + 1) }
+            // Fetch the next two while the player works through this one, so big 4K
+            // remuxes (80+ Mbit/s) don't run dry.
+            for ahead in 1 ... 2 where index + ahead < plan.segments.count { _ = task(for: index + ahead) }
             return (data, "video/mp4")
         }
     }
@@ -433,9 +436,9 @@ actor HLSRemuxSession {
         let plan = self.plan
         let task = Task.detached(priority: .userInitiated) { try await Self.build(index, plan: plan) }
         cache[index] = task
-        // Keep memory in check: drop segments the player has moved past.
-        // 4K segments can be 40 MB each, so only the current and next are kept.
-        for key in cache.keys where key < index - 1 || key > index + 1 { cache[key] = nil }
+        // Keep memory in check: drop segments the player has moved past (or skipped
+        // over when seeking). 4K segments can be 40 MB each.
+        for key in cache.keys where key < index - 3 || key > index + 3 { cache[key] = nil }
         return task
     }
 

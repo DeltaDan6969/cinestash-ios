@@ -47,6 +47,9 @@ struct RemuxVideoConfig {
     /// Drop Dolby Vision enhancement-layer and metadata NAL units (types 62 and 63), leaving
     /// plain HDR10. Used for dual-layer profile 7, which Apple devices can't decode.
     var stripDolbyVisionNALs = false
+    /// 16 (PQ) or 18 (HLG): written as a colour box (BT.2020) so Apple's player knows the
+    /// video is HDR and switches the screen into HDR mode. Nil for SDR and Dolby Vision profile 5.
+    var colourTransfer: Int? = nil
 }
 
 /// One sample ready to be written into a fragment.
@@ -150,6 +153,13 @@ enum FragmentedMP4 {
         w.u16(0x0018); w.u16(0xFFFF)                 // depth, pre_defined = -1
         w.raw(BoxWriter.box("hvcC", v.hvcC))
         if let dv = v.dolbyVision { w.raw(BoxWriter.box(dv.boxType, dv.record)) }
+        if let transfer = v.colourTransfer {
+            var colr = BoxWriter()
+            colr.raw(Array("nclx".utf8))
+            colr.u16(9); colr.u16(UInt16(transfer)); colr.u16(9)   // BT.2020 primaries and matrix
+            colr.raw([0])                                           // limited range
+            w.raw(BoxWriter.box("colr", colr.bytes))
+        }
         return BoxWriter.box(v.sampleEntryType, w.bytes)
     }
 
