@@ -88,17 +88,28 @@ final class PlaybackCoordinator: ObservableObject {
                     try await cast(item, fromStart: fromStart)
                     return
                 }
-                let url: URL
+                var url: URL
+                let fixLabels = enginePreference == .automatic && VideoFormats.isNative(item.file.name)
+                    && VideoFormats.ext(item.file.name) != "m3u8"
                 if let downloaded = localFile?(item.progressKey) {
                     // Saved on the device: plays offline, no cloud needed.
                     url = downloaded
+                    if fixLabels { await MP4SampleEntryFix.fixFile(at: downloaded) }
                 } else {
                     let source = try registry.source(id: item.sourceID)
-                    let request = try await source.playbackRequest(for: item.file)
+                    var request = try await source.playbackRequest(for: item.file)
                     if request.needsProxy {
                         url = try await LocalStreamProxy.shared.localURL(for: request)
                     } else {
                         url = request.url
+                    }
+                    if fixLabels, let patches = await sampleEntryPatches(at: url), !patches.isEmpty {
+                        if !request.needsProxy {
+                            // Route it through the local proxy so the labels can be changed.
+                            request = PlaybackRequest(url: request.url, headers: { [:] }, fileName: request.fileName)
+                            url = try await LocalStreamProxy.shared.localURL(for: request)
+                        }
+                        LocalStreamProxy.shared.setPatches(patches, for: url)
                     }
                 }
                 let progress = progressRecord(for: item)
@@ -290,6 +301,14 @@ final class PlaybackCoordinator: ObservableObject {
         } catch {
             remuxLog.notice("Apple player repackaging skipped: \(error.localizedDescription, privacy: .public)")
             return (nil, "Reason: \(error.localizedDescription)")
+        }
+    }
+
+    /// Finds `hev1`/`dvhe` video labels in an MP4 that Apple's player won't show.
+    private func sampleEntryPatches(at url: URL) async -> [MP4SampleEntryFix.Patch]? {
+        try? await withTimeout(seconds: 10) {
+            let source = try await HTTPByteSource.open(url)
+            return try await MP4SampleEntryFix.patches(in: source)
         }
     }
 
