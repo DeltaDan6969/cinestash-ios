@@ -23,6 +23,10 @@ final class VLCPlayerModel: ObservableObject {
     private let onProgress: (Double, Double) -> Void
     private var timer: Timer?
     private var lastReport = Date.distantPast
+    /// What the user asked for (play vs pause), independent of VLC's state reporting.
+    private var wantsToPlay = true
+    private var lastTime: Int32 = -1
+    private var lastProgressAt = Date()
 
     init(url: URL, resumeAt: Double, onProgress: @escaping (Double, Double) -> Void) {
         self.url = url
@@ -44,12 +48,30 @@ final class VLCPlayerModel: ObservableObject {
 
     private func tick() {
         let state = player.state
-        isPlaying = player.isPlaying
-        isBuffering = state == .buffering || state == .opening
-        failed = state == .error
+        let time = player.time.intValue
+
+        // VLC keeps reporting "buffering" for the whole time a stream plays, so
+        // the state can't drive the spinner. Instead: buffering means the user
+        // wants playback but the clock hasn't moved for a moment.
+        if time != lastTime {
+            lastTime = time
+            lastProgressAt = Date()
+        }
+        let stalled = Date().timeIntervalSince(lastProgressAt) > 1.2
+        let finished = state == .ended || state == .stopped
+        let nowFailed = state == .error
+        let nowBuffering = wantsToPlay && !finished && !nowFailed && (time <= 0 || stalled)
+        let nowPlaying = wantsToPlay && !finished && !nowFailed
+
+        if isBuffering != nowBuffering { isBuffering = nowBuffering }
+        if isPlaying != nowPlaying { isPlaying = nowPlaying }
+        if failed != nowFailed { failed = nowFailed }
         let length = Double(player.media?.length.intValue ?? 0) / 1000
-        if length > 0 { duration = length }
-        if !isScrubbing { position = Double(player.time.intValue) / 1000 }
+        if length > 0, length != duration { duration = length }
+        if !isScrubbing {
+            let seconds = Double(max(0, time)) / 1000
+            if abs(seconds - position) >= 0.25 { position = seconds }
+        }
 
         if resumeAt > 0, duration > 0, state == .playing || state == .buffering {
             player.time = VLCTime(int: Int32(resumeAt * 1000))
@@ -77,9 +99,21 @@ final class VLCPlayerModel: ObservableObject {
         currentSubtitle = player.currentVideoSubTitleIndex
     }
 
-    func togglePlay() { player.isPlaying ? player.pause() : player.play() }
-    func skip(_ seconds: Int32) { seconds > 0 ? player.jumpForward(seconds) : player.jumpBackward(-seconds) }
-    func seek(to seconds: Double) { player.time = VLCTime(int: Int32(seconds * 1000)) }
+    func togglePlay() {
+        wantsToPlay.toggle()
+        if wantsToPlay { player.play() } else { player.pause() }
+        lastProgressAt = Date()
+        isPlaying = wantsToPlay
+        if !wantsToPlay { isBuffering = false }
+    }
+    func skip(_ seconds: Int32) {
+        if seconds > 0 { player.jumpForward(seconds) } else { player.jumpBackward(-seconds) }
+        lastProgressAt = Date()
+    }
+    func seek(to seconds: Double) {
+        player.time = VLCTime(int: Int32(seconds * 1000))
+        lastProgressAt = Date()
+    }
     func selectAudio(_ id: Int32) { player.currentAudioTrackIndex = id }
     func selectSubtitle(_ id: Int32) { player.currentVideoSubTitleIndex = id }
 
@@ -97,6 +131,8 @@ private struct VLCDrawable: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.backgroundColor = .black
+        // VLC renders into this view; it must not swallow taps meant for our controls.
+        view.isUserInteractionEnabled = false
         DispatchQueue.main.async { model.start(in: view) }
         return view
     }
@@ -113,14 +149,23 @@ struct VLCPlayerScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             VLCDrawable(model: model).ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            // A transparent layer that always receives taps to show/hide the controls.
+            Color.clear
                 .contentShape(Rectangle())
+                .ignoresSafeArea()
                 .onTapGesture { withAnimation { showControls.toggle() }; scheduleHide() }
 
             if model.isBuffering && !model.failed {
                 ProgressView().controlSize(.large).tint(.white)
+                    .allowsHitTesting(false)
             }
             if model.failed {
-                Text("This file couldn't be played.").foregroundStyle(.white)
+                VStack(spacing: 16) {
+                    Text("This file couldn't be played.").foregroundStyle(.white)
+                    Button("Close") { close() }.buttonStyle(.borderedProminent)
+                }
             }
             if showControls { controls.transition(.opacity) }
         }
@@ -166,6 +211,9 @@ struct VLCPlayerScreen: View {
         }
         .foregroundStyle(.white)
         .background(LinearGradient(colors: [.black.opacity(0.7), .clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).ignoresSafeArea())
+        .contentShape(Rectangle())
+        // Tapping anywhere that isn't a button hides the controls again.
+        .onTapGesture { withAnimation { showControls = false } }
     }
 
     private var trackMenus: some View {

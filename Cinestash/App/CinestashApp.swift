@@ -39,6 +39,8 @@ struct CinestashApp: App {
 
 struct RootView: View {
     @EnvironmentObject private var playback: PlaybackCoordinator
+    @EnvironmentObject private var scanner: LibraryScanner
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView {
@@ -54,6 +56,11 @@ struct RootView: View {
                 .tabItem { Label("Settings", systemImage: "gearshape") }
         }
         .tint(.orange)
+        // Keep the library fresh without the user having to press Rescan.
+        .task { scanner.scanIfStale() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { scanner.scanIfStale() }
+        }
         .overlay {
             if playback.isPreparing {
                 ZStack {

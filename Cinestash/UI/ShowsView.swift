@@ -27,6 +27,7 @@ struct ShowsView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
+                LibraryStatusBanner(hasItems: !episodes.isEmpty).padding(.top, 8)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 14)], spacing: 18) {
                     ForEach(shows) { show in
                         NavigationLink(value: show) {

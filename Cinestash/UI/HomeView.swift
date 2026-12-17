@@ -16,10 +16,7 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    if scanner.isScanning {
-                        Label(scanner.status, systemImage: "arrow.triangle.2.circlepath")
-                            .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
-                    }
+                    LibraryStatusBanner(hasItems: !items.isEmpty)
                     if !continueWatching.isEmpty {
                         shelf("Continue Watching") {
                             ForEach(continueWatching) { p in

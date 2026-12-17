@@ -42,10 +42,18 @@ struct SourcesView: View {
                         .onDelete { offsets in
                             for i in offsets { scanner.removeFolder(folders[i]) }
                         }
-                        Button { scanner.scanAll() } label: {
-                            Label(scanner.isScanning ? scanner.status : "Rescan Library", systemImage: "arrow.clockwise")
+                        if scanner.isScanning {
+                            HStack {
+                                ProgressView()
+                                Text(scanner.status).font(.footnote).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Stop") { scanner.cancel() }
+                            }
+                        } else {
+                            Button { scanner.scanAll() } label: {
+                                Label("Rescan Library", systemImage: "arrow.clockwise")
+                            }
                         }
-                        .disabled(scanner.isScanning)
                     } header: {
                         Text("Library Folders")
                     } footer: {

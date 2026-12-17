@@ -19,10 +19,9 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    SecureField(AppConfig.bundledTMDBKey == nil ? "TMDB API key" : "Using built-in key", text: $tmdbKey)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("Refresh Artwork") { scanner.refreshMetadata() }
-                        .disabled(AppConfig.tmdbKey == nil || scanner.isScanning)
+                    ArtworkKeyEditor()
+                    Button("Fetch Missing Artwork") { scanner.refreshMetadata() }
+                        .disabled(AppConfig.tmdbKey == nil)
                 } header: {
                     Text("Artwork & Info")
                 } footer: {

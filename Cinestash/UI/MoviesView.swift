@@ -13,6 +13,7 @@ struct MoviesView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
+                LibraryStatusBanner(hasItems: !movies.isEmpty).padding(.top, 8)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 14)], spacing: 18) {
                     ForEach(filtered) { item in
                         NavigationLink(value: item) {
