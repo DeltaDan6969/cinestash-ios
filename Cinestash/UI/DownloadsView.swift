@@ -246,6 +246,19 @@ struct DownloadStatusRow: View {
             Menu { DownloadMenu(items: [item]) } label: {
                 Label("Downloaded", systemImage: "arrow.down.circle.fill").font(.subheadline.weight(.semibold))
             }
+        case .failed:
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Download stopped", systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
+                if let message = downloads.errorMessage(of: key) {
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 16) {
+                    Button("Retry") { Store.shared.requirePro("Downloads") { downloads.download([item]) } }
+                        .font(.subheadline.weight(.semibold))
+                    Button("Remove", role: .destructive) { downloads.delete(key) }.font(.subheadline)
+                }
+            }
         default:
             Menu { DownloadMenu(items: [item]) } label: {
                 Label("Download", systemImage: "arrow.down.circle").font(.subheadline.weight(.semibold))
