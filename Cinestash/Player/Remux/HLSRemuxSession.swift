@@ -127,6 +127,65 @@ struct RemuxPlan: @unchecked Sendable {
     let initSegment: Data
     /// Why Apple's player is worth it for this file ("Dolby Vision", "Dolby Atmos", "HDR10"…).
     let features: [String]
+    /// Audio tracks Apple's player can play, for the track picker.
+    let audioChoices: [RemuxTrackChoice]
+    /// Text subtitle tracks inside the file; their cues land in `cueStore` as segments are built.
+    let subtitleTracks: [RemuxTrackChoice]
+    let cueStore: SubtitleCueStore
+}
+
+struct RemuxTrackChoice: Identifiable, Hashable {
+    let number: UInt64
+    let title: String
+    let codecID: String
+    let defaultDurationNs: Int64
+    var id: UInt64 { number }
+
+    /// "English · Dolby Digital Plus 5.1" style label.
+    static func label(_ t: MKVTrack) -> String {
+        var parts: [String] = []
+        let language = Locale.current.localizedString(forLanguageCode: t.language) ?? t.language
+        if !t.name.isEmpty { parts.append(t.name) } else if t.language != "und" { parts.append(language) }
+        if !t.name.isEmpty && t.language != "und" && !t.name.localizedCaseInsensitiveContains(language) { parts.append(language) }
+        switch t.codecID {
+        case "A_EAC3": parts.append("Dolby Digital Plus")
+        case "A_AC3": parts.append("Dolby Digital")
+        case let id where id.hasPrefix("A_AAC"): parts.append("AAC")
+        default: break
+        }
+        if t.kind == .audio {
+            parts.append([1: "Mono", 2: "Stereo", 6: "5.1", 8: "7.1"][t.channels] ?? "\(t.channels) ch")
+        }
+        return parts.isEmpty ? "Track \(t.number)" : parts.joined(separator: " · ")
+    }
+}
+
+/// Remembers each file's track list and index so it opens instantly next time.
+enum RemuxCache {
+    struct Entry: Codable {
+        var header: MKVHeader
+        var firstAudio: [String: Data]
+    }
+
+    private static var folder: URL {
+        let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Remux", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private static func file(_ key: String, size: Int64) -> URL {
+        let safe = "\(key)-\(size)".map { $0.isLetter || $0.isNumber ? $0 : "_" }
+        return folder.appendingPathComponent(String(String(safe).suffix(120)) + ".json")
+    }
+
+    static func load(_ key: String, size: Int64) -> Entry? {
+        guard let data = try? Data(contentsOf: file(key, size: size)) else { return nil }
+        return try? JSONDecoder().decode(Entry.self, from: data)
+    }
+
+    static func save(_ entry: Entry, key: String, size: Int64) {
+        if let data = try? JSONEncoder().encode(entry) { try? data.write(to: file(key, size: size), options: .atomic) }
+    }
 }
 
 /// Repackages an MKV into HLS (fragmented MP4) on the fly, without re-encoding, so
@@ -141,8 +200,15 @@ actor HLSRemuxSession {
 
     // MARK: Opening
 
-    static func prepare(source: RemuxByteSource) async throws -> HLSRemuxSession {
-        let header = try await MatroskaReader.readHeader(source)
+    /// - Parameters:
+    ///   - cacheKey: identifies the file, so its index is read from disk next time.
+    ///   - audioTrack: a track picked in the player; otherwise the default is chosen.
+    static func prepare(source: RemuxByteSource, cacheKey: String? = nil, audioTrack preferredAudio: UInt64? = nil,
+                        cueStore: SubtitleCueStore = SubtitleCueStore()) async throws -> HLSRemuxSession {
+        let cached = cacheKey.flatMap { RemuxCache.load($0, size: source.size) }
+        let header: MKVHeader
+        if let cached { header = cached.header } else { header = try await MatroskaReader.readHeader(source) }
+        var entry = cached ?? RemuxCache.Entry(header: header, firstAudio: [:])
 
         guard let videoTrack = header.tracks.first(where: { $0.kind == .video && $0.isEnabled }) else {
             throw RemuxError.unsupported("no video track")
@@ -152,12 +218,12 @@ actor HLSRemuxSession {
         }
         guard !videoTrack.hasContentEncoding else { throw RemuxError.unsupported("compressed video track") }
 
-        let audioTrack = try pickAudio(header.tracks)
+        let audioTrack = try pickAudio(header.tracks, preferred: preferredAudio)
         let segments = makeSegments(header)
         guard !segments.isEmpty else { throw RemuxError.unsupported("no segments") }
 
         // The first audio frame describes the Dolby stream (channels, Atmos…).
-        var firstAudio: Data?
+        var firstAudio: Data? = entry.firstAudio[String(audioTrack.number)]
         for segment in segments.prefix(3) where firstAudio == nil {
             let probeRange = segment.byteRange.lowerBound ..< min(segment.byteRange.upperBound,
                                                                   segment.byteRange.lowerBound + (4 << 20))
@@ -167,6 +233,10 @@ actor HLSRemuxSession {
         }
         guard let audio = RemuxAudioConfig.make(track: audioTrack, firstFrame: firstAudio) else {
             throw RemuxError.unsupported("audio \(audioTrack.codecID)")
+        }
+        if let cacheKey, let firstAudio, cached == nil || entry.firstAudio[String(audioTrack.number)] == nil {
+            entry.firstAudio[String(audioTrack.number)] = firstAudio
+            RemuxCache.save(entry, key: cacheKey, size: source.size)
         }
 
         // Dolby Vision: profiles 5 and 8 play on Apple devices. Profile 7 (dual layer)
@@ -236,23 +306,34 @@ actor HLSRemuxSession {
         let plan = RemuxPlan(source: source, timestampScale: header.timestampScale, videoTrack: videoTrack.number,
                              audioTrack: audioTrack.number, video: video, audio: audio, segments: segments,
                              masterPlaylist: master, mediaPlaylist: media,
-                             initSegment: FragmentedMP4.initSegment(video: video, audio: audio), features: features)
+                             initSegment: FragmentedMP4.initSegment(video: video, audio: audio), features: features,
+                             audioChoices: header.tracks.filter { $0.kind == .audio && $0.isEnabled && audioRank($0) != nil }
+                                .map { RemuxTrackChoice(number: $0.number, title: RemuxTrackChoice.label($0), codecID: $0.codecID,
+                                                        defaultDurationNs: Int64($0.defaultDurationNs)) },
+                             subtitleTracks: header.tracks.filter {
+                                 $0.kind == .subtitle && SubtitleParser.textCodecs.contains($0.codecID) && !$0.hasContentEncoding
+                             }.map { RemuxTrackChoice(number: $0.number, title: RemuxTrackChoice.label($0), codecID: $0.codecID,
+                                                      defaultDurationNs: Int64($0.defaultDurationNs)) },
+                             cueStore: cueStore)
         return HLSRemuxSession(plan: plan)
     }
 
     /// The default audio track if Apple's player can play it; otherwise the best playable
     /// track in the same language (Dolby Digital Plus first, then Dolby Digital, then AAC).
-    private static func pickAudio(_ tracks: [MKVTrack]) throws -> MKVTrack {
-        let audio = tracks.filter { $0.kind == .audio && $0.isEnabled }
-        func rank(_ t: MKVTrack) -> Int? {
-            guard !t.hasContentEncoding else { return nil }
-            switch t.codecID {
-            case "A_EAC3": return 0
-            case "A_AC3": return 1
-            case let id where id.hasPrefix("A_AAC"): return 2
-            default: return nil
-            }
+    private static func audioRank(_ t: MKVTrack) -> Int? {
+        guard !t.hasContentEncoding else { return nil }
+        switch t.codecID {
+        case "A_EAC3": return 0
+        case "A_AC3": return 1
+        case let id where id.hasPrefix("A_AAC"): return 2
+        default: return nil
         }
+    }
+
+    private static func pickAudio(_ tracks: [MKVTrack], preferred chosen: UInt64?) throws -> MKVTrack {
+        let audio = tracks.filter { $0.kind == .audio && $0.isEnabled }
+        let rank = audioRank
+        if let chosen, let track = audio.first(where: { $0.number == chosen }), rank(track) != nil { return track }
         let preferred = audio.first { $0.isDefault } ?? audio.first
         if let preferred, rank(preferred) != nil { return preferred }
         let playable = audio.filter { rank($0) != nil }
@@ -337,7 +418,15 @@ actor HLSRemuxSession {
         let segment = plan.segments[index]
         let data = try await plan.source.read(segment.byteRange)
         try Task.checkCancellation()
-        let frames = MatroskaReader.frames(in: data, scale: plan.timestampScale, tracks: [plan.videoTrack, plan.audioTrack])
+        var wanted: Set<UInt64> = [plan.videoTrack, plan.audioTrack]
+        for t in plan.subtitleTracks { wanted.insert(t.number) }
+        let frames = MatroskaReader.frames(in: data, scale: plan.timestampScale, tracks: wanted)
+        for t in plan.subtitleTracks {
+            let cues = frames.filter { $0.track == t.number }.compactMap {
+                SubtitleParser.cue(fromMKV: $0, codecID: t.codecID, defaultDurationNs: t.defaultDurationNs)
+            }
+            plan.cueStore.add("mkv:\(t.number)", cues)
+        }
         let videoFrames = frames.filter { $0.track == plan.videoTrack }
         let audioFrames = frames.filter { $0.track == plan.audioTrack }
 

@@ -98,8 +98,9 @@ final class PlaybackCoordinator: ObservableObject {
                 }
                 let progress = progressRecord(for: item)
                 let resume = fromStart || progress.isWatched ? 0 : (progress.isInProgress ? progress.position : 0)
-                let remuxed = await appleRemuxURL(for: item.file, sourceURL: url)
-                present(url: url, session: session(for: item), resumeAt: resume, remuxed: remuxed)
+                let playerSession = session(for: item)
+                let remux = await appleRemux(for: item, sourceURL: url, memoryKey: playerSession.memoryKey)
+                present(url: url, session: playerSession, resumeAt: resume, remux: remux)
             } catch SourceError.cancelled {
             } catch {
                 errorMessage = error.localizedDescription
@@ -228,25 +229,39 @@ final class PlaybackCoordinator: ObservableObject {
 
     /// For MKV files with Dolby Vision, HDR or Dolby Atmos: repackages the file on the fly
     /// so Apple's player (which has Dolby's decoders) can play it. Nil means use VLC.
-    private func appleRemuxURL(for file: RemoteItem, sourceURL: URL) async -> URL? {
+    private func appleRemux(for item: PlayableItem, sourceURL: URL, memoryKey: String) async -> RemuxedStream? {
         let enabled = UserDefaults.standard.object(forKey: SettingsKeys.appleRemux) as? Bool ?? true
-        guard enabled, enginePreference == .automatic, VideoFormats.ext(file.name) == "mkv" else { return nil }
+        guard enabled, enginePreference == .automatic, VideoFormats.ext(item.file.name) == "mkv" else { return nil }
         do {
-            let session = try await withTimeout(seconds: 25) { () async throws -> HLSRemuxSession in
-                let source: RemuxByteSource
-                if sourceURL.isFileURL {
-                    source = try FileByteSource(url: sourceURL)
-                } else {
-                    source = try await HTTPByteSource.open(sourceURL)
-                }
-                return try await HLSRemuxSession.prepare(source: source)
+            var stream = try await openRemux(sourceURL: sourceURL, cacheKey: item.progressKey)
+            guard !stream.session.plan.features.isEmpty else { return nil }   // nothing to gain over VLC
+            // Use the audio track picked last time for this show or movie.
+            if let name = TrackMemory.load(memoryKey).audio,
+               let track = stream.session.plan.audioChoices.first(where: { $0.title == name }),
+               track.number != stream.session.plan.audioTrack,
+               let chosen = try? await openRemux(sourceURL: sourceURL, cacheKey: item.progressKey, audioTrack: track.number,
+                                                 cueStore: stream.session.plan.cueStore) {
+                stream = chosen
             }
-            guard !session.plan.features.isEmpty else { return nil }   // nothing to gain over VLC
-            return try await LocalStreamProxy.shared.localURL(for: session)
+            return stream
         } catch {
             remuxLog.notice("Apple player repackaging skipped: \(error.localizedDescription, privacy: .public)")
             return nil
         }
+    }
+
+    private func openRemux(sourceURL: URL, cacheKey: String, audioTrack: UInt64? = nil,
+                           cueStore: SubtitleCueStore = SubtitleCueStore()) async throws -> RemuxedStream {
+        let session = try await withTimeout(seconds: 25) { () async throws -> HLSRemuxSession in
+            let source: RemuxByteSource
+            if sourceURL.isFileURL {
+                source = try FileByteSource(url: sourceURL)
+            } else {
+                source = try await HTTPByteSource.open(sourceURL)
+            }
+            return try await HLSRemuxSession.prepare(source: source, cacheKey: cacheKey, audioTrack: audioTrack, cueStore: cueStore)
+        }
+        return RemuxedStream(url: try await LocalStreamProxy.shared.localURL(for: session), session: session)
     }
 
     private func withTimeout<T: Sendable>(seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
@@ -262,11 +277,10 @@ final class PlaybackCoordinator: ObservableObject {
         }
     }
 
-    private func present(url: URL, session: PlayerSession, resumeAt: Double, remuxed: URL? = nil, forceVLC: Bool = false) {
+    private func present(url: URL, session: PlayerSession, resumeAt: Double, remux: RemuxedStream? = nil, forceVLC: Bool = false) {
         let item = session.item
-        // Apple's player can't load subtitle files from the cloud, so VLC takes files that have them.
-        let useNative = !forceVLC && (remuxed != nil
-            || (enginePreference == .automatic && VideoFormats.isNative(item.file.name) && session.sidecarSubtitles.isEmpty))
+        let useNative = !forceVLC && (remux != nil
+            || (enginePreference == .automatic && VideoFormats.isNative(item.file.name)))
         let onProgress: (Double, Double) -> Void = { [weak self] position, duration in
             self?.saveProgress(for: item, position: position, duration: duration)
         }
@@ -274,10 +288,28 @@ final class PlaybackCoordinator: ObservableObject {
 
         let controller: UIViewController
         if useNative {
-            let native = NativePlayerController(url: remuxed ?? url, session: session, resumeAt: resumeAt,
+            let native = NativePlayerController(url: remux?.url ?? url, session: session, resumeAt: resumeAt,
                                                 onProgress: onProgress, onPlayNext: onPlayNext)
             native.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
-            if remuxed != nil {
+
+            // Subtitles: files next to the video, plus text tracks inside a repackaged MKV.
+            var choices = session.sidecarSubtitles.map {
+                SubtitleChoice(id: "file:\($0.id)", title: SubtitleChoice.title(forFile: $0.name), origin: .sidecar($0))
+            }
+            if let plan = remux?.session.plan {
+                choices += plan.subtitleTracks.map { SubtitleChoice(id: "mkv:\($0.number)", title: $0.title, origin: .embedded($0.number)) }
+            }
+            let audioChoices = remux?.session.plan.audioChoices ?? []
+            let cueStore = remux?.session.plan.cueStore ?? SubtitleCueStore()
+            native.configureTracks(
+                subtitles: choices, cueStore: cueStore,
+                loadSidecar: { [weak self] file in await self?.localSubtitle(file, sourceID: item.sourceID) },
+                audio: audioChoices.count > 1 ? audioChoices : [], currentAudio: remux?.session.plan.audioTrack,
+                switchAudio: { [weak self] track in
+                    guard let self else { return nil }
+                    return try? await self.openRemux(sourceURL: url, cacheKey: item.progressKey, audioTrack: track, cueStore: cueStore).url
+                })
+            if remux != nil {
                 // If Apple's player can't handle the repackaged stream, carry on in VLC.
                 native.onFailed = { [weak self, weak native] position in
                     let resume = position > 1 ? position : resumeAt
@@ -311,8 +343,14 @@ final class PlaybackCoordinator: ObservableObject {
     }
 }
 
+/// An MKV repackaged for Apple's player, and the local address it plays from.
+struct RemuxedStream {
+    let url: URL
+    let session: HLSRemuxSession
+}
+
 /// Apple's player: best for MP4/MOV/HLS, HDR, Dolby Vision, AirPlay and Picture in Picture.
-final class NativePlayerController: AVPlayerViewController {
+final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerDelegate {
     private let session: PlayerSession
     private let onProgress: (Double, Double) -> Void
     private let onPlayNext: (PlayableItem) -> Void
@@ -337,6 +375,22 @@ final class NativePlayerController: AVPlayerViewController {
         self.onPlayNext = onPlayNext
         super.init(nibName: nil, bundle: nil)
 
+        let item = makeItem(url)
+        let player = AVPlayer(playerItem: item)
+        self.player = player
+        allowsPictureInPicturePlayback = true
+        canStartPictureInPictureAutomaticallyFromInline = true
+        speeds = [0.5, 0.75, 1, 1.25, 1.5, 2].map { AVPlaybackSpeed(rate: $0, localizedName: "\($0)×") }
+        observe(item, resumeAt: resumeAt)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 1), queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        player.play()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func makeItem(_ url: URL) -> AVPlayerItem {
         let item = AVPlayerItem(url: url)
         let titleItem = AVMutableMetadataItem()
         titleItem.identifier = .commonIdentifierTitle
@@ -349,27 +403,22 @@ final class NativePlayerController: AVPlayerViewController {
             metadata.append(sub)
         }
         item.externalMetadata = metadata
+        return item
+    }
 
-        let player = AVPlayer(playerItem: item)
-        self.player = player
-        allowsPictureInPicturePlayback = true
-        canStartPictureInPictureAutomaticallyFromInline = true
-        speeds = [0.5, 0.75, 1, 1.25, 1.5, 2].map { AVPlaybackSpeed(rate: $0, localizedName: "\($0)×") }
-
+    /// Watches an item for readiness (then seeks to `resumeAt`), its end, and failures.
+    private func observe(_ item: AVPlayerItem, resumeAt: Double) {
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
         statusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             if item.status == .failed {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.failOver() } }
                 return
             }
-            guard item.status == .readyToPlay else { return }
+            guard item.status == .readyToPlay, resumeAt > 0 else { return }
             DispatchQueue.main.async {
-                if resumeAt > 0 {
-                    player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600))
-                }
+                item.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600), completionHandler: nil)
             }
-        }
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 1), queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
         }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.didFinish() }
@@ -377,10 +426,167 @@ final class NativePlayerController: AVPlayerViewController {
         failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.failOver() }
         }
-        player.play()
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    // MARK: Subtitles and audio tracks
+
+    private var subtitleChoices: [SubtitleChoice] = []
+    private var cueStore = SubtitleCueStore()
+    private var loadSidecar: ((RemoteItem) async -> URL?)?
+    private var activeSubtitle: String?
+    private var audioChoices: [RemuxTrackChoice] = []
+    private var currentAudio: UInt64?
+    private var switchAudio: ((UInt64) async -> URL?)?
+    private var subtitleObserver: Any?
+    private var hideTask: Task<Void, Never>?
+    private var switchingAudio = false
+
+    /// Sets up the CC and audio menus. Call before presenting.
+    func configureTracks(subtitles: [SubtitleChoice], cueStore: SubtitleCueStore,
+                         loadSidecar: @escaping (RemoteItem) async -> URL?,
+                         audio: [RemuxTrackChoice], currentAudio: UInt64?,
+                         switchAudio: @escaping (UInt64) async -> URL?) {
+        subtitleChoices = subtitles
+        self.cueStore = cueStore
+        self.loadSidecar = loadSidecar
+        audioChoices = audio
+        self.currentAudio = currentAudio
+        self.switchAudio = switchAudio
+        guard !subtitles.isEmpty, let player else { return }
+
+        subtitleObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] time in
+            MainActor.assumeIsolated { self?.showSubtitle(at: time.seconds) }
+        }
+        // Turn on the remembered choice, or the first subtitle file next to the video.
+        switch TrackMemory.load(session.memoryKey).subtitle {
+        case "off"?: break
+        case let name?: selectSubtitle(subtitles.first { $0.title == name }, remember: false)
+        case nil:
+            if let first = subtitles.first, case .sidecar = first.origin { selectSubtitle(first, remember: false) }
+        }
+    }
+
+    private lazy var subtitleLabel: UILabel = {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.textColor = .white
+        let scale = UserDefaults.standard.object(forKey: SettingsKeys.subtitleScale) as? Int ?? 16
+        let size: CGFloat = [20: 18, 16: 22, 12: 27, 8: 34][scale] ?? 22
+        label.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: size, weight: .semibold))
+        label.layer.shadowColor = UIColor.black.cgColor
+        label.layer.shadowOpacity = 1
+        label.layer.shadowRadius = 2.5
+        label.layer.shadowOffset = .zero
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.isAccessibilityElement = false
+        return label
+    }()
+
+    private func showSubtitle(at time: Double) {
+        let text = activeSubtitle.flatMap { cueStore.text($0, at: time) }
+        if subtitleLabel.text != text { subtitleLabel.text = text }
+    }
+
+    private func selectSubtitle(_ choice: SubtitleChoice?, remember: Bool = true) {
+        activeSubtitle = choice?.id
+        if remember { TrackMemory.save(session.memoryKey, subtitle: choice?.title ?? "off") }
+        updateTrackMenus()
+        subtitleLabel.text = nil
+        guard let choice, case .sidecar(let file) = choice.origin, !cueStore.has(choice.id), let loadSidecar else { return }
+        let store = cueStore
+        let id = choice.id
+        Task {
+            guard let url = await loadSidecar(file), let data = try? Data(contentsOf: url) else { return }
+            store.set(id, SubtitleParser.parse(data, fileName: file.name))
+        }
+    }
+
+    private func selectAudio(_ choice: RemuxTrackChoice) {
+        guard choice.number != currentAudio, !switchingAudio, let switchAudio, let player else { return }
+        let previous = currentAudio
+        currentAudio = choice.number
+        switchingAudio = true
+        TrackMemory.save(session.memoryKey, audio: choice.title)
+        updateTrackMenus()
+        let seconds = player.currentTime().seconds
+        let position = seconds.isFinite ? seconds : 0
+        let wasPlaying = player.rate > 0
+        Task { [weak self] in
+            let url = await switchAudio(choice.number)
+            guard let self else { return }
+            self.switchingAudio = false
+            guard let url, let player = self.player else {
+                self.currentAudio = previous
+                self.updateTrackMenus()
+                return
+            }
+            let item = self.makeItem(url)
+            self.observe(item, resumeAt: position)
+            player.replaceCurrentItem(with: item)
+            if wasPlaying { player.play() }
+        }
+    }
+
+    private lazy var subtitleButton = trackButton(symbol: "captions.bubble", label: "Subtitles")
+    private lazy var audioButton = trackButton(symbol: "waveform", label: "Audio")
+    private lazy var trackStack: UIStackView = {
+        let stack = UIStackView(arrangedSubviews: [audioButton, subtitleButton])
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return stack
+    }()
+
+    private func trackButton(symbol: String, label: String) -> UIButton {
+        var config = UIButton.Configuration.filled()
+        config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
+        config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.45)
+        config.baseForegroundColor = .white
+        config.cornerStyle = .capsule
+        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
+        let button = UIButton(configuration: config)
+        button.showsMenuAsPrimaryAction = true
+        button.accessibilityLabel = label
+        button.isHidden = true
+        return button
+    }
+
+    private func updateTrackMenus() {
+        subtitleButton.isHidden = subtitleChoices.isEmpty
+        audioButton.isHidden = audioChoices.isEmpty
+        var subtitleActions = [UIAction(title: "Off", state: activeSubtitle == nil ? .on : .off) { [weak self] _ in
+            self?.selectSubtitle(nil)
+        }]
+        subtitleActions += subtitleChoices.map { choice in
+            UIAction(title: choice.title, state: activeSubtitle == choice.id ? .on : .off) { [weak self] _ in
+                self?.selectSubtitle(choice)
+            }
+        }
+        subtitleButton.menu = UIMenu(title: "Subtitles", children: subtitleActions)
+        var config = subtitleButton.configuration
+        config?.image = UIImage(systemName: activeSubtitle == nil ? "captions.bubble" : "captions.bubble.fill",
+                                withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
+        subtitleButton.configuration = config
+        audioButton.menu = UIMenu(title: "Audio", children: audioChoices.map { choice in
+            UIAction(title: choice.title, state: currentAudio == choice.number ? .on : .off) { [weak self] _ in
+                self?.selectAudio(choice)
+            }
+        })
+    }
+
+    /// The track buttons show with Apple's controls: on a tap, then fade after a few seconds.
+    @objc private func revealTrackButtons() {
+        UIView.animate(withDuration: 0.2) { self.trackStack.alpha = 1 }
+        hideTask?.cancel()
+        hideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            UIView.animate(withDuration: 0.3) { self.trackStack.alpha = 0 }
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
     private func failOver() {
         guard let onFailed, !failedOver else { return }
@@ -445,6 +651,29 @@ final class NativePlayerController: AVPlayerViewController {
             stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
             stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -90),
         ])
+
+        // Subtitles sit over the picture, under Apple's controls.
+        if let overlay = contentOverlayView {
+            overlay.addSubview(subtitleLabel)
+            NSLayoutConstraint.activate([
+                subtitleLabel.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+                subtitleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: overlay.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+                subtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: overlay.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+                subtitleLabel.bottomAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.bottomAnchor, constant: -28),
+            ])
+        }
+
+        view.addSubview(trackStack)
+        NSLayoutConstraint.activate([
+            trackStack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            trackStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 56),
+        ])
+        updateTrackMenus()
+        let tap = UITapGestureRecognizer(target: self, action: #selector(revealTrackButtons))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        view.addGestureRecognizer(tap)
+        revealTrackButtons()
     }
 
     private func didFinish() {
@@ -480,6 +709,9 @@ final class NativePlayerController: AVPlayerViewController {
         report()
         reportEnded()
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
+        if let subtitleObserver { player?.removeTimeObserver(subtitleObserver) }
+        subtitleObserver = nil
+        hideTask?.cancel()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
         failObserver = nil

@@ -38,7 +38,7 @@ struct BoxWriter {
 struct RemuxVideoConfig {
     let sampleEntryType: String        // "hvc1" or "dvh1"
     let hvcC: [UInt8]
-    let dolbyVision: (boxType: String, record: [UInt8])?
+    let dolbyVision: DolbyVisionConfig?
     let width: Int
     let height: Int
     let timescale: UInt32
