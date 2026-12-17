@@ -261,6 +261,9 @@ actor HLSRemuxSession {
         var supplemental: String?
         var range = "SDR"
         var features: [String] = []
+        // Many MKVs don't state their colour in the header; the HEVC stream itself does.
+        let declared = Int(videoTrack.transfer)
+        let transfer = declared != 0 && declared != 2 ? declared : (HEVCInfo.transfer(hvcC: videoTrack.codecPrivate) ?? declared)
         if let info = dvInfo {
             let level = String(format: "%02d", info.level)
             features.append("Dolby Vision")
@@ -274,10 +277,12 @@ actor HLSRemuxSession {
                 default: supplemental = "dvh1.08.\(level)/db1p"; range = "PQ"
                 }
             }
-        } else if videoTrack.transfer == 16 || videoTrack.dolbyVision != nil {
+        } else if transfer == 16 || videoTrack.dolbyVision != nil {
             range = "PQ"
-            features.append("HDR10")
-        } else if videoTrack.transfer == 18 {
+            // Dual-layer Dolby Vision (profile 7, from Blu-rays) isn't playable on Apple
+            // devices; its HDR10 base layer is.
+            features.append(videoTrack.dolbyVision != nil ? "HDR10 (Dolby Vision profile 7 not supported)" : "HDR10")
+        } else if transfer == 18 {
             range = "HLG"
             features.append("HLG")
         }

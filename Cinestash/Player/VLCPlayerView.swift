@@ -63,6 +63,8 @@ final class VLCPlayerModel: ObservableObject {
 
     /// Downloads a subtitle file sitting next to the video (set by the coordinator).
     var loadSidecar: ((RemoteItem) async -> URL?)?
+    /// Why VLC is playing a file Apple's player would show in HDR (shown briefly at the start).
+    var engineNote: String?
     /// Called once when playback stops, with the final position and duration.
     var onEnded: ((Double, Double) -> Void)?
 
@@ -441,6 +443,7 @@ struct VLCPlayerScreen: View {
     @State private var hudTask: Task<Void, Never>?
     @State private var dragStart: (isLeft: Bool, value: Double)?
     @State private var tapFeedback = 0
+    @State private var showEngineNote = true
 
     var body: some View {
         GeometryReader { geo in
@@ -489,6 +492,26 @@ struct VLCPlayerScreen: View {
                         .transition(.opacity)
                 }
                 if showControls { controls.transition(.opacity) }
+
+                if let note = model.engineNote, showEngineNote {
+                    VStack {
+                        Label(note, systemImage: "info.circle")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                            .frame(maxWidth: 520)
+                            .padding(.top, 70)
+                            .padding(.horizontal, 24)
+                            .onTapGesture { withAnimation { showEngineNote = false } }
+                        Spacer()
+                    }
+                    .transition(.opacity)
+                    .task {
+                        try? await Task.sleep(nanoseconds: 9_000_000_000)
+                        withAnimation { showEngineNote = false }
+                    }
+                }
 
                 VStack {
                     Spacer()

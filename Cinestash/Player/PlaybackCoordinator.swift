@@ -103,8 +103,8 @@ final class PlaybackCoordinator: ObservableObject {
                 let progress = progressRecord(for: item)
                 let resume = fromStart || progress.isWatched ? 0 : (progress.isInProgress ? progress.position : 0)
                 let playerSession = session(for: item)
-                let remux = await appleRemux(for: item, sourceURL: url, memoryKey: playerSession.memoryKey)
-                present(url: url, session: playerSession, resumeAt: resume, remux: remux)
+                let (remux, skipped) = await appleRemux(for: item, sourceURL: url, memoryKey: playerSession.memoryKey)
+                present(url: url, session: playerSession, resumeAt: resume, remux: remux, vlcReason: skipped)
             } catch SourceError.cancelled {
             } catch {
                 errorMessage = error.localizedDescription
@@ -264,12 +264,17 @@ final class PlaybackCoordinator: ObservableObject {
 
     /// For MKV files with Dolby Vision, HDR or Dolby Atmos: repackages the file on the fly
     /// so Apple's player (which has Dolby's decoders) can play it. Nil means use VLC.
-    private func appleRemux(for item: PlayableItem, sourceURL: URL, memoryKey: String) async -> RemuxedStream? {
+    /// Returns the repackaged stream, or (for MKVs) why VLC is used instead.
+    private func appleRemux(for item: PlayableItem, sourceURL: URL, memoryKey: String) async -> (RemuxedStream?, String?) {
+        guard VideoFormats.ext(item.file.name) == "mkv" else { return (nil, nil) }
         let enabled = UserDefaults.standard.object(forKey: SettingsKeys.appleRemux) as? Bool ?? true
-        guard enabled, enginePreference == .automatic, VideoFormats.ext(item.file.name) == "mkv" else { return nil }
+        guard enabled else { return (nil, "“Dolby Vision & Atmos for MKV” is off in Settings.") }
+        guard enginePreference == .automatic else { return (nil, "Settings say to always use the VLC engine.") }
         do {
             var stream = try await openRemux(sourceURL: sourceURL, cacheKey: item.progressKey)
-            guard !stream.session.plan.features.isEmpty else { return nil }   // nothing to gain over VLC
+            guard !stream.session.plan.features.isEmpty else {
+                return (nil, nil)   // standard-range video with regular audio: nothing to gain over VLC
+            }
             // Use the audio track picked last time for this show or movie.
             if let name = TrackMemory.load(memoryKey).audio,
                let track = stream.session.plan.audioChoices.first(where: { $0.title == name }),
@@ -278,10 +283,12 @@ final class PlaybackCoordinator: ObservableObject {
                                                  cueStore: stream.session.plan.cueStore) {
                 stream = chosen
             }
-            return stream
+            return (stream, nil)
+        } catch RemuxError.unsupported(let what) where what.hasPrefix("video codec") {
+            return (nil, nil)   // not HEVC (e.g. H.264): never HDR, VLC is the right player
         } catch {
             remuxLog.notice("Apple player repackaging skipped: \(error.localizedDescription, privacy: .public)")
-            return nil
+            return (nil, "Reason: \(error.localizedDescription)")
         }
     }
 
@@ -312,7 +319,8 @@ final class PlaybackCoordinator: ObservableObject {
         }
     }
 
-    private func present(url: URL, session: PlayerSession, resumeAt: Double, remux: RemuxedStream? = nil, forceVLC: Bool = false) {
+    private func present(url: URL, session: PlayerSession, resumeAt: Double, remux: RemuxedStream? = nil,
+                         forceVLC: Bool = false, vlcReason: String? = nil) {
         let item = session.item
         let useNative = !forceVLC && (remux != nil
             || (enginePreference == .automatic && VideoFormats.isNative(item.file.name)))
@@ -325,6 +333,7 @@ final class PlaybackCoordinator: ObservableObject {
         if useNative {
             let native = NativePlayerController(url: remux?.url ?? url, session: session, resumeAt: resumeAt,
                                                 onProgress: onProgress, onPlayNext: onPlayNext)
+            native.formatBadge = remux?.session.plan.features ?? []
             native.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
 
             // Subtitles: files next to the video, plus text tracks inside a repackaged MKV.
@@ -349,7 +358,8 @@ final class PlaybackCoordinator: ObservableObject {
                 native.onFailed = { [weak self, weak native] position in
                     let resume = position > 1 ? position : resumeAt
                     native?.dismiss(animated: false) {
-                        self?.present(url: url, session: session, resumeAt: resume, forceVLC: true)
+                        self?.present(url: url, session: session, resumeAt: resume, forceVLC: true,
+                                      vlcReason: "Apple's player stopped with an error, so VLC took over.")
                     }
                 }
             }
@@ -358,6 +368,7 @@ final class PlaybackCoordinator: ObservableObject {
             let model = VLCPlayerModel(url: url, session: session, resumeAt: resumeAt,
                                        onProgress: onProgress, onPlayNext: onPlayNext)
             model.loadSidecar = { [weak self] file in await self?.localSubtitle(file, sourceID: item.sourceID) }
+            model.engineNote = vlcReason.map { "Playing with VLC: HDR and Dolby Vision show in standard range. \($0)" }
             model.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
             let host = UIHostingController(rootView: VLCPlayerScreen(model: model, title: item.title))
             host.view.backgroundColor = .black
@@ -398,6 +409,8 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     private var advanced = false
     private var ended = false
     var onEnded: ((Double, Double) -> Void)?
+    /// What makes this stream special ("Dolby Vision", "Dolby Atmos"…), shown briefly at the start.
+    var formatBadge: [String] = []
     /// Called (once) with the current position if the stream can't be played.
     var onFailed: ((Double) -> Void)?
     private var failedOver = false
@@ -620,6 +633,47 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         }
     }
 
+    /// "Dolby Vision · Dolby Atmos" at the top for a few seconds, plus a warning when the
+    /// phone won't show HDR right now (iOS turns HDR off in Low Power Mode).
+    private func showFormatBadge() {
+        guard !formatBadge.isEmpty else { return }
+        var text = formatBadge.joined(separator: " · ")
+        let isHDR = formatBadge.contains { $0.hasPrefix("Dolby Vision") || $0.hasPrefix("HDR") || $0 == "HLG" }
+        if isHDR && ProcessInfo.processInfo.isLowPowerModeEnabled {
+            text += "\nLow Power Mode is on, so iOS shows this in standard range."
+        } else if isHDR && !AVPlayer.eligibleForHDRPlayback {
+            text += "\nThis screen can't show HDR, so it plays in standard range."
+        }
+        let label = UILabel()
+        label.text = text
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+        label.textColor = .white
+        label.translatesAutoresizingMaskIntoConstraints = false
+        let pill = UIView()
+        pill.backgroundColor = UIColor.black.withAlphaComponent(0.6)
+        pill.layer.cornerRadius = 14
+        pill.isUserInteractionEnabled = false
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(label)
+        view.addSubview(pill)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: pill.topAnchor, constant: 8),
+            label.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -8),
+            label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 14),
+            label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -14),
+            pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            pill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 56),
+            pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -48),
+        ])
+        UIView.animate(withDuration: 0.5, delay: 6, options: [.allowUserInteraction]) {
+            pill.alpha = 0
+        } completion: { _ in
+            pill.removeFromSuperview()
+        }
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
@@ -704,6 +758,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             trackStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 56),
         ])
         updateTrackMenus()
+        showFormatBadge()
         let tap = UITapGestureRecognizer(target: self, action: #selector(revealTrackButtons))
         tap.cancelsTouchesInView = false
         tap.delegate = self
@@ -754,5 +809,12 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         endObserver = nil
         statusObserver = nil
         player?.pause()
+    }
+}
+
+private extension UIFont {
+    func withWeight(_ weight: UIFont.Weight) -> UIFont {
+        let descriptor = fontDescriptor.addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight]])
+        return UIFont(descriptor: descriptor, size: pointSize)
     }
 }
