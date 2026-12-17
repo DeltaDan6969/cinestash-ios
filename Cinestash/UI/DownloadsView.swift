@@ -32,6 +32,10 @@ struct DownloadsView: View {
                                     Text("Waiting…").font(.caption).foregroundStyle(.secondary)
                                 } else {
                                     ProgressView(value: downloads.progress[record.key] ?? 0).tint(.orange)
+                                    Text(downloads.transfers[record.key].map {
+                                        "\(Int(($0.fraction * 100).rounded(.down)))% · \($0.summary)"
+                                    } ?? "Starting…")
+                                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                                 }
                             }
                             Button { downloads.cancel(record.key) } label: {
@@ -165,11 +169,87 @@ struct DownloadBadge: View {
         case .done:
             Image(systemName: "arrow.down.circle.fill").foregroundStyle(.orange)
         case .downloading:
-            ProgressView(value: downloads.progress[key] ?? 0).progressViewStyle(.circular).controlSize(.mini).tint(.orange)
+            DownloadRing(fraction: downloads.progress[key] ?? 0).frame(width: 16, height: 16)
         case .queued:
             Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
         default:
             EmptyView()
+        }
+    }
+}
+
+/// A determinate progress ring (SwiftUI's circular ProgressView only spins on iOS).
+struct DownloadRing: View {
+    let fraction: Double
+    var lineWidth: CGFloat = 2.5
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.orange.opacity(0.25), lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: max(0.02, fraction))
+                .stroke(Color.orange, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.4), value: fraction)
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Downloading")
+        .accessibilityValue("\(Int(fraction * 100)) percent")
+    }
+}
+
+/// The download control on a movie's page: a button, live progress, or "Downloaded".
+struct DownloadStatusRow: View {
+    let item: LibraryItem
+    @EnvironmentObject private var downloads: DownloadManager
+
+    var body: some View {
+        let _ = downloads.revision
+        let key = item.key
+        switch downloads.state(of: key) {
+        case .downloading:
+            let transfer = downloads.transfers[key]
+            let fraction = downloads.progress[key] ?? 0
+            HStack(spacing: 12) {
+                ZStack {
+                    DownloadRing(fraction: fraction, lineWidth: 3.5)
+                    Text("\(Int((fraction * 100).rounded(.down)))%")
+                        .font(.system(size: 11, weight: .bold)).monospacedDigit()
+                }
+                .frame(width: 42, height: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Downloading").font(.subheadline.weight(.semibold))
+                    Text(transfer?.summary ?? "Starting…")
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    if let transfer {
+                        Text("\(ByteCountFormatter.string(fromByteCount: transfer.written, countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: transfer.expected, countStyle: .file))")
+                            .font(.caption2).foregroundStyle(.tertiary).monospacedDigit()
+                    }
+                }
+                Spacer()
+                Button { downloads.cancel(key) } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cancel download")
+            }
+            .padding(12)
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+        case .queued:
+            HStack(spacing: 8) {
+                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
+                Text("Waiting to download…").font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { downloads.cancel(key) }.font(.subheadline)
+            }
+        case .done:
+            Menu { DownloadMenu(items: [item]) } label: {
+                Label("Downloaded", systemImage: "arrow.down.circle.fill").font(.subheadline.weight(.semibold))
+            }
+        default:
+            Menu { DownloadMenu(items: [item]) } label: {
+                Label("Download", systemImage: "arrow.down.circle").font(.subheadline.weight(.semibold))
+            }
         }
     }
 }
