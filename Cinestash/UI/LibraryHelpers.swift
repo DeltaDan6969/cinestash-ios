@@ -232,3 +232,62 @@ struct FixMatchView: View {
         dismiss()
     }
 }
+
+extension Format {
+    static func size(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}
+
+/// The A–Z strip down the side of a title-sorted grid. Drag or tap a letter to jump.
+struct AlphabetIndex: View {
+    let letters: [String]
+    let onSelect: (String) -> Void
+    @State private var current: String?
+    @State private var accessibilityIndex = 0
+
+    private static let rowHeight: CGFloat = 16
+
+    /// "Éclair" → "E", "2001" → "#".
+    static func letter(for title: String) -> String {
+        let folded = title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        guard let first = folded.first, first.isLetter, first.isASCII else { return "#" }
+        return String(first).uppercased()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(letters, id: \.self) { letter in
+                Text(letter)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(letter == current ? Color.white : Color.orange)
+                    .frame(width: 20, height: Self.rowHeight)
+            }
+        }
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    let index = min(max(0, Int((value.location.y - 6) / Self.rowHeight)), letters.count - 1)
+                    guard letters.indices.contains(index), letters[index] != current else { return }
+                    current = letters[index]
+                    onSelect(letters[index])
+                }
+                .onEnded { _ in current = nil }
+        )
+        .sensoryFeedback(.selection, trigger: current)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Jump to letter")
+        .accessibilityValue(letters.indices.contains(accessibilityIndex) ? letters[accessibilityIndex] : "")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: accessibilityIndex = min(accessibilityIndex + 1, letters.count - 1)
+            case .decrement: accessibilityIndex = max(accessibilityIndex - 1, 0)
+            @unknown default: break
+            }
+            if letters.indices.contains(accessibilityIndex) { onSelect(letters[accessibilityIndex]) }
+        }
+    }
+}

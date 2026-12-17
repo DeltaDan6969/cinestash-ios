@@ -166,6 +166,8 @@ final class LibraryItem {
     var matchLocked: Bool?
     /// Subtitle files found next to the video (JSON-encoded [RemoteItem]).
     var subtitleData: Data?
+    /// Comma-separated names of the main cast, from TMDB (for search).
+    var cast: String?
 
     init(sourceID: UUID, folderID: UUID, file: RemoteItem, parsed: ParsedName) {
         self.key = ProgressKey.make(sourceID: sourceID, fileID: file.id)
@@ -315,7 +317,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 
 /// Orders for the Movies and TV Shows grids.
 enum GridSort: String, CaseIterable, Identifiable {
-    case title, dateAdded, releaseDate, rating
+    case title, dateAdded, releaseDate, rating, recentlyPlayed, runtime, size
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -323,6 +325,9 @@ enum GridSort: String, CaseIterable, Identifiable {
         case .dateAdded: return "Date Added"
         case .releaseDate: return "Release Date"
         case .rating: return "Rating"
+        case .recentlyPlayed: return "Recently Played"
+        case .runtime: return "Runtime"
+        case .size: return "File Size"
         }
     }
 }

@@ -24,6 +24,7 @@ struct CinestashApp: App {
         _lock = StateObject(wrappedValue: services.lock)
 
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        BackgroundRefresh.register()
     }
 
     var body: some Scene {
@@ -63,6 +64,7 @@ struct RootView: View {
                 AppServices.shared.sync.pull()
             case .background:
                 lock.lockIfEnabled()
+                BackgroundRefresh.schedule()
             default: break
             }
         }

@@ -7,30 +7,100 @@ struct SearchView: View {
     @Query private var progress: [PlaybackProgress]
     @EnvironmentObject private var playback: PlaybackCoordinator
     @State private var query = ""
+    @AppStorage("recentSearches") private var recentData = ""
 
     private func matches(_ text: String?) -> Bool {
         guard let text else { return false }
-        return text.localizedCaseInsensitiveContains(query)
+        return text.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// A four-digit year ("1999") or a decade ("90s", "1990s").
+    private var yearRange: ClosedRange<Int>? {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        if q.count == 4, let year = Int(q), (1900...2100).contains(year) { return year...year }
+        if q.hasSuffix("s"), let n = Int(q.dropLast()) {
+            if (1900...2090).contains(n), n % 10 == 0 { return n...(n + 9) }
+            if (0...90).contains(n), n % 10 == 0, q.count == 3 { let start = n >= 30 ? 1900 + n : 2000 + n; return start...(start + 9) }
+        }
+        return nil
+    }
+
+    private func matchesItem(_ item: LibraryItem, title: String?) -> Bool {
+        if let range = yearRange, let year = item.year ?? item.releaseDate.map({ Calendar.current.component(.year, from: $0) }) {
+            return range.contains(year)
+        }
+        return matches(title) || matches(item.genres) || matches(item.cast)
+    }
+
+    private var recents: [String] {
+        recentData.split(separator: "\n").map(String.init)
+    }
+
+    private func remember(_ text: String) {
+        let q = text.trimmingCharacters(in: .whitespaces)
+        guard q.count >= 2 else { return }
+        let list = [q] + recents.filter { $0.caseInsensitiveCompare(q) != .orderedSame }
+        recentData = list.prefix(8).joined(separator: "\n")
+    }
+
+    /// Who in the cast matched, for the result's second line.
+    private func castHit(_ item: LibraryItem) -> String? {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard yearRange == nil, q.count >= 3, !matches(item.title), !matches(item.showTitle) else { return nil }
+        return item.cast?.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { $0.localizedCaseInsensitiveContains(q) }
     }
 
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
         let watch = WatchIndex(progress)
-        let movies = q.isEmpty ? [] : items.filter { $0.kind == .movie && (matches($0.title) || matches($0.genres)) }
-            .sorted(by: .title)
+        let movies = q.isEmpty ? [] : items.filter { $0.kind == .movie && matchesItem($0, title: $0.title) }
+            .sorted(by: yearRange == nil ? GridSort.title : GridSort.releaseDate)
         let episodes = q.isEmpty ? [] : items.filter { $0.kind == .episode }
-        let shows = ShowGroup.groups(from: episodes.filter { matches($0.showTitle ?? $0.title) || matches($0.genres) })
+        let showHits = episodes.filter { matchesItem($0, title: $0.showTitle ?? $0.title) }
+        let castByShow = Dictionary(showHits.map { ($0.showGroupKey, castHit($0)) }, uniquingKeysWith: { a, _ in a })
+        let shows = ShowGroup.groups(from: showHits)
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        let episodeHits = episodes.filter { matches($0.episodeTitle) || matches($0.fileName) }.sortedByEpisode().prefix(30)
+        let episodeHits = yearRange != nil ? [] : episodes.filter { matches($0.episodeTitle) || matches($0.fileName) }.sortedByEpisode().prefix(30)
+        let libraryGenres = Dictionary(grouping: items.flatMap(\.genreList), by: { $0 })
+            .sorted { $0.value.count > $1.value.count }.prefix(12).map(\.key)
 
         NavigationStack {
             List {
+                if q.isEmpty {
+                    if !recents.isEmpty {
+                        Section {
+                            ForEach(recents, id: \.self) { recent in
+                                Button { query = recent } label: {
+                                    Label(recent, systemImage: "clock.arrow.circlepath").foregroundStyle(.primary)
+                                }
+                            }
+                        } header: {
+                            HStack {
+                                Text("Recent")
+                                Spacer()
+                                Button("Clear") { recentData = "" }.font(.caption.weight(.semibold)).textCase(nil)
+                            }
+                        }
+                    }
+                    if !libraryGenres.isEmpty {
+                        Section("Browse by Genre") {
+                            ForEach(libraryGenres, id: \.self) { genre in
+                                Button { query = genre; remember(genre) } label: {
+                                    Label(genre, systemImage: "tag").foregroundStyle(.primary)
+                                }
+                            }
+                        }
+                    }
+                }
                 if !movies.isEmpty {
                     Section("Movies") {
                         ForEach(movies) { item in
                             NavigationLink(value: item) {
-                                row(title: item.title, subtitle: item.infoLine, poster: item.posterPath, watched: watch.isWatched(item))
+                                row(title: item.title, subtitle: castHit(item).map { "With \($0)" } ?? item.infoLine,
+                                    poster: item.posterPath, watched: watch.isWatched(item))
                             }
+                            .simultaneousGesture(TapGesture().onEnded { remember(q) })
                         }
                     }
                 }
@@ -38,8 +108,11 @@ struct SearchView: View {
                     Section("TV Shows") {
                         ForEach(shows) { show in
                             NavigationLink(value: show) {
-                                row(title: show.title, subtitle: "\(show.episodeCount) episodes", poster: show.posterPath, watched: false)
+                                row(title: show.title,
+                                    subtitle: (castByShow[show.id] ?? nil).map { "With \($0)" } ?? "\(show.episodeCount) episodes",
+                                    poster: show.posterPath, watched: false)
                             }
+                            .simultaneousGesture(TapGesture().onEnded { remember(q) })
                         }
                     }
                 }
@@ -56,18 +129,46 @@ struct SearchView: View {
                 }
             }
             .overlay {
-                if q.isEmpty {
+                if q.isEmpty && recents.isEmpty && libraryGenres.isEmpty {
                     EmptyStateView(symbol: "magnifyingglass", title: "Search your library",
-                                   message: "Find movies, shows, episodes and genres.")
+                                   message: "Find movies, shows and episodes by title, actor, genre or year.")
                 } else if movies.isEmpty && shows.isEmpty && episodeHits.isEmpty {
                     ContentUnavailableView.search(text: q)
                 }
             }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies, shows, episodes")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Titles, actors, genres, years")
+            .onSubmit(of: .search) { remember(query) }
+            .searchSuggestions {
+                if !q.isEmpty && yearRange == nil {
+                    ForEach(suggestions(for: q), id: \.self) { name in
+                        Label(name, systemImage: "person").searchCompletion(name)
+                    }
+                }
+            }
             .navigationTitle("Search")
             .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0) }
             .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0) }
         }
+    }
+
+    /// Actor names in the library that start with (or contain) what's typed.
+    private func suggestions(for q: String) -> [String] {
+        guard q.count >= 2 else { return [] }
+        var seen = Set<String>()
+        var names: [String] = []
+        for item in items {
+            for raw in (item.cast ?? "").split(separator: ",") {
+                let name = raw.trimmingCharacters(in: .whitespaces)
+                guard !seen.contains(name), name.localizedCaseInsensitiveContains(q) else { continue }
+                seen.insert(name)
+                names.append(name)
+            }
+        }
+        let lower = q.lowercased()
+        return Array(names.sorted { a, b in
+            let pa = a.lowercased().hasPrefix(lower), pb = b.lowercased().hasPrefix(lower)
+            return pa != pb ? pa : a < b
+        }.prefix(5))
     }
 
     private func row(title: String, subtitle: String, poster: String?, watched: Bool) -> some View {

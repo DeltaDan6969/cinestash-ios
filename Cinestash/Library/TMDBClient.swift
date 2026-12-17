@@ -30,8 +30,16 @@ struct TMDBClient {
         let belongs_to_collection: CollectionRef?
         let credits: Credits?
     }
+    struct NextEpisode: Decodable, Hashable {
+        let air_date: String?
+        let season_number: Int?
+        let episode_number: Int?
+        let name: String?
+    }
     struct ShowDetails: Decodable {
         let id: Int
+        let status: String?
+        let next_episode_to_air: NextEpisode?
         let vote_average: Double?
         let genres: [Genre]?
         let overview: String?

@@ -27,7 +27,7 @@ struct MoviesView: View {
         return movies.filter { item in
             (!unwatchedOnly || !w.isWatched(item)) && (genre == nil || item.genreList.contains(genre!))
         }
-        .sorted(by: sort)
+        .sorted(by: sort, watch: w)
     }
 
     /// Collections with at least two of the user's movies.
@@ -43,7 +43,11 @@ struct MoviesView: View {
     }
 
     var body: some View {
+        let shown = filtered
+        let firstForLetter = sort == .title ? Dictionary(shown.map { (AlphabetIndex.letter(for: $0.title), $0.key) },
+                                                         uniquingKeysWith: { a, _ in a }) : [:]
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 LibraryStatusBanner(hasItems: !movies.isEmpty).padding(.top, 8)
                 if groupCollections && !collections.isEmpty && genre == nil && !unwatchedOnly {
@@ -70,16 +74,27 @@ struct MoviesView: View {
                     FilterSummary(genre: $genre, unwatchedOnly: $unwatchedOnly)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 14)], spacing: 18) {
-                    ForEach(filtered) { item in
+                    ForEach(shown) { item in
                         NavigationLink(value: item) {
                             PosterCard(title: item.title, subtitle: subtitle(item), posterPath: item.posterPath,
                                        progress: watch.inProgress(item)?.fraction, watched: watch.isWatched(item))
                         }
                         .buttonStyle(.plain)
                         .contextMenu { WatchedMenu(items: [item], watched: watch.isWatched(item)) }
+                        .id(item.key)
                     }
                 }
                 .padding()
+                .padding(.trailing, firstForLetter.count > 1 ? 16 : 0)
+            }
+            .overlay(alignment: .trailing) {
+                if firstForLetter.count > 1 && shown.count > 24 {
+                    AlphabetIndex(letters: firstForLetter.keys.sorted { a, b in a == "#" ? false : (b == "#" ? true : a < b) }) { letter in
+                        if let key = firstForLetter[letter] { proxy.scrollTo(key, anchor: .top) }
+                    }
+                    .padding(.trailing, 2)
+                }
+            }
             }
             .overlay {
                 if movies.isEmpty {
@@ -106,18 +121,27 @@ struct MoviesView: View {
         switch sort {
         case .rating: return item.rating.map { "★ " + Format.rating($0) } ?? item.year.map(String.init)
         case .releaseDate: return item.releaseDate?.formatted(.dateTime.month(.abbreviated).year()) ?? item.year.map(String.init)
+        case .runtime: return item.runtime.map { Format.runtime(minutes: $0) } ?? item.year.map(String.init)
+        case .size: return item.size > 0 ? Format.size(item.size) : item.year.map(String.init)
+        case .recentlyPlayed:
+            return watch.progress(item).map { $0.updatedAt.formatted(.relative(presentation: .named)) } ?? item.year.map(String.init)
         default: return item.year.map(String.init)
         }
     }
 }
 
 extension Array where Element == LibraryItem {
-    func sorted(by sort: GridSort) -> [LibraryItem] {
+    func sorted(by sort: GridSort, watch: WatchIndex? = nil) -> [LibraryItem] {
         switch sort {
         case .title: return sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         case .dateAdded: return sorted { $0.addedAt > $1.addedAt }
         case .releaseDate: return sorted { $0.releaseSortDate > $1.releaseSortDate }
         case .rating: return sorted { ($0.rating ?? -1) > ($1.rating ?? -1) }
+        case .runtime: return sorted { ($0.runtime ?? -1) > ($1.runtime ?? -1) }
+        case .size: return sorted { $0.size > $1.size }
+        case .recentlyPlayed:
+            let played = { (item: LibraryItem) in watch?.progress(item)?.updatedAt ?? .distantPast }
+            return sorted { played($0) > played($1) }
         }
     }
 }
