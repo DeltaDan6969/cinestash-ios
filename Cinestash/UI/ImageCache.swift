@@ -5,8 +5,7 @@ import UIKit
 actor ImageCache {
     static let shared = ImageCache()
 
-    // NSCache is thread-safe, so lookups can skip the actor.
-    nonisolated(unsafe) private let memory = NSCache<NSURL, UIImage>()
+    nonisolated private let memory = MemoryCache()
     private var inFlight: [URL: Task<UIImage?, Never>] = [:]
     private let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -14,8 +13,6 @@ actor ImageCache {
         config.requestCachePolicy = .returnCacheDataElseLoad
         return URLSession(configuration: config)
     }()
-
-    init() { memory.countLimit = 400 }
 
     nonisolated func cached(_ url: URL) -> UIImage? { memory.object(forKey: url as NSURL) }
 
@@ -33,6 +30,17 @@ actor ImageCache {
         if let image { memory.setObject(image, forKey: url as NSURL) }
         return image
     }
+}
+
+/// NSCache is thread-safe, so lookups can skip the actor and return instantly.
+final class MemoryCache: @unchecked Sendable {
+    private let cache: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 400
+        return cache
+    }()
+    func object(forKey key: NSURL) -> UIImage? { cache.object(forKey: key) }
+    func setObject(_ image: UIImage, forKey key: NSURL) { cache.setObject(image, forKey: key) }
 }
 
 /// A gently pulsing placeholder shown while artwork loads.
