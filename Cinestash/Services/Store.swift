@@ -23,6 +23,15 @@ final class Store: ObservableObject {
     @Published private(set) var isEligibleForTrial = true
     @Published private(set) var isPurchasing = false
     @Published var message: String?
+    /// True for TestFlight and Xcode builds (never for App Store downloads).
+    @Published private(set) var isTestBuild = false
+    /// Tester-only switch that unlocks Pro without buying (ignored in App Store builds).
+    @Published var testerUnlock = UserDefaults.standard.bool(forKey: "testerUnlockPro") {
+        didSet {
+            UserDefaults.standard.set(testerUnlock, forKey: "testerUnlockPro")
+            Task { await refresh() }
+        }
+    }
 
     private var updates: Task<Void, Never>?
 
@@ -33,7 +42,20 @@ final class Store: ObservableObject {
                 await self?.refresh()
             }
         }
-        Task { await load() }
+        Task {
+            await detectTestBuild()
+            await load()
+        }
+    }
+
+    private func detectTestBuild() async {
+        #if DEBUG
+        isTestBuild = true
+        #else
+        if case .verified(let transaction) = try? await AppTransaction.shared {
+            isTestBuild = transaction.environment == .sandbox || transaction.environment == .xcode
+        }
+        #endif
     }
 
     func load() async {
@@ -57,6 +79,7 @@ final class Store: ObservableObject {
                 active = true
             }
         }
+        if isTestBuild && testerUnlock { active = true }
         if isPro != active { isPro = active }
     }
 
