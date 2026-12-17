@@ -28,6 +28,24 @@ final class LocalStreamProxy {
     private var lanListener: NWListener?
     private var lanPort: UInt16 = 0
     private var lanTokens: Set<String> = []
+    /// Recent requests per repackaged stream ("GET seg0.m4s 200"), shown when Apple's player fails.
+    private var remuxRequests: [String: [String]] = [:]
+
+    /// What Apple's player asked for on a repackaged stream, and what it got back.
+    func requestLog(for url: URL) -> [String] {
+        let parts = url.path.split(separator: "/")
+        guard parts.count >= 2, parts[0] == "hls" else { return [] }
+        return lock.withLock { remuxRequests[String(parts[1])] ?? [] }
+    }
+
+    private func logRemux(_ token: String, _ entry: String) {
+        lock.withLock {
+            var list = remuxRequests[token] ?? []
+            list.append(entry)
+            if list.count > 8 { list.removeFirst(list.count - 8) }
+            remuxRequests[token] = list
+        }
+    }
 
     /// Returns a local URL that serves `request`'s bytes.
     func localURL(for request: PlaybackRequest) async throws -> URL {
@@ -225,7 +243,10 @@ final class LocalStreamProxy {
         }
 
         if pathParts.count == 3, pathParts[0] == "hls", method == "GET" || method == "HEAD" {
-            return handleRemux(token: String(pathParts[1]), file: String(pathParts[2]), headOnly: method == "HEAD", on: connection)
+            let range = lines.dropFirst().first { $0.lowercased().hasPrefix("range:") }
+                .map { String($0.dropFirst(6)).trimmingCharacters(in: .whitespaces) }
+            return handleRemux(token: String(pathParts[1]), file: String(pathParts[2]), method: method,
+                               range: range, on: connection)
         }
 
         guard method == "GET" || method == "HEAD", pathParts.count >= 2, pathParts[0] == "stream" else {
@@ -273,24 +294,53 @@ final class LocalStreamProxy {
         }
     }
 
-    private func handleRemux(token: String, file: String, headOnly: Bool, on connection: NWConnection) {
+    private func handleRemux(token: String, file: String, method: String, range: String?, on connection: NWConnection) {
         let remux = lock.withLock { remuxes.first { $0.token == token }?.session }
-        guard let remux else { return send(connection, ProxyResponse.head(status: 404, contentLength: 0)) }
+        let label = "\(method) \(file)" + (range.map { " (\($0))" } ?? "")
+        guard let remux else {
+            logRemux(token, label + " → 404 (stream closed)")
+            return send(connection, ProxyResponse.head(status: 404, contentLength: 0))
+        }
         Task {
             do {
                 let (body, type) = try await remux.response(for: file)
-                var head = "HTTP/1.1 200 OK\r\nContent-Length: \(body.count)\r\nContent-Type: \(type)\r\n"
+                // Answer byte-range requests with just the part asked for.
+                var status = "200 OK"
+                var slice = body
+                var extra = ""
+                if let range, let bounds = Self.parseRange(range, total: body.count) {
+                    status = "206 Partial Content"
+                    slice = body.subdata(in: bounds.0 ..< bounds.1 + 1)
+                    extra = "Content-Range: bytes \(bounds.0)-\(bounds.1)/\(body.count)\r\n"
+                }
+                var head = "HTTP/1.1 \(status)\r\nContent-Length: \(slice.count)\r\nContent-Type: \(type)\r\n" + extra
                 // Chromecasts fetch playlists and segments from a web page, which needs CORS.
-                head += "Access-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+                head += "Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+                self.logRemux(token, label + " → \(status.prefix(3)) \(slice.count) bytes")
                 var payload = Data(head.utf8)
-                if !headOnly { payload.append(body) }
+                if method != "HEAD" { payload.append(slice) }
                 connection.send(content: payload, isComplete: true, completion: .contentProcessed { _ in
                     connection.cancel()
                 })
             } catch {
+                self.logRemux(token, label + " → 502 \(error.localizedDescription)")
                 self.send(connection, ProxyResponse.head(status: 502, contentLength: 0))
             }
         }
+    }
+
+    /// "bytes=100-199" / "bytes=100-" / "bytes=-50" → inclusive offsets within `total`.
+    static func parseRange(_ header: String, total: Int) -> (Int, Int)? {
+        guard header.hasPrefix("bytes="), total > 0 else { return nil }
+        let spec = header.dropFirst(6).split(separator: ",").first.map(String.init) ?? ""
+        let parts = spec.split(separator: "-", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2 else { return nil }
+        if parts[0].isEmpty, let suffix = Int(parts[1]), suffix > 0 {
+            return (max(0, total - suffix), total - 1)
+        }
+        guard let start = Int(parts[0]), start < total else { return nil }
+        let end = Int(parts[1]).map { min($0, total - 1) } ?? total - 1
+        return end >= start ? (start, end) : nil
     }
 
     private func handleOAuth(name: String, target: String, on connection: NWConnection) {

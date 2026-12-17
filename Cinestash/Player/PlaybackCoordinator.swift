@@ -706,7 +706,13 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         if let event = player?.currentItem?.errorLog()?.events.last {
             var log = "\(event.errorDomain) \(event.errorStatusCode)"
             if let comment = event.errorComment, !comment.isEmpty { log += " \(comment)" }
+            if let uri = event.uri { log += " at \(uri)" }
             parts.append(log)
+        }
+        if let url = (player?.currentItem?.asset as? AVURLAsset)?.url {
+            let requests = LocalStreamProxy.shared.requestLog(for: url)
+            parts.append(requests.isEmpty ? "Requests: none reached Cinestash (\(url.absoluteString))"
+                                          : "Requests: " + requests.joined(separator: "; "))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
