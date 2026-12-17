@@ -12,6 +12,7 @@ struct HomeView: View {
     private var sort: LibrarySort { LibrarySort(rawValue: sortRaw) ?? .dateAdded }
 
     @State private var showSettings = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var continueWatching: [PlaybackProgress] {
         Array(progress.filter { $0.isInProgress && !$0.isWatched }.prefix(20))
@@ -126,7 +127,7 @@ struct HomeView: View {
         let hasHero = !featured.isEmpty
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 30) {
+                VStack(alignment: .leading, spacing: isRegular ? 26 : 30) {
                     if hasHero {
                         HeroBanner(items: featured, reasons: featuredReasons, progress: WatchIndex(progress))
                     }
@@ -168,7 +169,7 @@ struct HomeView: View {
                             ForEach(newMovies) { item in
                                 NavigationLink(value: item) {
                                     PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
-                                        .frame(width: Self.posterWidth)
+                                        .frame(width: posterWidth)
                                 }
                             }
                         }
@@ -178,7 +179,7 @@ struct HomeView: View {
                             ForEach(newShows) { show in
                                 NavigationLink(value: show) {
                                     PosterCard(title: show.title, subtitle: "\(show.episodeCount) episodes", posterPath: show.posterPath)
-                                        .frame(width: Self.posterWidth)
+                                        .frame(width: posterWidth)
                                 }
                             }
                         }
@@ -190,7 +191,7 @@ struct HomeView: View {
                                     PosterCard(title: item.title,
                                                subtitle: item.rating.map { "★ " + Format.rating($0) },
                                                posterPath: item.posterPath)
-                                        .frame(width: Self.posterWidth)
+                                        .frame(width: posterWidth)
                                 }
                             }
                         }
@@ -249,6 +250,10 @@ struct HomeView: View {
     }
 
     static let posterWidth: CGFloat = 124
+    private var isRegular: Bool { sizeClass == .regular }
+    /// Slightly bigger posters on iPad; the wider screen still fits many more per row.
+    private var posterWidth: CGFloat { isRegular ? 138 : Self.posterWidth }
+    private var edge: CGFloat { isRegular ? 32 : 20 }
 
     @ViewBuilder
     private func watchedCard(_ entry: WatchedEntry) -> some View {
@@ -257,17 +262,17 @@ struct HomeView: View {
         case .movie(let item):
             NavigationLink(value: item) {
                 PosterCard(title: item.title, subtitle: watchedSubtitle(p), posterPath: item.posterPath ?? p.artworkPath)
-                    .frame(width: Self.posterWidth)
+                    .frame(width: posterWidth)
             }
         case .show(let show):
             NavigationLink(value: show) {
                 PosterCard(title: show.title, subtitle: p.subtitle ?? watchedSubtitle(p), posterPath: show.posterPath ?? p.artworkPath)
-                    .frame(width: Self.posterWidth)
+                    .frame(width: posterWidth)
             }
         case .file:
             Button { play(p) } label: {
                 PosterCard(title: p.title, subtitle: watchedSubtitle(p), posterPath: p.artworkPath)
-                    .frame(width: Self.posterWidth)
+                    .frame(width: posterWidth)
             }
         }
     }
@@ -293,11 +298,11 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title)
                 .font(.title3.weight(.bold))
-                .padding(.horizontal, 20)
+                .padding(.horizontal, edge)
                 .accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) { content() }
-                    .padding(.horizontal, 20)
+                LazyHStack(alignment: .top, spacing: isRegular ? 18 : 14) { content() }
+                    .padding(.horizontal, edge)
                     .scrollTargetLayout()
             }
             .scrollTargetBehavior(.viewAligned)
@@ -413,10 +418,14 @@ struct HeroBanner: View {
     let reasons: [String: String]
     let progress: WatchIndex
     @EnvironmentObject private var playback: PlaybackCoordinator
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var page = 0
     @State private var tick = 0
 
     static let height: CGFloat = 580
+    /// iPad: a shorter banner, so the shelves below start on the first screen.
+    static let regularHeight: CGFloat = 420
+    private var isRegular: Bool { sizeClass == .regular }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -439,7 +448,7 @@ struct HeroBanner: View {
                 .accessibilityHidden(true)
             }
         }
-        .frame(height: Self.height)
+        .frame(height: isRegular ? Self.regularHeight : Self.height)
         .sensoryFeedback(.impact, trigger: tick)
         .task(id: items.count) {
             // Auto-advance every 8 seconds.
@@ -475,7 +484,7 @@ struct HeroBanner: View {
                         .foregroundStyle(.orange)
                 }
                 Text(item.kind == .episode ? (item.showTitle ?? item.title) : item.title)
-                    .font(.system(size: 36, weight: .heavy))
+                    .font(.system(size: isRegular ? 40 : 36, weight: .heavy))
                     .lineLimit(2).minimumScaleFactor(0.7)
                     .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
                 Text(item.kind == .episode ? item.displayTitle : metaLine(item))
@@ -497,16 +506,18 @@ struct HeroBanner: View {
                         Label(resume == nil ? "Play" : "Resume", systemImage: "play.fill")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
+                            .padding(.vertical, isRegular ? 11 : 14)
                             .foregroundStyle(.black)
                             .background(Color.orange, in: Capsule())
                     }
                     secondaryButton(item)
                 }
+                .frame(maxWidth: isRegular ? 400 : .infinity)
                 .padding(.top, 6)
             }
+            .frame(maxWidth: isRegular ? 560 : .infinity, alignment: .leading)
             .foregroundStyle(.white)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, isRegular ? 32 : 20)
             .padding(.bottom, items.count > 1 ? 30 : 16)
         }
     }
@@ -517,7 +528,7 @@ struct HeroBanner: View {
         let content = Label(label.0, systemImage: label.1)
             .font(.headline)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
+            .padding(.vertical, isRegular ? 11 : 14)
             .foregroundStyle(.white)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(.white.opacity(0.15)))
