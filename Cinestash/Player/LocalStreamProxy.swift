@@ -170,7 +170,12 @@ final class LocalStreamProxy {
                 StreamForwarder(connection: connection, contentType: route.contentType,
                                 fixedHead: nil, transform: nil).start(request)
             } catch {
-                self.send(connection, ProxyResponse.head(status: 502, contentLength: 0))
+                var head = ProxyResponse.head(status: 502, contentLength: 0)
+                if let mega = error as? MegaError, mega.code == -17 {
+                    // Transfer quota exceeded: report it like MEGA's own HTTP 509.
+                    head = head.replacingOccurrences(of: "\r\n\r\n", with: "\r\nX-Upstream-Status: 509\r\n\r\n")
+                }
+                self.send(connection, head)
             }
         }
     }
@@ -256,7 +261,10 @@ private final class StreamForwarder: NSObject, URLSessionDataDelegate {
         if let fixedHead {
             guard (200..<300).contains(http.statusCode) else {
                 // Upstream refused (expired link, quota exceeded…): tell the player.
-                connection.send(content: Data(ProxyResponse.head(status: 502, contentLength: 0).utf8), isComplete: true,
+                // Pass the cloud's status on so downloads can explain the failure.
+                let refusal = ProxyResponse.head(status: 502, contentLength: 0)
+                    .replacingOccurrences(of: "\r\n\r\n", with: "\r\nX-Upstream-Status: \(http.statusCode)\r\n\r\n")
+                connection.send(content: Data(refusal.utf8), isComplete: true,
                                 completion: .contentProcessed { [connection] _ in connection.cancel() })
                 completionHandler(.cancel)
                 return
