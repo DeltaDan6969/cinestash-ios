@@ -97,6 +97,13 @@ struct ContinueWatchingView: View {
 }
 
 @main
+struct CinestashWidgets: WidgetBundle {
+    var body: some Widget {
+        CinestashWidget()
+        DownloadLiveActivity()
+    }
+}
+
 struct CinestashWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "ContinueWatching", provider: ContinueProvider()) { entry in

@@ -6,8 +6,12 @@ struct DownloadsView: View {
     @EnvironmentObject private var playback: PlaybackCoordinator
     @Query(sort: \DownloadRecord.createdAt, order: .reverse) private var records: [DownloadRecord]
     @State private var confirmDeleteAll = false
+    @AppStorage(SettingsKeys.autoDeleteWatched) private var autoDeleteWatched = false
+    @AppStorage(SettingsKeys.downloadLimitGB) private var limitGB = 0
 
-    private var active: [DownloadRecord] { records.filter { $0.state == .downloading || $0.state == .queued } }
+    private var active: [DownloadRecord] {
+        records.filter { $0.state == .downloading || $0.state == .queued || $0.state == .paused }
+    }
     private var done: [DownloadRecord] { records.filter { $0.state == .done } }
     private var failed: [DownloadRecord] { records.filter { $0.state == .failed } }
 
@@ -18,8 +22,15 @@ struct DownloadsView: View {
                 let free = ByteCountFormatter.string(fromByteCount: downloads.freeBytes, countStyle: .file)
                 LabeledContent("Used by downloads", value: used)
                 LabeledContent("Free on this device", value: free)
+                Picker("Storage Limit", selection: $limitGB) {
+                    Text("No Limit").tag(0)
+                    ForEach([10, 25, 50, 100, 200], id: \.self) { Text("\($0) GB").tag($0) }
+                }
+                Toggle("Delete After Watching", isOn: $autoDeleteWatched)
+                    .onChange(of: autoDeleteWatched) { _, on in if on { downloads.removeAllWatched() } }
             } footer: {
-                Text("Downloaded videos play without internet. Downloads continue briefly in the background and resume when you open Cinestash again.")
+                Text("Downloaded videos play without internet. Downloads continue briefly in the background and resume when you open Cinestash again. "
+                     + "With Delete After Watching on, a download is removed once you finish it.")
             }
             if !active.isEmpty {
                 Section("Downloading") {
@@ -30,6 +41,11 @@ struct DownloadsView: View {
                                 title(record)
                                 if record.state == .queued {
                                     Text("Waiting…").font(.caption).foregroundStyle(.secondary)
+                                } else if record.state == .paused {
+                                    ProgressView(value: record.expectedBytes > 0 ? Double(record.bytes) / Double(record.expectedBytes) : 0)
+                                        .tint(.secondary)
+                                    Text("Paused · \(ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: record.expectedBytes, countStyle: .file))")
+                                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                                 } else {
                                     ProgressView(value: downloads.progress[record.key] ?? 0).tint(.orange)
                                     Text(downloads.transfers[record.key].map {
@@ -38,6 +54,14 @@ struct DownloadsView: View {
                                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                                 }
                             }
+                            Button {
+                                if record.state == .paused { downloads.resume(record.key) } else { downloads.pause(record.key) }
+                            } label: {
+                                Image(systemName: record.state == .paused ? "play.circle.fill" : "pause.circle.fill")
+                                    .font(.title3).foregroundStyle(.orange)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(record.state == .paused ? "Resume download" : "Pause download")
                             Button { downloads.cancel(record.key) } label: {
                                 Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
                             }
@@ -100,7 +124,16 @@ struct DownloadsView: View {
         .toolbar {
             if !records.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Delete All", role: .destructive) { confirmDeleteAll = true }
+                    Menu {
+                        if active.contains(where: { $0.state != .paused }) {
+                            Button("Pause All", systemImage: "pause.circle") { downloads.pauseAll() }
+                        }
+                        if active.contains(where: { $0.state == .paused }) {
+                            Button("Resume All", systemImage: "play.circle") { downloads.resumeAll() }
+                        }
+                        Button("Delete All", systemImage: "trash", role: .destructive) { confirmDeleteAll = true }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                    .accessibilityLabel("More")
                 }
             }
         }
@@ -144,6 +177,10 @@ struct DownloadMenu: View {
             case .done:
                 Button("Remove Download", systemImage: "trash") { downloads.delete(items[0].key) }
             case .downloading, .queued:
+                Button("Pause Download", systemImage: "pause.circle") { downloads.pause(items[0].key) }
+                Button("Cancel Download", systemImage: "xmark.circle") { downloads.cancel(items[0].key) }
+            case .paused:
+                Button("Resume Download", systemImage: "play.circle") { downloads.resume(items[0].key) }
                 Button("Cancel Download", systemImage: "xmark.circle") { downloads.cancel(items[0].key) }
             case .failed:
                 Button("Retry Download", systemImage: "arrow.clockwise") {
@@ -172,6 +209,8 @@ struct DownloadBadge: View {
             DownloadRing(fraction: downloads.progress[key] ?? 0).frame(width: 16, height: 16)
         case .queued:
             Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
+        case .paused:
+            Image(systemName: "pause.circle").foregroundStyle(.secondary)
         default:
             EmptyView()
         }
@@ -227,6 +266,11 @@ struct DownloadStatusRow: View {
                     }
                 }
                 Spacer()
+                Button { downloads.pause(key) } label: {
+                    Image(systemName: "pause.circle.fill").font(.title2).foregroundStyle(.orange)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Pause download")
                 Button { downloads.cancel(key) } label: {
                     Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary)
                 }
@@ -235,6 +279,14 @@ struct DownloadStatusRow: View {
             }
             .padding(12)
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+        case .paused:
+            HStack(spacing: 8) {
+                Image(systemName: "pause.circle.fill").foregroundStyle(.secondary)
+                Text("Download paused").font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+                Button("Resume") { downloads.resume(key) }.font(.subheadline.weight(.semibold))
+                Button("Cancel", role: .destructive) { downloads.cancel(key) }.font(.subheadline)
+            }
         case .queued:
             HStack(spacing: 8) {
                 Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)

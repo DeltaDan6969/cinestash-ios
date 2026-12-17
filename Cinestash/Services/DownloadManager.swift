@@ -73,7 +73,7 @@ final class DownloadManager: ObservableObject {
     func download(_ items: [LibraryItem]) {
         for item in items {
             if let existing = record(item.key) {
-                guard existing.state == .failed else { continue }
+                guard existing.state == .failed || existing.state == .paused else { continue }
                 existing.state = .queued
                 existing.errorMessage = nil
             } else {
@@ -83,6 +83,64 @@ final class DownloadManager: ObservableObject {
         try? context.save()
         revision += 1
         startQueued()
+    }
+
+    /// Stops a download but keeps what's been fetched, to carry on later.
+    func pause(_ key: String) {
+        guard let record = record(key), record.state == .downloading || record.state == .queued else { return }
+        jobs[key]?.cancel()
+        jobs[key] = nil
+        progress[key] = nil
+        transfers[key] = nil
+        record.state = .paused
+        try? context.save()
+        revision += 1
+        endBackgroundTimeIfIdle()
+        startQueued()
+        updateLiveActivity(force: true)
+    }
+
+    func resume(_ key: String) {
+        guard let record = record(key), record.state == .paused || record.state == .failed else { return }
+        record.state = .queued
+        record.errorMessage = nil
+        try? context.save()
+        revision += 1
+        startQueued()
+    }
+
+    var hasActiveDownloads: Bool { !jobs.isEmpty }
+
+    func pauseAll() {
+        let records = (try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []
+        for record in records where record.state == .downloading || record.state == .queued { pause(record.key) }
+    }
+
+    func resumeAll() {
+        let records = (try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []
+        for record in records where record.state == .paused { record.state = .queued; record.errorMessage = nil }
+        try? context.save()
+        revision += 1
+        startQueued()
+    }
+
+    /// Removes downloads of things that have been watched (when the setting is on).
+    func removeWatched(keys: [String]) {
+        guard UserDefaults.standard.bool(forKey: SettingsKeys.autoDeleteWatched) else { return }
+        for key in keys where state(of: key) == .done { delete(key) }
+    }
+
+    /// After playback ends: removes the download if it now counts as watched.
+    func removeIfWatched(_ key: String) {
+        let progress = try? context.fetch(FetchDescriptor<PlaybackProgress>(predicate: #Predicate<PlaybackProgress> { $0.key == key })).first
+        if progress?.isWatched == true { removeWatched(keys: [key]) }
+    }
+
+    /// Run at launch: clears out downloads already watched.
+    func removeAllWatched() {
+        guard UserDefaults.standard.bool(forKey: SettingsKeys.autoDeleteWatched) else { return }
+        let watched = ((try? context.fetch(FetchDescriptor<PlaybackProgress>())) ?? []).filter(\.isWatched).map(\.key)
+        removeWatched(keys: watched)
     }
 
     func cancel(_ key: String) {
@@ -133,11 +191,36 @@ final class DownloadManager: ObservableObject {
         let records = (try? context.fetch(FetchDescriptor<DownloadRecord>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
         var running = jobs.count
         for record in records where record.state == .queued && running < 2 {
+            if let problem = spaceProblem(for: record) {
+                record.state = .failed
+                record.errorMessage = problem
+                revision += 1
+                continue
+            }
             running += 1
             record.state = .downloading
             start(record)
         }
         try? context.save()
+        updateLiveActivity(force: true)
+    }
+
+    /// Why a download can't start for lack of room, if it can't.
+    private func spaceProblem(for record: DownloadRecord) -> String? {
+        let needed = max(0, record.expectedBytes - record.bytes)
+        let limitGB = UserDefaults.standard.integer(forKey: SettingsKeys.downloadLimitGB)
+        if limitGB > 0 {
+            let limit = Int64(limitGB) * 1_000_000_000
+            let inUse = usedBytes
+            if inUse + needed > limit {
+                return "Downloads would go over your \(limitGB) GB limit. Delete some downloads or raise the limit in Settings."
+            }
+        }
+        let free = freeBytes
+        if free > 0 && needed + 1_000_000_000 > free {
+            return "Not enough free space on this device (\(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) needed)."
+        }
+        return nil
     }
 
     private func start(_ record: DownloadRecord) {
@@ -194,6 +277,13 @@ final class DownloadManager: ObservableObject {
         let onDisk = Int64(try handle.seekToEnd())
         var done = min(onDisk, record(key)?.bytes ?? 0, total)
         try handle.truncate(atOffset: UInt64(done))
+        // When paused or interrupted, remember exactly how far it got.
+        defer {
+            if let record = record(key), record.state != .done, done > record.bytes {
+                record.bytes = done
+                try? context.save()
+            }
+        }
 
         let pieceSize: Int64 = 16 * 1024 * 1024
         let parallel = 6
@@ -321,6 +411,31 @@ final class DownloadManager: ObservableObject {
         }
         transfers[key] = Transfer(written: written, expected: total, bytesPerSecond: max(0, speed), updatedAt: now)
         progress[key] = min(1, Double(written) / Double(total))
+        updateLiveActivity()
+    }
+
+    // MARK: Live Activity
+
+    private var lastActivityUpdate = Date.distantPast
+
+    /// Shows the running download on the Lock Screen and in the Dynamic Island.
+    private func updateLiveActivity(force: Bool = false) {
+        guard force || Date().timeIntervalSince(lastActivityUpdate) >= 2 else { return }
+        lastActivityUpdate = Date()
+        let records = (try? context.fetch(FetchDescriptor<DownloadRecord>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        let running = records.filter { $0.state == .downloading }
+        let waiting = records.filter { $0.state == .queued }.count
+        guard let current = running.first(where: { transfers[$0.key] != nil }) ?? running.first else {
+            DownloadActivityController.shared.end()
+            return
+        }
+        let transfer = transfers[current.key]
+        let state = DownloadActivityState(
+            title: current.title, subtitle: current.subtitle,
+            fraction: transfer?.fraction ?? 0,
+            detail: transfer?.summary ?? "Starting…",
+            othersCount: running.count - 1 + waiting)
+        DownloadActivityController.shared.show(state)
     }
 
     nonisolated static func partialName(for key: String) -> String {

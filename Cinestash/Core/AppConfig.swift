@@ -55,5 +55,8 @@ enum SettingsKeys {
     static let iCloudSync = "iCloudSync"
     static let appLock = "appLock"
     static let notifyNewVideos = "notifyNewVideos"
+    static let autoDeleteWatched = "autoDeleteWatched"
+    /// Most space downloads may use, in GB (0 = no limit).
+    static let downloadLimitGB = "downloadLimitGB"
     static let backgroundRefresh = "backgroundRefresh"
 }
