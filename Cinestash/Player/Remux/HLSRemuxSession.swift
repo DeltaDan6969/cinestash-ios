@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 
 /// Reads byte ranges over HTTP (the local stream proxy or a direct cloud URL).
 struct HTTPByteSource: RemuxByteSource {
@@ -161,6 +162,23 @@ struct RemuxTrackChoice: Identifiable, Hashable {
 }
 
 /// Remembers each file's track list and index so it opens instantly next time.
+extension RemuxPlan {
+    /// The main playlist's stream line (codecs, range, size) and whether Apple says this
+    /// device can play those codecs, for the note shown when Apple's player gives up.
+    var playlistSummary: String {
+        let line = masterPlaylist.split(separator: "\n").first { $0.hasPrefix("#EXT-X-STREAM-INF:") }
+            .map { String($0.dropFirst("#EXT-X-STREAM-INF:".count)) } ?? "none"
+        var summary = "Playlist: \(line)"
+        if let start = line.range(of: "CODECS=\""),
+           let end = line[start.upperBound...].firstIndex(of: "\"") {
+            let codecs = String(line[start.upperBound ..< end])
+            let playable = AVURLAsset.isPlayableExtendedMIMEType("video/mp4; codecs=\"\(codecs)\"")
+            summary += " · Apple says these codecs \(playable ? "are" : "are NOT") playable here"
+        }
+        return summary
+    }
+}
+
 enum RemuxCache {
     struct Entry: Codable {
         var header: MKVHeader
