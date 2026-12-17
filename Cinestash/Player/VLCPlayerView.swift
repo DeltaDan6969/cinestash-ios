@@ -508,7 +508,8 @@ struct VLCPlayerScreen: View {
                     }
                     .transition(.opacity)
                     .task {
-                        try? await Task.sleep(nanoseconds: 9_000_000_000)
+                        // Long enough to read (or screenshot) the details; tap to hide sooner.
+                        try? await Task.sleep(nanoseconds: 20_000_000_000)
                         withAnimation { showEngineNote = false }
                     }
                 }

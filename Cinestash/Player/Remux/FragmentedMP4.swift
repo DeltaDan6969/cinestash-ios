@@ -44,6 +44,9 @@ struct RemuxVideoConfig {
     let timescale: UInt32
     /// Duration of one frame in `timescale` units (0 when unknown).
     let frameDuration: Int64
+    /// Drop Dolby Vision enhancement-layer and metadata NAL units (types 62 and 63), leaving
+    /// plain HDR10. Used for dual-layer profile 7, which Apple devices can't decode.
+    var stripDolbyVisionNALs = false
 }
 
 /// One sample ready to be written into a fragment.
