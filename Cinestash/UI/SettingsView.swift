@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.enginePreference) private var engine = EnginePreference.automatic.rawValue
     @AppStorage(SettingsKeys.autoPlayNext) private var autoPlayNext = true
     @AppStorage(SettingsKeys.appleRemux) private var appleRemux = true
+    @AppStorage(SettingsKeys.hdrFullBrightness) private var hdrFullBrightness = true
     @State private var showPlaybackInfo = false
     @AppStorage(SettingsKeys.skipIntroSeconds) private var skipIntro = 85.0
     @AppStorage(SettingsKeys.openSubtitlesKey) private var openSubtitlesKey = ""
@@ -81,6 +82,13 @@ struct SettingsView: View {
                     }
                     Toggle("Dolby Vision & Atmos for MKV", isOn: $appleRemux)
                         .disabled(engine != EnginePreference.automatic.rawValue)
+                    Toggle(isOn: $hdrFullBrightness) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Full Brightness for HDR")
+                            Text("Turns the screen up while HDR or Dolby Vision plays, then puts it back.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
                     Toggle("Play Next Episode Automatically", isOn: $autoPlayNext)
                     Stepper("Skip Intro jumps \(Int(skipIntro))s", value: $skipIntro, in: 30...180, step: 5)
                 } header: {
