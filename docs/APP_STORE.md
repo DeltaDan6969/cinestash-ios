@@ -52,7 +52,7 @@ PRIVATE BY DESIGN
 No accounts, no ads, no tracking. Your library and watch history stay on your devices.
 
 CINESTASH PRO
-Start with a free 7-day trial, then £0.99 a month. Pro unlocks downloads, iCloud sync and App Lock. Cancel any time in Settings → Apple ID → Subscriptions.
+Start with a free 7-day trial, then £0.99 a month. Pro unlocks downloads, iCloud sync, Trakt and App Lock. Cancel any time in Settings → Apple ID → Subscriptions.
 
 Cinestash plays videos you own or have the right to watch. It does not provide any movies or shows.
 
