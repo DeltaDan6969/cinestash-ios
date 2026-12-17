@@ -145,19 +145,29 @@ final class LibraryScanner: ObservableObject {
 
         // Write everything in one go.
         let folderUUID = folder.id
+        let sourceUUID = folder.sourceID
         let existing = (try? context.fetch(FetchDescriptor<LibraryItem>(
             predicate: #Predicate<LibraryItem> { $0.folderID == folderUUID }))) ?? []
         var byKey = Dictionary(existing.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        // Files already in the library through another (overlapping) folder of the same source.
+        // Inserting them again would break the unique key and make the whole save fail.
+        let elsewhere = Set(((try? context.fetch(FetchDescriptor<LibraryItem>(
+            predicate: #Predicate<LibraryItem> { $0.sourceID == sourceUUID && $0.folderID != folderUUID }))) ?? []).map(\.key))
+        var seen = Set<String>()
+        var added = 0
         for file in found {
             let key = ProgressKey.make(sourceID: folder.sourceID, fileID: file.id)
+            // The same file can be listed twice (shortcuts, shared folders, files in several folders).
+            guard seen.insert(key).inserted else { continue }
             let subs = subtitlesFor[file.id] ?? []
             if let existingItem = byKey.removeValue(forKey: key) {
                 if existingItem.subtitleFiles != subs { existingItem.subtitleFiles = subs }
-            } else {
+            } else if !elsewhere.contains(key) {
                 let item = LibraryItem(sourceID: folder.sourceID, folderID: folder.id, file: file,
                                        parsed: FileNameParser.parse(file.name))
                 item.subtitleFiles = subs
                 context.insert(item)
+                added += 1
             }
         }
         // Only remove missing files when every subfolder was read successfully.
@@ -165,7 +175,14 @@ final class LibraryScanner: ObservableObject {
             for gone in byKey.values { context.delete(gone) }
         }
         folder.lastScanned = Date()
-        try? context.save()
+        do {
+            try context.save()
+            if added > 0 { status = "Added \(added) new videos from \(folderName)" }
+        } catch {
+            // Don't leave half-written changes around to break later saves.
+            context.rollback()
+            notice = "Couldn't save “\(folderName)” to the library: \(error.localizedDescription)"
+        }
     }
 
     // MARK: Artwork
