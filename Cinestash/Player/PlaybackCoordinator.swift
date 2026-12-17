@@ -664,18 +664,24 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     private var savedBrightness: CGFloat?
     private weak var boostedScreen: UIScreen?
     private var brightnessObservers: [NSObjectProtocol] = []
+    /// Set once the video turns out to be HDR; the boost is retried when the player appears,
+    /// since the video can be ready before the player is on screen.
+    private var wantsBrightnessBoost = false
 
     /// Turns the screen up to full while HDR plays (Settings → Full Brightness for HDR).
     /// Undone when the player closes or the app goes to the background, and redone on return.
     private func boostBrightness() {
+        let activeScene = UIApplication.shared.connectedScenes
+            .first { $0.activationState == .foregroundActive } as? UIWindowScene
         guard UserDefaults.standard.object(forKey: SettingsKeys.hdrFullBrightness) as? Bool ?? true,
               savedBrightness == nil, brightnessObservers.isEmpty,
-              let screen = view.window?.windowScene?.screen else { return }
+              let screen = view.window?.windowScene?.screen ?? activeScene?.screen else { return }
         boostedScreen = screen
         applyBoost()
         let center = NotificationCenter.default
         brightnessObservers = [
-            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            // Only when leaving the app: pulling down Control Center shouldn't undo it.
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.undoBoost() }
             },
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -704,6 +710,11 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         boostedScreen = nil
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if wantsBrightnessBoost { boostBrightness() }
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         if isBeingDismissed || isMovingFromParent { endBrightnessBoost() }
@@ -717,6 +728,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             let seen = await NativePlayerController.videoRange(of: item)
             if let self, self.formatBadge.contains(where: { $0.hasPrefix("Dolby Vision") || $0.hasPrefix("HDR") || $0 == "HLG" })
                 || (seen != nil && seen != "SDR") {
+                self.wantsBrightnessBoost = true
                 self.boostBrightness()
             }
             // Give the screen a moment to switch into HDR before measuring it.
@@ -793,6 +805,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             } else if seen != nil {
                 notes.append("HDR is on.")
             }
+            if savedBrightness != nil { notes.append("Screen turned up to full brightness.") }
         }
 
         let title = UILabel()
