@@ -116,13 +116,17 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    ArtworkKeyEditor()
+                    if AppConfig.bundledTMDBKey == nil {
+                        ArtworkKeyEditor()
+                    }
                     Button("Fetch Missing Artwork") { scanner.refreshMetadata() }
                         .disabled(AppConfig.tmdbKey == nil)
                 } header: {
                     Text("Artwork & Info")
                 } footer: {
-                    Text("Posters and descriptions come from themoviedb.org. Get a free API key at themoviedb.org → Settings → API.")
+                    Text(AppConfig.bundledTMDBKey == nil
+                         ? "Posters and descriptions come from themoviedb.org. Get a free API key at themoviedb.org → Settings → API."
+                         : "Posters and descriptions come from themoviedb.org.")
                 }
 
                 Section {
