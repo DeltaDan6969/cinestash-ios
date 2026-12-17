@@ -13,7 +13,11 @@ struct Artwork: View {
     var body: some View {
         ZStack {
             if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+                // Fill whatever frame the caller gives without letting the picture's own
+                // size widen the layout (that pushed whole pages off the left edge).
+                Color.clear
+                    .overlay { Image(uiImage: image).resizable().scaledToFill() }
+                    .clipped()
                     .transition(.opacity)
             } else if loading && url != nil {
                 ShimmerPlaceholder()
