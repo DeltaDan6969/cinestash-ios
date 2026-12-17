@@ -142,6 +142,8 @@ final class LibraryItem {
     var collectionBackdropPath: String?
     /// Set when the user picked the match by hand; automatic lookups leave it alone.
     var matchLocked: Bool?
+    /// Subtitle files found next to the video (JSON-encoded [RemoteItem]).
+    var subtitleData: Data?
 
     init(sourceID: UUID, folderID: UUID, file: RemoteItem, parsed: ParsedName) {
         self.key = ProgressKey.make(sourceID: sourceID, fileID: file.id)
@@ -170,6 +172,11 @@ final class LibraryItem {
             return date
         }
         return .distantPast
+    }
+
+    var subtitleFiles: [RemoteItem] {
+        get { subtitleData.flatMap { try? JSONDecoder().decode([RemoteItem].self, from: $0) } ?? [] }
+        set { subtitleData = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue) }
     }
 
     var genreList: [String] {
@@ -285,6 +292,9 @@ enum VideoFormats {
     static let all: Set<String> = native.union([
         "mkv", "avi", "webm", "ts", "m2ts", "mts", "wmv", "flv", "mpg", "mpeg", "vob", "ogv", "divx", "rmvb", "asf", "f4v"
     ])
+
+    static let subtitles: Set<String> = ["srt", "ass", "ssa", "vtt", "sub", "smi"]
+    static func isSubtitle(_ name: String) -> Bool { subtitles.contains(ext(name)) }
 
     static func ext(_ name: String) -> String { (name as NSString).pathExtension.lowercased() }
     static func isVideo(_ name: String) -> Bool { all.contains(ext(name)) }

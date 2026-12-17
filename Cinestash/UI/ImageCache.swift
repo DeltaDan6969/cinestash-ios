@@ -5,7 +5,8 @@ import UIKit
 actor ImageCache {
     static let shared = ImageCache()
 
-    private let memory = NSCache<NSURL, UIImage>()
+    // NSCache is thread-safe, so lookups can skip the actor.
+    nonisolated(unsafe) private let memory = NSCache<NSURL, UIImage>()
     private var inFlight: [URL: Task<UIImage?, Never>] = [:]
     private let session: URLSession = {
         let config = URLSessionConfiguration.default

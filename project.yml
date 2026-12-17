@@ -56,3 +56,4 @@ targets:
         CinestashBoxClientID: $(BOX_CLIENT_ID)
         CinestashBoxClientSecret: $(BOX_CLIENT_SECRET)
         CinestashTMDBKey: $(TMDB_API_KEY)
+        CinestashOpenSubtitlesKey: $(OPENSUBTITLES_API_KEY)

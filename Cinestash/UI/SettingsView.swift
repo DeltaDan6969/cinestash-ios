@@ -4,8 +4,22 @@ struct SettingsView: View {
     @EnvironmentObject private var scanner: LibraryScanner
     @AppStorage(SettingsKeys.tmdbKey) private var tmdbKey = ""
     @AppStorage(SettingsKeys.enginePreference) private var engine = EnginePreference.automatic.rawValue
+    @AppStorage(SettingsKeys.autoPlayNext) private var autoPlayNext = true
+    @AppStorage(SettingsKeys.skipIntroSeconds) private var skipIntro = 85.0
+    @AppStorage(SettingsKeys.openSubtitlesKey) private var openSubtitlesKey = ""
+    @AppStorage(SettingsKeys.openSubtitlesUser) private var openSubtitlesUser = ""
+    @AppStorage(SettingsKeys.subtitleLanguages) private var subtitleLanguages = "en"
+    @State private var openSubtitlesPassword = Keychain.get(String.self, for: "opensubtitles.password") ?? ""
     var isSheet = false
     @Environment(\.dismiss) private var dismiss
+
+    private func savePassword() {
+        if openSubtitlesPassword.isEmpty {
+            Keychain.delete("opensubtitles.password")
+        } else {
+            Keychain.set(openSubtitlesPassword, for: "opensubtitles.password")
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -14,10 +28,28 @@ struct SettingsView: View {
                     Picker("Player engine", selection: $engine) {
                         ForEach(EnginePreference.allCases) { Text($0.title).tag($0.rawValue) }
                     }
+                    Toggle("Play Next Episode Automatically", isOn: $autoPlayNext)
+                    Stepper("Skip Intro jumps \(Int(skipIntro))s", value: $skipIntro, in: 30...180, step: 5)
                 } header: {
                     Text("Playback")
                 } footer: {
-                    Text("Automatic uses Apple's player for MP4/MOV (HDR, AirPlay, Picture in Picture) and VLC for everything else (MKV, AVI, DTS, TrueHD, PGS subtitles…).")
+                    Text("Automatic uses Apple's player for MP4/MOV (HDR, AirPlay, Picture in Picture) and VLC for everything else (MKV, AVI, DTS, TrueHD, PGS subtitles, subtitle files next to the video). In the VLC player: double-tap the sides to skip, swipe up or down on the left for brightness and on the right for volume, and pinch to fill the screen.")
+                }
+
+                Section {
+                    TextField("Languages, e.g. en,es", text: $subtitleLanguages)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("OpenSubtitles API key", text: $openSubtitlesKey)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("OpenSubtitles username (optional)", text: $openSubtitlesUser)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("OpenSubtitles password (optional)", text: $openSubtitlesPassword)
+                        .onSubmit(savePassword)
+                        .onChange(of: openSubtitlesPassword) { _, _ in savePassword() }
+                } header: {
+                    Text("Subtitles")
+                } footer: {
+                    Text("Subtitle files next to your videos (.srt, .ass, .vtt) load automatically. To search online, create a free API consumer at opensubtitles.com → API. Signing in raises the daily download limit.")
                 }
 
                 Section {

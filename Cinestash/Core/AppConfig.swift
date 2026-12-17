@@ -17,6 +17,14 @@ enum AppConfig {
     static var boxClientSecret: String? { value("CinestashBoxClientSecret") }
     static var bundledTMDBKey: String? { value("CinestashTMDBKey") }
 
+    /// OpenSubtitles API key: typed in Settings, or bundled at build time.
+    static var openSubtitlesKey: String? {
+        let user = UserDefaults.standard.string(forKey: SettingsKeys.openSubtitlesKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let user, !user.isEmpty { return user }
+        return value("CinestashOpenSubtitlesKey")
+    }
+
     static var bundleID: String { Bundle.main.bundleIdentifier ?? "com.example.cinestash" }
 
     /// The key the user typed in Settings wins over the bundled one.
@@ -32,4 +40,10 @@ enum SettingsKeys {
     static let tmdbKey = "tmdbKey"
     static let enginePreference = "enginePreference"
     static let homeSort = "homeSort"
+    static let openSubtitlesKey = "openSubtitlesKey"
+    static let openSubtitlesUser = "openSubtitlesUser"
+    static let subtitleLanguages = "subtitleLanguages"
+    static let subtitleScale = "subtitleScale"
+    static let autoPlayNext = "autoPlayNext"
+    static let skipIntroSeconds = "skipIntroSeconds"
 }

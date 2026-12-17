@@ -19,6 +19,41 @@ struct PlayableItem {
     var progressKey: String { ProgressKey.make(sourceID: sourceID, fileID: file.id) }
 }
 
+/// Everything a player needs beyond the URL: what comes next, subtitles, lookups.
+struct PlayerSession {
+    let item: PlayableItem
+    let next: PlayableItem?
+    let isEpisode: Bool
+    /// Where audio/subtitle choices are remembered: the show for episodes, the movie otherwise.
+    let memoryKey: String
+    let sidecarSubtitles: [RemoteItem]
+    let movieTMDB: Int?
+    let showTMDB: Int?
+    let season: Int?
+    let episode: Int?
+
+    var searchTitle: String { item.title }
+}
+
+/// Remembers the audio and subtitle track names chosen per show or movie.
+enum TrackMemory {
+    private static let key = "trackMemory"
+
+    static func load(_ id: String) -> (audio: String?, subtitle: String?) {
+        let all = UserDefaults.standard.dictionary(forKey: key) as? [String: [String: String]] ?? [:]
+        return (all[id]?["audio"], all[id]?["subtitle"])
+    }
+
+    static func save(_ id: String, audio: String? = nil, subtitle: String? = nil) {
+        var all = UserDefaults.standard.dictionary(forKey: key) as? [String: [String: String]] ?? [:]
+        var entry = all[id] ?? [:]
+        if let audio { entry["audio"] = audio }
+        if let subtitle { entry["subtitle"] = subtitle }
+        all[id] = entry
+        UserDefaults.standard.set(all, forKey: key)
+    }
+}
+
 /// Resolves a file into a playable URL, picks an engine and presents the player full screen.
 @MainActor
 final class PlaybackCoordinator: ObservableObject {
@@ -48,13 +83,72 @@ final class PlaybackCoordinator: ObservableObject {
                     url = try await LocalStreamProxy.shared.localURL(for: request)
                 }
                 let progress = progressRecord(for: item)
-                let resume = fromStart ? 0 : (progress.isInProgress ? progress.position : 0)
-                present(url: url, item: item, resumeAt: resume)
+                let resume = fromStart || progress.isWatched ? 0 : (progress.isInProgress ? progress.position : 0)
+                present(url: url, session: session(for: item), resumeAt: resume)
             } catch SourceError.cancelled {
             } catch {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Closes the current player and starts the next episode.
+    func playNext(_ next: PlayableItem) {
+        guard let top = Self.topViewController(), top is NativePlayerController || top is UIHostingController<VLCPlayerScreen> else {
+            play(next, fromStart: true)
+            return
+        }
+        top.dismiss(animated: true) { [weak self] in
+            self?.play(next, fromStart: true)
+        }
+    }
+
+    // MARK: Session
+
+    private func libraryItem(key: String) -> LibraryItem? {
+        try? context.fetch(FetchDescriptor<LibraryItem>(predicate: #Predicate<LibraryItem> { $0.key == key })).first
+    }
+
+    private func session(for item: PlayableItem) -> PlayerSession {
+        guard let library = libraryItem(key: item.progressKey) else {
+            return PlayerSession(item: item, next: nil, isEpisode: false, memoryKey: item.progressKey,
+                                 sidecarSubtitles: [], movieTMDB: nil, showTMDB: nil, season: nil, episode: nil)
+        }
+        var next: PlayableItem?
+        if library.kind == .episode {
+            let group = library.showGroupKey
+            let episodes = ((try? context.fetch(FetchDescriptor<LibraryItem>(
+                predicate: #Predicate<LibraryItem> { $0.kindRaw == "episode" }))) ?? [])
+                .filter { $0.showGroupKey == group }
+                .sortedByEpisode()
+            if let index = episodes.firstIndex(where: { $0.key == library.key }), index + 1 < episodes.count {
+                next = episodes[index + 1].playable()
+            }
+        }
+        return PlayerSession(item: item, next: next, isEpisode: library.kind == .episode,
+                             memoryKey: library.kind == .episode ? library.showGroupKey : library.key,
+                             sidecarSubtitles: library.subtitleFiles,
+                             movieTMDB: library.kind == .movie ? library.tmdbID : nil,
+                             showTMDB: library.kind == .episode ? library.tmdbID : nil,
+                             season: library.season, episode: library.episode)
+    }
+
+    /// Downloads a subtitle file that sits next to the video into a temporary file.
+    func localSubtitle(_ file: RemoteItem, sourceID: UUID) async -> URL? {
+        guard let source = try? registry.source(id: sourceID),
+              let request = try? await source.playbackRequest(for: file) else { return nil }
+        let url: URL
+        if request.needsProxy {
+            guard let local = try? await LocalStreamProxy.shared.localURL(for: request) else { return nil }
+            url = local
+        } else {
+            url = request.url
+        }
+        guard let data = try? await HTTP.send(URLRequest(url: url)) else { return nil }
+        let target = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sidecar-\(abs(file.id.hashValue))-\(file.name)")
+        guard (try? data.write(to: target)) != nil else { return nil }
+        return target
     }
 
     // MARK: Progress
@@ -99,18 +193,24 @@ final class PlaybackCoordinator: ObservableObject {
 
     // MARK: Presentation
 
-    private func present(url: URL, item: PlayableItem, resumeAt: Double) {
+    private func present(url: URL, session: PlayerSession, resumeAt: Double) {
+        let item = session.item
         let preference = EnginePreference(rawValue: UserDefaults.standard.string(forKey: SettingsKeys.enginePreference) ?? "") ?? .automatic
-        let useNative = preference == .automatic && VideoFormats.isNative(item.file.name)
+        // Apple's player can't load subtitle files from the cloud, so VLC takes files that have them.
+        let useNative = preference == .automatic && VideoFormats.isNative(item.file.name) && session.sidecarSubtitles.isEmpty
         let onProgress: (Double, Double) -> Void = { [weak self] position, duration in
             self?.saveProgress(for: item, position: position, duration: duration)
         }
+        let onPlayNext: (PlayableItem) -> Void = { [weak self] next in self?.playNext(next) }
 
         let controller: UIViewController
         if useNative {
-            controller = NativePlayerController(url: url, title: item.title, resumeAt: resumeAt, onProgress: onProgress)
+            controller = NativePlayerController(url: url, session: session, resumeAt: resumeAt,
+                                                onProgress: onProgress, onPlayNext: onPlayNext)
         } else {
-            let model = VLCPlayerModel(url: url, resumeAt: resumeAt, onProgress: onProgress)
+            let model = VLCPlayerModel(url: url, session: session, resumeAt: resumeAt,
+                                       onProgress: onProgress, onPlayNext: onPlayNext)
+            model.loadSidecar = { [weak self] file in await self?.localSubtitle(file, sourceID: item.sourceID) }
             let host = UIHostingController(rootView: VLCPlayerScreen(model: model, title: item.title))
             host.view.backgroundColor = .black
             controller = host
@@ -132,24 +232,42 @@ final class PlaybackCoordinator: ObservableObject {
 
 /// Apple's player: best for MP4/MOV/HLS, HDR, Dolby Vision, AirPlay and Picture in Picture.
 final class NativePlayerController: AVPlayerViewController {
+    private let session: PlayerSession
     private let onProgress: (Double, Double) -> Void
+    private let onPlayNext: (PlayableItem) -> Void
     private var timeObserver: Any?
     private var statusObserver: NSKeyValueObservation?
+    private var endObserver: NSObjectProtocol?
+    private var lastReport = Date.distantPast
+    private var introSkipped = false
+    private var nextCancelled = false
+    private var advanced = false
 
-    init(url: URL, title: String, resumeAt: Double, onProgress: @escaping (Double, Double) -> Void) {
+    init(url: URL, session: PlayerSession, resumeAt: Double,
+         onProgress: @escaping (Double, Double) -> Void, onPlayNext: @escaping (PlayableItem) -> Void) {
+        self.session = session
         self.onProgress = onProgress
+        self.onPlayNext = onPlayNext
         super.init(nibName: nil, bundle: nil)
 
         let item = AVPlayerItem(url: url)
         let titleItem = AVMutableMetadataItem()
         titleItem.identifier = .commonIdentifierTitle
-        titleItem.value = title as NSString
-        item.externalMetadata = [titleItem]
+        titleItem.value = session.item.title as NSString
+        var metadata: [AVMetadataItem] = [titleItem]
+        if let subtitle = session.item.subtitle {
+            let sub = AVMutableMetadataItem()
+            sub.identifier = .iTunesMetadataTrackSubTitle
+            sub.value = subtitle as NSString
+            metadata.append(sub)
+        }
+        item.externalMetadata = metadata
 
         let player = AVPlayer(playerItem: item)
         self.player = player
         allowsPictureInPicturePlayback = true
         canStartPictureInPictureAutomaticallyFromInline = true
+        speeds = [0.5, 0.75, 1, 1.25, 1.5, 2].map { AVPlaybackSpeed(rate: $0, localizedName: "\($0)×") }
 
         statusObserver = item.observe(\.status, options: [.new]) { item, _ in
             guard item.status == .readyToPlay else { return }
@@ -159,13 +277,55 @@ final class NativePlayerController: AVPlayerViewController {
                 }
             }
         }
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) { [weak self] time in
-            self?.report()
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 1), queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.didFinish() }
         }
         player.play()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private var autoPlayNext: Bool { UserDefaults.standard.object(forKey: SettingsKeys.autoPlayNext) as? Bool ?? true }
+
+    private func tick() {
+        guard let player, let item = player.currentItem else { return }
+        let position = player.currentTime().seconds
+        let duration = item.duration.seconds.isFinite ? item.duration.seconds : 0
+        if Date().timeIntervalSince(lastReport) >= 5 {
+            lastReport = Date()
+            onProgress(position, duration)
+        }
+
+        var actions: [UIAction] = []
+        if session.isEpisode, !introSkipped, position > 5, position < 600 {
+            let skip = UserDefaults.standard.object(forKey: SettingsKeys.skipIntroSeconds) as? Double ?? 85
+            actions.append(UIAction(title: "Skip Intro", image: UIImage(systemName: "forward.fill")) { [weak self] _ in
+                self?.introSkipped = true
+                player.seek(to: CMTime(seconds: position + skip, preferredTimescale: 600))
+            })
+        }
+        if let next = session.next, duration > 0, duration - position <= 40, !nextCancelled {
+            actions.append(UIAction(title: "Next Episode", image: UIImage(systemName: "forward.end.fill")) { [weak self] _ in
+                self?.goToNext(next)
+            })
+        }
+        if contextualActions.map(\.title) != actions.map(\.title) { contextualActions = actions }
+    }
+
+    private func didFinish() {
+        report()
+        if let next = session.next, autoPlayNext, !nextCancelled { goToNext(next) }
+    }
+
+    private func goToNext(_ next: PlayableItem) {
+        guard !advanced else { return }
+        advanced = true
+        report()
+        onPlayNext(next)
+    }
 
     private func report() {
         guard let player, let item = player.currentItem else { return }
@@ -179,7 +339,9 @@ final class NativePlayerController: AVPlayerViewController {
         guard isBeingDismissed else { return }
         report()
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         timeObserver = nil
+        endObserver = nil
         statusObserver = nil
         player?.pause()
     }

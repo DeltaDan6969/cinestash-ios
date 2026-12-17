@@ -95,6 +95,7 @@ final class LibraryScanner: ObservableObject {
         status = "Scanning \(folderName)…"
 
         var found: [RemoteItem] = []
+        var subtitlesFor: [String: [RemoteItem]] = [:]
         var visited = Set<String>()
         var hadErrors = false
         var foldersListed = 0
@@ -120,12 +121,24 @@ final class LibraryScanner: ObservableObject {
                 continue
             }
             foldersListed += 1
+            var videosHere: [RemoteItem] = []
+            var subtitlesHere: [RemoteItem] = []
             for item in items {
                 if item.isFolder {
                     if depth < maxDepth { queue.append((item.id, depth + 1)) }
                 } else if item.isVideo, !Self.isExtra(item.name) {
-                    found.append(item)
+                    videosHere.append(item)
+                } else if !item.isFolder, VideoFormats.isSubtitle(item.name) {
+                    subtitlesHere.append(item)
                 }
+            }
+            found += videosHere
+            // Pair subtitles with videos: same base name ("Movie.2020.en.srt" → "Movie.2020.mkv"),
+            // or every subtitle when the folder holds a single video.
+            for video in videosHere {
+                let base = (video.name as NSString).deletingPathExtension.lowercased()
+                let matched = subtitlesHere.filter { videosHere.count == 1 || $0.name.lowercased().hasPrefix(base) }
+                if !matched.isEmpty { subtitlesFor[video.id] = matched }
             }
             status = "Scanning \(folderName)… \(foldersListed) folders, \(found.count) videos"
         }
@@ -137,9 +150,14 @@ final class LibraryScanner: ObservableObject {
         var byKey = Dictionary(existing.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         for file in found {
             let key = ProgressKey.make(sourceID: folder.sourceID, fileID: file.id)
-            if byKey.removeValue(forKey: key) == nil {
-                context.insert(LibraryItem(sourceID: folder.sourceID, folderID: folder.id, file: file,
-                                           parsed: FileNameParser.parse(file.name)))
+            let subs = subtitlesFor[file.id] ?? []
+            if let existingItem = byKey.removeValue(forKey: key) {
+                if existingItem.subtitleFiles != subs { existingItem.subtitleFiles = subs }
+            } else {
+                let item = LibraryItem(sourceID: folder.sourceID, folderID: folder.id, file: file,
+                                       parsed: FileNameParser.parse(file.name))
+                item.subtitleFiles = subs
+                context.insert(item)
             }
         }
         // Only remove missing files when every subfolder was read successfully.
