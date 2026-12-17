@@ -334,6 +334,10 @@ final class PlaybackCoordinator: ObservableObject {
             let native = NativePlayerController(url: remux?.url ?? url, session: session, resumeAt: resumeAt,
                                                 onProgress: onProgress, onPlayNext: onPlayNext)
             native.formatBadge = remux?.session.plan.features ?? []
+            if let remux {
+                native.retryURL = remux.url.deletingLastPathComponent().appendingPathComponent("media.m3u8")
+                native.playlistInfo = remux.session.plan.playlistSummary
+            }
             native.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
 
             // Subtitles: files next to the video, plus text tracks inside a repackaged MKV.
@@ -417,12 +421,20 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     var onFailed: ((Double, String?) -> Void)?
     private var failedOver = false
     private var failObserver: NSObjectProtocol?
+    /// A second address to try once before giving up: the repackaged stream's media
+    /// playlist on its own, for when Apple's player rejects the main playlist.
+    var retryURL: URL?
+    /// The playlist's codec line and whether Apple says it can play those codecs, for the error note.
+    var playlistInfo: String?
+    private var firstFailure: String?
+    private let startAt: Double
 
     init(url: URL, session: PlayerSession, resumeAt: Double,
          onProgress: @escaping (Double, Double) -> Void, onPlayNext: @escaping (PlayableItem) -> Void) {
         self.session = session
         self.onProgress = onProgress
         self.onPlayNext = onPlayNext
+        self.startAt = resumeAt
         super.init(nibName: nil, bundle: nil)
 
         let item = makeItem(url)
@@ -682,10 +694,24 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
 
     private func failOver(_ reported: NSError? = nil) {
         guard let onFailed, !failedOver else { return }
+        if let retry = retryURL, let player {
+            // Try once more, skipping the main playlist, before handing over to VLC.
+            retryURL = nil
+            firstFailure = failureDetail(reported)
+            let item = makeItem(retry)
+            player.replaceCurrentItem(with: item)
+            observe(item, resumeAt: startAt)
+            player.play()
+            return
+        }
         failedOver = true
         ended = true   // not a real end of playback: don't report it
         let position = player?.currentTime().seconds ?? 0
-        let detail = failureDetail(reported)
+        var detail = failureDetail(reported)
+        if let firstFailure {
+            detail = "First try: \(firstFailure) · Second try (media playlist only): \(detail ?? "no details")"
+        }
+        if let playlistInfo { detail = (detail.map { $0 + " · " } ?? "") + playlistInfo }
         report()
         player?.pause()
         onFailed(position.isFinite ? position : 0, detail)
