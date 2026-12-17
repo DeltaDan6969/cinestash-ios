@@ -41,7 +41,7 @@ private struct PosterTile: View {
         VStack(alignment: .leading, spacing: 4) {
             ZStack(alignment: .bottom) {
                 if let image = poster(entry) {
-                    image.resizable().scaledToFill()
+                    Color.clear.overlay { image.resizable().scaledToFill() }.clipped()
                 } else {
                     LinearGradient(colors: [Color(white: 0.25), Color(white: 0.1)], startPoint: .top, endPoint: .bottom)
                         .overlay(Image(systemName: "film").foregroundStyle(.secondary))
