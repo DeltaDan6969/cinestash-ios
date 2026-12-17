@@ -135,14 +135,14 @@ final class TraktService: ObservableObject {
 
     /// Tells Trakt where playback stopped. Trakt marks it watched past 80%.
     func scrobbleStop(key: String, position: Double, duration: Double) {
-        guard isConnected, duration > 0, position > 0, let item = libraryItem(key: key), var body = body(for: item) else { return }
+        guard isConnected, Store.isProCached, duration > 0, position > 0, let item = libraryItem(key: key), var body = body(for: item) else { return }
         body["progress"] = min(100, position / duration * 100)
         Task { _ = try? await request("/scrobble/stop", method: "POST", body: body) }
     }
 
     /// Mirrors "Mark as Watched / Unwatched" to Trakt's history.
     func setWatched(_ items: [LibraryItem], _ watched: Bool) {
-        guard isConnected else { return }
+        guard isConnected, Store.isProCached else { return }
         var movies: [[String: Any]] = []
         var shows: [Int: [Int: [Int]]] = [:]
         for item in items {

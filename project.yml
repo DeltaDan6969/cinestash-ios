@@ -23,6 +23,9 @@ targets:
       - path: Shared
     dependencies:
       - package: VLCKitSPM
+    scheme:
+      # Lets the subscription be tested in the simulator / from Xcode without App Store Connect.
+      storeKitConfiguration: Config/Cinestash.storekit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(CINESTASH_BUNDLE_ID)
@@ -69,6 +72,7 @@ targets:
         CinestashTraktClientSecret: $(TRAKT_CLIENT_SECRET)
         CinestashAppGroup: $(CINESTASH_APP_GROUP)
         CinestashPrivacyURL: $(CINESTASH_PRIVACY_URL)
+        CinestashProProductID: $(CINESTASH_PRO_PRODUCT_ID)
         NSFaceIDUsageDescription: Cinestash uses Face ID to unlock the app when you turn on the app lock.
         CFBundleURLTypes:
           - CFBundleURLName: Cinestash

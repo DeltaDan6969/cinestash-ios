@@ -792,6 +792,11 @@ struct OnlineSubtitlesView: View {
     }
 
     private func search() async {
+        guard Store.shared.isPro else {
+            message = "Searching subtitles online is part of Cinestash Pro."
+            Store.shared.presentPaywall(reason: "Subtitles Online")
+            return
+        }
         guard let client = OpenSubtitlesClient() else {
             message = "Add a free opensubtitles.com API key in Settings → Subtitles to search online."
             return

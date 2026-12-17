@@ -11,6 +11,7 @@ struct CinestashApp: App {
     @StateObject private var downloads: DownloadManager
     @StateObject private var trakt: TraktService
     @StateObject private var lock: AppLock
+    @StateObject private var store = Store.shared
 
     init() {
         let services = AppServices()
@@ -34,6 +35,7 @@ struct CinestashApp: App {
                 .environmentObject(downloads)
                 .environmentObject(trakt)
                 .environmentObject(lock)
+                .environmentObject(store)
                 .preferredColorScheme(.dark)
                 .onOpenURL { services.handle(url: $0) }
                 .task { services.didLaunch() }

@@ -1,4 +1,5 @@
 import SwiftUI
+import StoreKit
 
 struct SettingsView: View {
     @EnvironmentObject private var scanner: LibraryScanner
@@ -14,6 +15,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.appLock) private var appLockEnabled = false
     @EnvironmentObject private var trakt: TraktService
     @EnvironmentObject private var lock: AppLock
+    @EnvironmentObject private var store: Store
     @State private var reports = Diagnostics.reports()
     var isSheet = false
     @Environment(\.dismiss) private var dismiss
@@ -29,6 +31,36 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    if store.isPro {
+                        Label("Cinestash Pro is active", systemImage: "checkmark.seal.fill").foregroundStyle(.orange)
+                        Button("Manage Subscription") {
+                            Task {
+                                if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+                                    try? await AppStore.showManageSubscriptions(in: scene)
+                                }
+                            }
+                        }
+                    } else {
+                        Button { store.presentPaywall() } label: {
+                            HStack(spacing: 14) {
+                                Image("Logo").resizable().frame(width: 44, height: 44)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Get Cinestash Pro").font(.headline)
+                                    Text("\(store.trialText ?? "Downloads, sync, subtitles & more") · \(store.priceText)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button("Restore Purchases") { Task { await store.restore() } }
+                    if let message = store.message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+                }
+
                 Section {
                     Picker("Player engine", selection: $engine) {
                         ForEach(EnginePreference.allCases) { Text($0.title).tag($0.rawValue) }
@@ -68,7 +100,10 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle("Sync Watch Progress with iCloud", isOn: $iCloudSync)
+                    Toggle(isOn: Binding(get: { store.isPro && iCloudSync },
+                                         set: { on in store.requirePro("iCloud Sync") { iCloudSync = on } })) {
+                        HStack { Text("Sync Watch Progress with iCloud"); if !store.isPro { ProBadge() } }
+                    }
                         .onChange(of: iCloudSync) { _, on in if on { AppServices.shared.sync.pushAll(); AppServices.shared.sync.pull() } }
                     if FileManager.default.ubiquityIdentityToken == nil {
                         Text("Sign in to iCloud in the Settings app to sync between your devices.")
@@ -98,8 +133,12 @@ struct SettingsView: View {
                             .buttonStyle(.bordered)
                         }
                     } else {
-                        Button("Connect Trakt") { Task { await trakt.connect() } }
-                            .disabled(!trakt.isConfigured)
+                        Button {
+                            store.requirePro("Trakt") { Task { await trakt.connect() } }
+                        } label: {
+                            HStack { Text("Connect Trakt"); if !store.isPro { ProBadge() } }
+                        }
+                        .disabled(!trakt.isConfigured)
                     }
                     if let status = trakt.status { Text(status).font(.footnote).foregroundStyle(.secondary) }
                 } header: {
@@ -111,15 +150,19 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle("Require \(AppLock.biometryName)", isOn: Binding(
-                        get: { appLockEnabled },
+                    Toggle(isOn: Binding(
+                        get: { store.isPro && appLockEnabled },
                         set: { on in
                             if on {
-                                Task { if await lock.verifyBeforeEnabling() { appLockEnabled = true } }
+                                store.requirePro("App Lock") {
+                                    Task { if await lock.verifyBeforeEnabling() { appLockEnabled = true } }
+                                }
                             } else {
                                 appLockEnabled = false
                             }
-                        }))
+                        })) {
+                        HStack { Text("Require \(AppLock.biometryName)"); if !store.isPro { ProBadge() } }
+                    }
                 } header: {
                     Text("Privacy")
                 } footer: {

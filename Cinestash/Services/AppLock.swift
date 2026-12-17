@@ -9,7 +9,7 @@ final class AppLock: ObservableObject {
     private var window: UIWindow?
     private var authenticating = false
 
-    var isEnabled: Bool { UserDefaults.standard.bool(forKey: SettingsKeys.appLock) }
+    var isEnabled: Bool { Store.isProCached && UserDefaults.standard.bool(forKey: SettingsKeys.appLock) }
 
     static var biometryName: String {
         let context = LAContext()
