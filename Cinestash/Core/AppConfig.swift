@@ -50,7 +50,7 @@ enum SettingsKeys {
     /// Play MKV files with Cinestash's own engine (hardware decoding, Dolby Vision, Atmos).
     static let cinestashPlayer = "cinestashPlayer"
     /// Show the Cinestash Player's loading details and log over the picture.
-    static let playerDebugInfo = "playerDebugInfo"
+    static let playerDebugInfo = "showPlaybackDetails"
     static let homeSort = "homeSort"
     static let openSubtitlesKey = "openSubtitlesKey"
     static let openSubtitlesUser = "openSubtitlesUser"

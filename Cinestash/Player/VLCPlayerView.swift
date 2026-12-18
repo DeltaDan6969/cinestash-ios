@@ -80,7 +80,7 @@ final class VLCPlayerModel: ObservableObject {
     @Published var subtitleImage: ImageCue?
     /// Live playback details from the engine, shown when asked for or when something's wrong.
     @Published var engineInfo: String?
-    @Published var showEngineInfo = UserDefaults.standard.object(forKey: SettingsKeys.playerDebugInfo) as? Bool ?? true
+    @Published var showEngineInfo = UserDefaults.standard.object(forKey: SettingsKeys.playerDebugInfo) as? Bool ?? false
     /// Why the engine stopped, shown under "This file couldn't be played."
     @Published var failureDetail: String?
     /// Called when the engine can't go on, with the position and the reason, so another player can take over.
@@ -590,8 +590,8 @@ extension VLCPlayerModel {
     fileprivate func engineTick() {
         guard let engine else { return }
         engine.update()
-        // Details show by themselves when it's stuck or broken, or when asked for in the menu.
-        let info = showEngineInfo || engine.state == .failed || engine.bufferingSeconds > 5 ? engine.diagnostics : nil
+        // Details show when turned on (Settings or the player menu), or by themselves if playback fails.
+        let info = showEngineInfo || engine.state == .failed ? engine.diagnostics : nil
         if info != engineInfo { engineInfo = info }
         if engine.state == .failed {
             guard !engineFailureHandled else { return }
