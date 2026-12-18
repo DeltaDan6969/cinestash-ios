@@ -34,6 +34,22 @@ final class Diagnostics: NSObject, MXMetricManagerSubscriber {
         return files.filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
+    // MARK: Last playback log (for Send Feedback)
+
+    private static var lastPlaybackFile: URL { folder.appendingPathComponent("last-playback.txt") }
+
+    /// Keeps the log of the last video played. Web addresses lose everything after "?" so
+    /// signed links and tokens never end up in a report.
+    static func saveLastPlayback(title: String, fileName: String, report: String) {
+        let cleaned = report.replacingOccurrences(of: #"(https?://[^\s?]+)\?[^\s]*"#, with: "$1?…", options: .regularExpression)
+        let text = "\(title)\nFile: \(fileName)\nPlayed: \(Date().formatted())\n\n\(cleaned)"
+        try? text.write(to: lastPlaybackFile, atomically: true, encoding: .utf8)
+    }
+
+    static func lastPlaybackLog() -> String? {
+        try? String(contentsOf: lastPlaybackFile, encoding: .utf8)
+    }
+
     static func deleteAll() {
         for file in reports() { try? FileManager.default.removeItem(at: file) }
     }

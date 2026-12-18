@@ -282,8 +282,9 @@ struct SettingsView: View {
                             reports = []
                         }
                     }
+                    NavigationLink { FeedbackView() } label: { Label("Send Feedback", systemImage: "envelope") }
                 } header: {
-                    Text("Crash Reports")
+                    Text("Feedback & Crash Reports")
                 } footer: {
                     Text("iOS collects crash and freeze reports privately on this device. Tap one to share it with the developer.")
                 }

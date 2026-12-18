@@ -765,6 +765,7 @@ final class VLCPlayerModel: ObservableObject {
         pip = nil
         endScrubbing()
         if let engine {
+            Diagnostics.saveLastPlayback(title: session.item.title, fileName: session.item.file.name, report: engine.fullReport)
             engine.stop()
             brightness.end()
             return
