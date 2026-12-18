@@ -16,7 +16,9 @@ final class LibraryScanner: ObservableObject {
     private let context: ModelContext
     private let maxDepth = 8
     /// Bump when the artwork lookup starts filling new fields, so existing items get them too.
-    static let metadataVersion = 4
+    /// 5: fetch again the movie details (franchise collection, genres, runtime) that an earlier
+    /// failed lookup left out.
+    static let metadataVersion = 5
     private var scanTask: Task<Void, Never>?
 
     init(registry: SourceRegistry, context: ModelContext) {
@@ -250,6 +252,9 @@ final class LibraryScanner: ObservableObject {
         var rating: Double?
         var collection: TMDBClient.CollectionRef?
         var cast: String?
+        /// False when the details lookup (collection, genres, runtime, cast) failed: what the item
+        /// already has is kept, and it's tried again on the next scan.
+        var hasDetails = true
     }
 
     private func fetchMissingMetadata() async {
@@ -294,7 +299,14 @@ final class LibraryScanner: ObservableObject {
                                                overview: movie.overview, posterPath: movie.poster_path,
                                                backdropPath: movie.backdrop_path,
                                                releaseDate: TMDBClient.date(movie.release_date))
-                        if let details = try? await tmdb.movieDetails(id: movie.id, credits: true) {
+                        var details = try? await tmdb.movieDetails(id: movie.id, credits: true)
+                        if details == nil {
+                            // One more try: a single failed lookup used to wipe the movie's collection.
+                            try? await Task.sleep(nanoseconds: 800_000_000)
+                            details = try? await tmdb.movieDetails(id: movie.id, credits: true)
+                        }
+                        u.hasDetails = details != nil
+                        if let details {
                             u.cast = Self.castNames(details.credits)
                             u.genres = details.genres?.map(\.name).joined(separator: ", ")
                             u.runtime = details.runtime.flatMap { $0 > 0 ? $0 : nil }
@@ -378,8 +390,10 @@ final class LibraryScanner: ObservableObject {
         guard !batch.isEmpty else { return }
         for (item, update) in batch {
             item.metadataAttempted = true
-            item.metadataVersion = Self.metadataVersion
+            // Missing details are fetched again next time.
+            if update?.hasDetails ?? true { item.metadataVersion = Self.metadataVersion }
             guard let u = update else { continue }
+            let sameMovie = item.tmdbID == u.tmdbID
             item.tmdbID = u.tmdbID
             if let t = u.title { item.title = t }
             if let t = u.showTitle { item.showTitle = t }
@@ -390,6 +404,8 @@ final class LibraryScanner: ObservableObject {
             item.episodeTitle = u.episodeTitle
             item.stillPath = u.stillPath
             item.releaseDate = u.releaseDate
+            // Keep what this movie already had when its details couldn't be fetched this time.
+            if !u.hasDetails && sameMovie { continue }
             item.genres = u.genres
             item.runtime = u.runtime
             item.cast = u.cast
