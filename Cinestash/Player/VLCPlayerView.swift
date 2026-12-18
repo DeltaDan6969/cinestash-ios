@@ -65,6 +65,8 @@ final class VLCPlayerModel: ObservableObject {
     var loadSidecar: ((RemoteItem) async -> URL?)?
     /// Why VLC is playing a file Apple's player would show in HDR (shown briefly at the start).
     var engineNote: String?
+    /// Formats for the start-up badges (Dolby Vision, HDR10, Atmos…).
+    var engineFeatures: [String] = []
     /// Called once when playback stops, with the final position and duration.
     var onEnded: ((Double, Double) -> Void)?
 
@@ -509,6 +511,7 @@ extension VLCPlayerModel {
         let features = engine.features
         if !features.isEmpty {
             engineNote = "Cinestash Player · " + features.map { $0.components(separatedBy: " (").first ?? $0 }.joined(separator: " · ")
+            engineFeatures = features
         }
         if features.contains(where: { $0.hasPrefix("Dolby Vision") || $0.hasPrefix("HDR") || $0.hasPrefix("HLG") }) {
             brightness.begin()
@@ -752,11 +755,16 @@ struct VLCPlayerScreen: View {
 
                 if let note = model.engineNote, showEngineNote {
                     VStack {
-                        Label(note, systemImage: "info.circle")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(.white)
+                        VStack(spacing: 6) {
+                            FormatBadgeRow(features: model.engineFeatures)
+                            Text("Cinestash Player")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.7))
+                        }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel(note)
                             .padding(.horizontal, 14).padding(.vertical, 10)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
                             .frame(maxWidth: 520)
                             .padding(.top, 70)
                             .padding(.horizontal, 24)
@@ -765,8 +773,8 @@ struct VLCPlayerScreen: View {
                     }
                     .transition(.opacity)
                     .task {
-                        // Long enough to read (or screenshot) the details; tap to hide sooner.
-                        try? await Task.sleep(nanoseconds: 20_000_000_000)
+                        // Like other players: shown briefly at the start; tap to hide sooner.
+                        try? await Task.sleep(nanoseconds: 7_000_000_000)
                         withAnimation { showEngineNote = false }
                     }
                 }
