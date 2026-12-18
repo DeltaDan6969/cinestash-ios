@@ -399,7 +399,7 @@ final class LibraryScanner: ObservableObject {
             if let t = u.showTitle { item.showTitle = t }
             if let y = u.year { item.year = y }
             item.overview = u.overview
-            item.posterPath = u.posterPath
+            item.posterPath = ArtworkOverrides.poster(for: item) ?? u.posterPath
             item.backdropPath = u.backdropPath
             item.episodeTitle = u.episodeTitle
             item.stillPath = u.stillPath

@@ -8,6 +8,10 @@ struct SearchView: View {
     @EnvironmentObject private var playback: PlaybackCoordinator
     @State private var query = ""
     @AppStorage("recentSearches") private var recentData = ""
+    @ObservedObject private var watchlist = Watchlist.shared
+    /// Titles on The Movie Database that aren't in the library, for the watchlist.
+    @State private var online: [Watchlist.Entry] = []
+    @State private var onlineEntry: Watchlist.Entry?
 
     private func matches(_ text: String?) -> Bool {
         guard let text else { return false }
@@ -116,6 +120,33 @@ struct SearchView: View {
                         }
                     }
                 }
+                let ownedIDs = Set(items.compactMap(\.tmdbID))
+                let notOwned = online.filter { !ownedIDs.contains($0.tmdbID) }
+                if !notOwned.isEmpty && yearRange == nil {
+                    Section {
+                        ForEach(notOwned) { entry in
+                            HStack {
+                                Button { onlineEntry = entry } label: {
+                                    row(title: entry.title,
+                                        subtitle: [entry.year.map(String.init), entry.kind == .movie ? "Movie" : "TV Show"]
+                                            .compactMap { $0 }.joined(separator: " · "),
+                                        poster: entry.posterPath, watched: false)
+                                }
+                                .buttonStyle(.plain)
+                                Button { watchlist.toggle(entry) } label: {
+                                    Image(systemName: watchlist.contains(entry.kind, entry.tmdbID) ? "bookmark.fill" : "bookmark")
+                                        .foregroundStyle(.orange)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel(watchlist.contains(entry.kind, entry.tmdbID) ? "Remove from Watchlist" : "Add to Watchlist")
+                            }
+                        }
+                    } header: {
+                        Text("Not in Your Library")
+                    } footer: {
+                        Text("From The Movie Database. Add them to your watchlist for later.")
+                    }
+                }
                 if !episodeHits.isEmpty {
                     Section("Episodes") {
                         ForEach(Array(episodeHits)) { ep in
@@ -132,7 +163,7 @@ struct SearchView: View {
                 if q.isEmpty && recents.isEmpty && libraryGenres.isEmpty {
                     EmptyStateView(symbol: "magnifyingglass", title: "Search your library",
                                    message: "Find movies, shows and episodes by title, actor, genre or year.")
-                } else if movies.isEmpty && shows.isEmpty && episodeHits.isEmpty {
+                } else if movies.isEmpty && shows.isEmpty && episodeHits.isEmpty && online.isEmpty {
                     ContentUnavailableView.search(text: q)
                 }
             }
@@ -145,10 +176,29 @@ struct SearchView: View {
                     }
                 }
             }
+            .task(id: q) { await searchOnline(q) }
+            .sheet(item: $onlineEntry) { entry in NavigationStack { TMDBTitleView(entry: entry) } }
             .navigationTitle("Search")
             .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0) }
+            .navigationDestination(for: MovieCollection.self) { CollectionDetailView(collection: $0) }
             .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0) }
         }
+    }
+
+    /// Looks the words up on TMDB (after a short pause in typing).
+    private func searchOnline(_ q: String) async {
+        guard q.count >= 3, yearRange == nil, let client = TMDBClient() else {
+            online = []
+            return
+        }
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        guard !Task.isCancelled else { return }
+        async let movies = try? client.searchMovies(q)
+        async let shows = try? client.searchShows(q)
+        let found = ((await movies) ?? []).prefix(8).map { Watchlist.entry(movie: $0) }
+            + ((await shows) ?? []).prefix(5).map { Watchlist.entry(show: $0) }
+        guard !Task.isCancelled else { return }
+        online = found
     }
 
     /// Actor names in the library that start with (or contain) what's typed.

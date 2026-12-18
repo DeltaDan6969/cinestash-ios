@@ -70,6 +70,7 @@ final class TraktService: ObservableObject {
             isConnected = true
             await loadUsername()
             await importWatched()
+            await importWatchlist()
         } catch SourceError.cancelled {
             // closed the sign-in sheet
         } catch {
@@ -133,6 +134,32 @@ final class TraktService: ObservableObject {
         guard !movies.isEmpty || !showBody.isEmpty else { return }
         let path = watched ? "/sync/history" : "/sync/history/remove"
         Task { _ = try? await request(path, method: "POST", body: ["movies": movies, "shows": showBody]) }
+    }
+
+    // MARK: Watchlist
+
+    /// Adds to or removes from the Trakt watchlist.
+    func setOnWatchlist(kind: Watchlist.Kind, tmdbID: Int, _ on: Bool) {
+        guard isConnected else { return }
+        let entry: [String: Any] = ["ids": ["tmdb": tmdbID]]
+        let body: [String: Any] = kind == .movie ? ["movies": [entry]] : ["shows": [entry]]
+        Task { _ = try? await request(on ? "/sync/watchlist" : "/sync/watchlist/remove", method: "POST", body: body) }
+    }
+
+    /// Brings Trakt's watchlist into the app's.
+    func importWatchlist() async {
+        guard isConnected else { return }
+        struct Ids: Decodable { let tmdb: Int? }
+        struct Item: Decodable { let title: String?; let year: Int?; let ids: Ids }
+        struct Entry: Decodable { let type: String; let movie: Item?; let show: Item? }
+        guard let data = try? await request("/sync/watchlist"),
+              let list = try? JSONDecoder().decode([Entry].self, from: data) else { return }
+        let remote: [(kind: Watchlist.Kind, tmdbID: Int, title: String, year: Int?)] = list.compactMap { entry in
+            if entry.type == "movie", let m = entry.movie, let id = m.ids.tmdb { return (.movie, id, m.title ?? "Movie", m.year) }
+            if entry.type == "show", let s = entry.show, let id = s.ids.tmdb { return (.show, id, s.title ?? "Show", s.year) }
+            return nil
+        }
+        await Watchlist.shared.merge(fromTrakt: remote)
     }
 
     /// Marks everything Trakt says you've watched as watched here.

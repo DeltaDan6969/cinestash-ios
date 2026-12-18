@@ -134,7 +134,9 @@ struct ShowDetailView: View {
     @State private var selectedSeason: Int?
     @State private var details: TMDBClient.ShowDetails?
     @State private var showFixMatch = false
+    @State private var showPosterPicker = false
     @State private var playTick = 0
+    @ObservedObject private var watchlist = Watchlist.shared
 
     init(show: ShowGroup) {
         self.show = show
@@ -198,6 +200,24 @@ struct ShowDetailView: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
                         .sensoryFeedback(.impact, trigger: playTick)
+                    }
+                    let trailer = TMDBClient.bestTrailer(details?.videos)
+                    if trailer != nil || first?.tmdbID != nil {
+                        HStack {
+                            if let trailer { TrailerButton(video: trailer) }
+                            if let first, let id = first.tmdbID {
+                                let on = watchlist.contains(.show, id)
+                                Button {
+                                    watchlist.toggle(Watchlist.Entry(kind: .show, tmdbID: id, title: first.showTitle ?? show.title,
+                                                                     year: first.year, posterPath: first.posterPath,
+                                                                     backdropPath: first.backdropPath, overview: details?.overview,
+                                                                     addedAt: Date()))
+                                } label: {
+                                    Label(on ? "On Watchlist" : "Watchlist", systemImage: on ? "bookmark.fill" : "bookmark")
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
                     }
 
                     if let overview = details?.overview, !overview.isEmpty {
@@ -277,6 +297,9 @@ struct ShowDetailView: View {
                         }
                     }
                     Button("Fix Match…", systemImage: "wand.and.stars") { showFixMatch = true }
+                    if first?.tmdbID != nil {
+                        Button("Choose Poster…", systemImage: "photo.on.rectangle") { showPosterPicker = true }
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }
@@ -285,6 +308,7 @@ struct ShowDetailView: View {
                 groupKey = "tmdb:\(id)"
             }
         }
+        .sheet(isPresented: $showPosterPicker) { PosterPickerView(items: eps) }
         .task(id: first?.tmdbID) {
             if let id = first?.tmdbID { details = await DetailsCache.shared.show(id) }
         }
