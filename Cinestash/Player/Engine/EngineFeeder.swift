@@ -10,6 +10,10 @@ final class EngineFeeder: @unchecked Sendable {
         /// Every frame to the end of the file has been queued.
         var finished = false
         var error: String?
+        /// A renderer has all it will take for now ("video" or "audio"), so there's enough to play.
+        var rendererFull: String?
+        var videoFrames = 0
+        var audioFrames = 0
     }
 
     /// How far ahead of the playhead frames are queued.
@@ -140,12 +144,14 @@ final class EngineFeeder: @unchecked Sendable {
                     else { continue }
                     let pts = Double(frame.timeNs) / 1e9
                     guard await waitForRoom(videoRenderer.isReadyForMoreMediaData, pts: pts, synchronizer: synchronizer,
-                                            generation: gen, ready: { videoRenderer.isReadyForMoreMediaData }) else { return }
+                                            generation: gen, name: "video", ready: { videoRenderer.isReadyForMoreMediaData }) else { return }
                     videoRenderer.enqueue(sample)
                     let end = pts + Double(video.frameDurationNs) / 1e9
-                    if end > newestVideo {
-                        newestVideo = end
-                        lock.withLock { current.bufferedUntil = end }
+                    newestVideo = max(newestVideo, end)
+                    let newest = newestVideo
+                    lock.withLock {
+                        current.bufferedUntil = newest
+                        current.videoFrames += 1
                     }
                 } else if let audio, frame.track == audio.track.number {
                     // Laced frames share their block's time; space them by their length.
@@ -156,9 +162,10 @@ final class EngineFeeder: @unchecked Sendable {
                     guard startNs >= target - 20_000_000,
                           let sample = makeAudioSample(frame.data, atNs: startNs, samples: samples, audio: audio) else { continue }
                     guard await waitForRoom(audioRenderer.isReadyForMoreMediaData, pts: Double(startNs) / 1e9,
-                                            synchronizer: synchronizer, generation: gen,
+                                            synchronizer: synchronizer, generation: gen, name: "audio",
                                             ready: { audioRenderer.isReadyForMoreMediaData }) else { return }
                     audioRenderer.enqueue(sample)
+                    lock.withLock { current.audioFrames += 1 }
                 }
             }
             index += 1
@@ -169,12 +176,18 @@ final class EngineFeeder: @unchecked Sendable {
     /// Waits until the renderer takes more and the frame is within `queueAhead` of the playhead.
     /// Returns false if this read was cancelled meanwhile.
     private func waitForRoom(_ initiallyReady: Bool, pts: Double, synchronizer: AVSampleBufferRenderSynchronizer,
-                             generation gen: Int, ready: () -> Bool) async -> Bool {
+                             generation gen: Int, name: String, ready: () -> Bool) async -> Bool {
         var isReady = initiallyReady
         while true {
             guard isCurrent(gen) else { return false }
             let now = synchronizer.currentTime().seconds
-            if isReady && (!now.isFinite || pts - now < Self.queueAhead) { return true }
+            if isReady && (!now.isFinite || pts - now < Self.queueAhead) {
+                lock.withLock { if current.rendererFull != nil { current.rendererFull = nil } }
+                return true
+            }
+            // While paused for buffering, Apple's renderers only take a second or two before
+            // saying they're full. That's enough to start: say so, or playback never begins.
+            if !isReady { lock.withLock { current.rendererFull = name } }
             try? await Task.sleep(nanoseconds: 20_000_000)
             isReady = ready()
         }
