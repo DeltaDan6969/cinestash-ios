@@ -76,7 +76,7 @@ final class VLCPlayerModel: ObservableObject {
     @Published var subtitleText: String?
     /// Live playback details from the engine, shown when asked for or when something's wrong.
     @Published var engineInfo: String?
-    @Published var showEngineInfo = false
+    @Published var showEngineInfo = UserDefaults.standard.object(forKey: SettingsKeys.playerDebugInfo) as? Bool ?? true
     /// Why the engine stopped, shown under "This file couldn't be played."
     @Published var failureDetail: String?
     /// Called when the engine can't go on, with the position and the reason, so another player can take over.
@@ -964,9 +964,13 @@ struct VLCPlayerScreen: View {
                     Button("End of Episode") { model.sleepTimer = .endOfEpisode }
                 }
             }
-            if model.engine != nil {
-                Button(model.showEngineInfo ? "Hide Playback Info" : "Show Playback Info", systemImage: "info.circle") {
+            if let engine = model.engine {
+                Button(model.showEngineInfo ? "Hide Playback Details" : "Show Playback Details", systemImage: "info.circle") {
                     model.showEngineInfo.toggle()
+                }
+                Button("Copy Playback Details", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = engine.fullReport
+                    flash("doc.on.doc", "Copied")
                 }
             }
             Button(model.fillScreen ? "Fit to Screen" : "Fill Screen",

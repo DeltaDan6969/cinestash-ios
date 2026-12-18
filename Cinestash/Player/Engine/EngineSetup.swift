@@ -45,10 +45,19 @@ struct EngineSetup: @unchecked Sendable {
 
     static let videoCodecs: Set<String> = ["V_MPEGH/ISO/HEVC", "V_MPEG4/ISO/AVC", "V_AV1"]
 
-    static func make(source: RemuxByteSource, cacheKey: String) async throws -> EngineSetup {
+    static func make(source: RemuxByteSource, cacheKey: String, log: EngineLog) async throws -> EngineSetup {
         let cached = RemuxCache.load(cacheKey, size: source.size)
         let header: MKVHeader
-        if let cached { header = cached.header } else { header = try await MatroskaReader.readHeader(source) }
+        if let cached {
+            header = cached.header
+            log.add("Track list and index from cache")
+        } else {
+            let began = Date()
+            header = try await MatroskaReader.readHeader(source)
+            log.add(String(format: "Read track list and index in %.2f s", Date().timeIntervalSince(began)))
+        }
+        log.add(String(format: "%ld tracks, %ld index points, %.0f min", header.tracks.count, header.cues.count,
+                       Double(header.durationNs) / 6e10))
         var entry = cached ?? RemuxCache.Entry(header: header, firstAudio: [:])
 
         guard let videoTrack = header.tracks.first(where: { $0.kind == .video && $0.isEnabled }) else {
@@ -89,7 +98,9 @@ struct EngineSetup: @unchecked Sendable {
         var rpuProfile = isHEVC ? entry.rpuProfile : 0
         for chunk in chunks.prefix(3) where (chosen != nil && firstAudio == nil) || rpuProfile == nil {
             let range = chunk.byteRange.lowerBound ..< min(chunk.byteRange.upperBound, chunk.byteRange.lowerBound + (4 << 20))
+            let began = Date()
             let data = try await source.read(range)
+            log.add(String(format: "Probe read %.1f MB in %.2f s", Double(data.count) / 1e6, Date().timeIntervalSince(began)))
             var wanted: Set<UInt64> = [videoTrack.number]
             if let chosen { wanted.insert(chosen.number) }
             let frames = MatroskaReader.frames(in: data, scale: header.timestampScale, tracks: wanted)
@@ -113,6 +124,19 @@ struct EngineSetup: @unchecked Sendable {
         RemuxCache.save(entry, key: cacheKey, size: source.size)
 
         let (video, features) = try makeVideo(videoTrack, lengthSize: lengthSize, rpuProfile: rpuProfile ?? 0)
+        let dv = videoTrack.dolbyVision.flatMap { FragmentedMP4.dolbyVisionInfo($0.record) }
+        log.add("Video: \(videoTrack.codecID) \(videoTrack.width)×\(videoTrack.height), transfer \(videoTrack.transfer), "
+                + "header DV profile \(dv.map { String($0.profile) } ?? "none"), stream DV profile \(rpuProfile ?? 0)")
+        log.add("Decoding as: " + (features.isEmpty ? "SDR" : features.joined(separator: ", "))
+                + (video.convertDolbyVision ? " · converting 7→8.1" : "") + (video.stripDolbyVision ? " · DV data removed" : ""))
+        if let audio = initialAudio {
+            log.add("Audio: \(audio.track.codecID) \(audio.config.sampleRate) Hz, \(audio.config.channels) ch"
+                    + (audio.isAtmos ? ", Atmos" : "") + ", \(audio.config.samplesPerFrame) samples/frame")
+        } else {
+            log.add("Audio: none")
+        }
+        log.add("\(chunks.count) parts of about 4 s; " + String(format: "average %.0f Mbit/s",
+                Double(source.size) * 8 / max(1, Double(header.durationNs) / 1e9) / 1e6))
         return EngineSetup(source: source, header: header, video: video, playableAudio: playable,
                            initialAudio: initialAudio, chunks: chunks, features: features)
     }

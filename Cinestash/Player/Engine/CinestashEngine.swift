@@ -36,6 +36,9 @@ final class CinestashEngine {
 
     private let setup: EngineSetup
     private let feeder: EngineFeeder
+    let log: EngineLog
+    private var lastLoggedState: State?
+    private var lastVideoStatus: AVQueuedSampleBufferRenderingStatus = .unknown
     let cueStore: SubtitleCueStore
 
     /// "Dolby Vision", "Dolby Atmos", "HDR10"…
@@ -58,11 +61,12 @@ final class CinestashEngine {
     private var bufferingSince: Date?
     private var startedAt = Date()
 
-    private init(setup: EngineSetup) {
+    private init(setup: EngineSetup, log: EngineLog) {
         self.setup = setup
+        self.log = log
         let store = SubtitleCueStore()
         cueStore = store
-        feeder = EngineFeeder(setup: setup, cueStore: store)
+        feeder = EngineFeeder(setup: setup, cueStore: store, log: log)
         audioChoices = setup.playableAudio.map { AudioChoice(number: $0.number, title: RemuxTrackChoice.label($0)) }
         textTracks = setup.header.tracks
             .filter { $0.kind == .subtitle && SubtitleParser.textCodecs.contains($0.codecID) && !$0.hasContentEncoding }
@@ -96,15 +100,19 @@ final class CinestashEngine {
     /// Reads the file's header and decides how to play it. Throws when this engine can't
     /// play the file, so the caller can use another player.
     static func open(url: URL, cacheKey: String) async throws -> CinestashEngine {
+        let log = EngineLog()
+        log.add(url.isFileURL ? "Opening downloaded file" : "Opening stream")
         let source: RemuxByteSource = url.isFileURL ? try FileByteSource(url: url) : try await HTTPByteSource.open(url)
-        let setup = try await EngineSetup.make(source: source, cacheKey: cacheKey)
-        return CinestashEngine(setup: setup)
+        log.add(String(format: "File size %.2f GB", Double(source.size) / 1e9))
+        let setup = try await EngineSetup.make(source: source, cacheKey: cacheKey, log: log)
+        return CinestashEngine(setup: setup, log: log)
     }
 
     // MARK: Playback
 
     func start(at seconds: Double) {
         startedAt = Date()
+        log.add(String(format: "Start at %.1f s", seconds))
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         restart(at: max(0, min(seconds, max(0, duration - 5))))
@@ -130,6 +138,7 @@ final class CinestashEngine {
     }
 
     func seek(to seconds: Double) {
+        log.add(String(format: "Seek to %.1f s", seconds))
         restart(at: max(0, min(seconds, max(0, duration - 1))))
     }
 
@@ -182,6 +191,17 @@ final class CinestashEngine {
             return
         }
         let ahead = status.bufferedUntil - now
+        defer {
+            if state != lastLoggedState {
+                log.add(String(format: "State: %@ (clock %.2f s, %.2f s ahead%@)", "\(state)", currentTime, ahead,
+                               status.rendererFull.map { ", \($0) renderer full" } ?? ""))
+                lastLoggedState = state
+            }
+        }
+        if videoRenderer.status != lastVideoStatus {
+            lastVideoStatus = videoRenderer.status
+            log.add("Video decoder: " + (lastVideoStatus == .rendering ? "rendering" : lastVideoStatus == .failed ? "FAILED" : "idle"))
+        }
         if state == .buffering {
             if bufferingSince == nil { bufferingSince = Date() }
         } else {
@@ -208,6 +228,12 @@ final class CinestashEngine {
 
     /// Seconds spent waiting for data so far (0 when not waiting).
     var bufferingSeconds: Double { bufferingSince.map { Date().timeIntervalSince($0) } ?? 0 }
+
+    /// Everything in the details panel plus the whole log, for copying.
+    var fullReport: String {
+        let summary = diagnostics.components(separatedBy: "\n— Log —").first ?? ""
+        return "Cinestash Player\n" + summary + "\n— Full log —\n" + log.all.joined(separator: "\n")
+    }
 
     /// What the engine is doing, for the on-screen playback info.
     var diagnostics: String {
@@ -237,6 +263,8 @@ final class CinestashEngine {
         if let error = audioRenderer.error { lines.append("Audio error: \((error as NSError).domain) \((error as NSError).code) \(error.localizedDescription)") }
         if let errorText { lines.append("Note: \(errorText)") }
         if let error = status.error { lines.append("Read error: \(error)") }
+        lines.append("— Log —")
+        lines += log.recent(14)
         return lines.joined(separator: "\n")
     }
 
@@ -253,6 +281,7 @@ final class CinestashEngine {
 
     private func handleDecoderFailure(_ error: Error?) {
         let detail = (error as NSError?).map { "\($0.localizedDescription) (\($0.domain) \($0.code))" } ?? "unknown error"
+        log.add("Video decoder failed: \(detail)")
         // A Dolby Vision stream the decoder won't take: try its HDR10 picture instead.
         if !triedPlainHEVC, setup.video.isDolbyVision {
             triedPlainHEVC = true

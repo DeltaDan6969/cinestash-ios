@@ -21,6 +21,7 @@ final class EngineFeeder: @unchecked Sendable {
 
     private let setup: EngineSetup
     private let cueStore: SubtitleCueStore
+    private let log: EngineLog
     private let lock = NSLock()
     private var current = Status()
     private var generation = 0
@@ -33,9 +34,10 @@ final class EngineFeeder: @unchecked Sendable {
     private var plainHEVC = false
     var textTracks: [CinestashEngine.TextTrack] = []
 
-    init(setup: EngineSetup, cueStore: SubtitleCueStore) {
+    init(setup: EngineSetup, cueStore: SubtitleCueStore, log: EngineLog) {
         self.setup = setup
         self.cueStore = cueStore
+        self.log = log
     }
 
     var status: Status { lock.withLock { current } }
@@ -91,7 +93,20 @@ final class EngineFeeder: @unchecked Sendable {
             if let existing = prefetched[index] { return existing }
             let source = setup.source
             let range = setup.chunks[index].byteRange
-            let task = Task.detached(priority: .userInitiated) { try await source.read(range) }
+            let log = self.log
+            let task = Task.detached(priority: .userInitiated) { () throws -> Data in
+                let began = Date()
+                do {
+                    let data = try await source.read(range)
+                    let seconds = Date().timeIntervalSince(began)
+                    log.add(String(format: "Read part %ld: %.1f MB in %.2f s (%.0f Mbit/s)", index, Double(data.count) / 1e6,
+                                   seconds, Double(data.count) * 8 / max(0.001, seconds) / 1e6))
+                    return data
+                } catch {
+                    if !(error is CancellationError) { log.add("Read part \(index) failed: \(error.localizedDescription)") }
+                    throw error
+                }
+            }
             prefetched[index] = task
             // 4K chunks can be 40 MB each: keep only the few around the playhead.
             for key in prefetched.keys where key < index - 1 || key > index + 3 {
@@ -117,6 +132,9 @@ final class EngineFeeder: @unchecked Sendable {
         var nextAudioNs: Int64 = 0
         var lastAudioBlockNs: Int64 = .min
         var newestVideo = Double(target) / 1e9
+        var sentVideo = false
+        var sentAudio = false
+        log.add("Reading from part \(index) of \(chunks.count)")
 
         while index < chunks.count {
             guard isCurrent(gen) else { return }
@@ -131,6 +149,11 @@ final class EngineFeeder: @unchecked Sendable {
             for ahead in 1 ... 2 where index + ahead < chunks.count { prefetch(index + ahead) }
 
             let frames = MatroskaReader.frames(in: data, scale: setup.header.timestampScale, tracks: wanted)
+            if !sentVideo {
+                let videoCount = frames.filter { $0.track == video.trackNumber }.count
+                let keyframes = frames.filter { $0.track == video.trackNumber && $0.keyframe }.count
+                log.add("Part \(index): \(frames.count) frames (\(videoCount) video, \(keyframes) keyframes)")
+            }
             for t in textTracks {
                 let cues = frames.filter { $0.track == t.number }.compactMap {
                     SubtitleParser.cue(fromMKV: $0, codecID: t.codecID, defaultDurationNs: t.defaultDurationNs)
@@ -141,11 +164,18 @@ final class EngineFeeder: @unchecked Sendable {
             for frame in frames {
                 if frame.track == video.trackNumber {
                     guard let sample = makeVideoSample(frame, video: video, plain: plain, hidden: frame.timeNs < target - 1_000_000)
-                    else { continue }
+                    else {
+                        if !sentVideo { log.add("Couldn't wrap a video frame (\(frame.data.count) bytes)") }
+                        continue
+                    }
                     let pts = Double(frame.timeNs) / 1e9
                     guard await waitForRoom(videoRenderer.isReadyForMoreMediaData, pts: pts, synchronizer: synchronizer,
                                             generation: gen, name: "video", ready: { videoRenderer.isReadyForMoreMediaData }) else { return }
                     videoRenderer.enqueue(sample)
+                    if !sentVideo {
+                        sentVideo = true
+                        log.add(String(format: "First video frame sent (%.2f s, keyframe: %@)", pts, frame.keyframe ? "yes" : "no"))
+                    }
                     let end = pts + Double(video.frameDurationNs) / 1e9
                     newestVideo = max(newestVideo, end)
                     let newest = newestVideo
@@ -166,11 +196,18 @@ final class EngineFeeder: @unchecked Sendable {
                                             ready: { audioRenderer.isReadyForMoreMediaData }) else { return }
                     audioRenderer.enqueue(sample)
                     lock.withLock { current.audioFrames += 1 }
+                    if !sentAudio {
+                        sentAudio = true
+                        log.add(String(format: "First audio frame sent (%.2f s, %ld bytes)", Double(startNs) / 1e9, frame.data.count))
+                    }
                 }
             }
             index += 1
         }
-        if isCurrent(gen) { lock.withLock { current.finished = true } }
+        if isCurrent(gen) {
+            lock.withLock { current.finished = true }
+            log.add("Reached the end of the file")
+        }
     }
 
     /// Waits until the renderer takes more and the frame is within `queueAhead` of the playhead.
@@ -187,7 +224,14 @@ final class EngineFeeder: @unchecked Sendable {
             }
             // While paused for buffering, Apple's renderers only take a second or two before
             // saying they're full. That's enough to start: say so, or playback never begins.
-            if !isReady { lock.withLock { current.rendererFull = name } }
+            if !isReady {
+                let first: Bool = lock.withLock {
+                    let changed = current.rendererFull != name
+                    current.rendererFull = name
+                    return changed
+                }
+                if first { log.add("\(name.capitalized) renderer full") }
+            }
             try? await Task.sleep(nanoseconds: 20_000_000)
             isReady = ready()
         }
