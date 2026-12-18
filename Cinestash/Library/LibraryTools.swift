@@ -447,13 +447,13 @@ struct PersonView: View {
 
     private var ownedMovies: [LibraryItem] {
         let ids = Set(credits.filter(\.isMovie).map(\.id))
-        return library.filter { $0.kind == .movie && $0.tmdbID.map(ids.contains) == true }.oneVersionEach()
+        return library.filter { $0.kind == .movie && $0.tmdbID.map { ids.contains($0) } == true }.oneVersionEach()
             .sorted { $0.releaseSortDate > $1.releaseSortDate }
     }
 
     private var ownedShows: [ShowGroup] {
         let ids = Set(credits.filter { !$0.isMovie }.map(\.id))
-        let episodes = library.filter { $0.kind == .episode && $0.tmdbID.map(ids.contains) == true }
+        let episodes = library.filter { $0.kind == .episode && $0.tmdbID.map { ids.contains($0) } == true }
         return ShowGroup.groups(from: episodes)
     }
 

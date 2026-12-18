@@ -76,7 +76,7 @@ struct StatsView: View {
             let genres = topGenres(list)
             if !genres.isEmpty {
                 Section("Favourite Genres") {
-                    ForEach(Array(genres.enumerated()), id: \.element.name) { index, genre in
+                    ForEach(Array(genres.enumerated()), id: \.offset) { index, genre in
                         HStack {
                             Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
                             Text(genre.name)
