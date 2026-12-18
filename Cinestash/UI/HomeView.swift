@@ -9,6 +9,7 @@ struct HomeView: View {
     @ObservedObject private var profiles = ProfileStore.shared
     @State private var showProfiles = false
     @State private var showEditHome = false
+    @State private var showStats = false
     @Query(filter: #Predicate<DownloadRecord> { $0.stateRaw == "done" }) private var savedDownloads: [DownloadRecord]
     @ObservedObject private var layout = HomeLayout.shared
     @ObservedObject private var savedFilters = SavedFilters.shared
@@ -293,7 +294,7 @@ struct HomeView: View {
                         if !profiles.current.isKids {
                             Button("Edit Home…", systemImage: "rectangle.grid.1x2") { showEditHome = true }
                         }
-                        NavigationLink { StatsView() } label: { Label("Your Stats", systemImage: "chart.bar.xaxis") }
+                        Button("Your Stats", systemImage: "chart.bar.xaxis") { showStats = true }
                     } label: {
                         Label("Sort", systemImage: "arrow.up.arrow.down")
                     }
@@ -307,6 +308,7 @@ struct HomeView: View {
             .sheet(isPresented: $showSettings) { SettingsView(isSheet: true) }
             .sheet(isPresented: $showProfiles) { ProfilePicker() }
             .sheet(isPresented: $showEditHome) { EditHomeView() }
+            .navigationDestination(isPresented: $showStats) { StatsView() }
             .sheet(item: $watchlistEntry) { entry in NavigationStack { TMDBTitleView(entry: entry) } }
         }
     }
