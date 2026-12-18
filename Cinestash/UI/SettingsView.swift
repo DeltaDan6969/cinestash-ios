@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.appleRemux) private var appleRemux = true
     @AppStorage(SettingsKeys.hdrFullBrightness) private var hdrFullBrightness = true
     @AppStorage(SettingsKeys.cinestashPlayer) private var cinestashPlayer = true
+    @AppStorage(SettingsKeys.playerDebugInfo) private var playerDebugInfo = true
     @State private var showPlaybackInfo = false
     @AppStorage(SettingsKeys.skipIntroSeconds) private var skipIntro = 85.0
     @AppStorage(SettingsKeys.openSubtitlesKey) private var openSubtitlesKey = ""
@@ -89,6 +90,15 @@ struct SettingsView: View {
                         }
                     }
                     .disabled(engine != EnginePreference.automatic.rawValue)
+                    if cinestashPlayer {
+                        Toggle(isOn: $playerDebugInfo) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Show Playback Details")
+                                Text("Shows what Cinestash Player is doing while it loads and plays, to help fix problems.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     Toggle("Dolby Vision & Atmos for MKV", isOn: $appleRemux)
                         .disabled(engine != EnginePreference.automatic.rawValue)
                     Toggle(isOn: $hdrFullBrightness) {
