@@ -297,11 +297,13 @@ final class CinestashEngine {
         }
         let codec = CMFormatDescriptionGetMediaSubType(setup.video.format)
         let fourCC = String(bytes: (0 ..< 4).map { UInt8(truncatingIfNeeded: codec >> (24 - 8 * $0)) }, encoding: .ascii) ?? "?"
+        var videoName = fourCC
+        if let soft = setup.video.soft { videoName = soft.label + " (FFmpeg)" }
         var lines = [
             "State: \(state)  ·  wants to play: \(wantsToPlay)  ·  clock rate: \(synchronizer.rate)",
             String(format: "Time %.2f s  ·  queued up to %.2f s (%.2f s ahead)", now, status.bufferedUntil, status.bufferedUntil - now),
             "Frames sent: \(status.videoFrames) video, \(status.audioFrames) audio  ·  reading finished: \(status.finished)",
-            "Video \(setup.video.soft.map { "\($0.label) (FFmpeg)" } ?? fourCC) \(setup.video.width)×\(setup.video.height): \(describe(videoRenderer.status)), "
+            "Video \(videoName) \(setup.video.width)×\(setup.video.height): \(describe(videoRenderer.status)), "
                 + "takes more: \(videoRenderer.isReadyForMoreMediaData)",
             "Audio \(audioSetup?.track.codecID ?? "none"): \(describe(audioRenderer.status)), "
                 + "takes more: \(audioRenderer.isReadyForMoreMediaData)",
