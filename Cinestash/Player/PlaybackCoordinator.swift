@@ -96,7 +96,7 @@ final class PlaybackCoordinator: ObservableObject {
                     return
                 }
                 // An AirPlay TV is picked: send it the video itself (full quality), not a mirror of the screen.
-                if AirPlayRoute.isActive, try await airPlay(item, fromStart: fromStart) {
+                if AirPlayRoute.isActive, !AirPlayRoute.isMirroring, try await airPlay(item, fromStart: fromStart) {
                     return
                 }
                 // Everything plays in Cinestash Player: no other player is used.
@@ -144,7 +144,7 @@ final class PlaybackCoordinator: ObservableObject {
         var url = try await LocalStreamProxy.shared.lanURL(for: local)
         var contentType = VideoFormats.mimeType(item.file.name) ?? "video/mp4"
         var isHLS = false
-        // Chromecasts can't open MKV files; repackage HEVC ones as HLS.
+        // Chromecasts can't open MKV files; repackage HEVC and H.264 ones as HLS.
         if VideoFormats.ext(item.file.name) == "mkv",
            let stream = try? await openRemux(sourceURL: local, cacheKey: item.progressKey) {
             url = try await LocalStreamProxy.shared.lanURL(for: stream.url)
@@ -196,8 +196,26 @@ final class PlaybackCoordinator: ObservableObject {
             present(url: local, session: playerSession, resumeAt: resume, remux: lan, forceNative: true, airPlay: true)
             return true
         } catch {
-            remuxLog.notice("AirPlay repackaging skipped: \(error.localizedDescription, privacy: .public)")
-            return false
+            // Playing in Cinestash Player now would send only the sound to the TV, so say why
+            // instead. Screen Mirroring still works: the player then shows on the TV as it is.
+            remuxLog.notice("AirPlay repackaging failed: \(error.localizedDescription, privacy: .public)")
+            let tv = AirPlayRoute.deviceName.map { "“\($0)”" } ?? "the TV"
+            errorMessage = "This video can't be sent to \(tv) over AirPlay (\(Self.airPlayReason(error))). "
+                + "Use Screen Mirroring in Control Center instead, or turn AirPlay off to watch it on this device."
+            return true
+        }
+    }
+
+    /// A short reason a file can't go over AirPlay, in plain words.
+    private static func airPlayReason(_ error: Error) -> String {
+        guard let remux = error as? RemuxError else { return error.localizedDescription }
+        switch remux {
+        case .notMatroska: return "the file type isn't supported"
+        case .unsupported(let what) where what.hasPrefix("audio"):
+            return "its sound is \(what.contains("DTS") ? "DTS" : what.contains("TRUEHD") ? "Dolby TrueHD" : "a format") TVs can't receive over AirPlay"
+        case .unsupported(let what): return "unsupported \(what)"
+        case .malformed(let what): return "the file looks damaged: \(what)"
+        case .badResponse(let code): return "the cloud returned error \(code)"
         }
     }
 

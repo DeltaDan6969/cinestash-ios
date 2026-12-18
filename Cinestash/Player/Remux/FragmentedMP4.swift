@@ -36,7 +36,10 @@ struct BoxWriter {
 
 /// The video track as it will be described to Apple's player.
 struct RemuxVideoConfig {
-    let sampleEntryType: String        // "hvc1" or "dvh1"
+    let sampleEntryType: String        // "hvc1", "dvh1" or "avc1"
+    /// "hvcC" for HEVC, "avcC" for H.264.
+    let configBoxType: String
+    /// The decoder configuration record (hvcC or avcC, as the MKV's CodecPrivate holds it).
     let hvcC: [UInt8]
     let dolbyVision: DolbyVisionConfig?
     let width: Int
@@ -52,6 +55,12 @@ struct RemuxVideoConfig {
     /// 16 (PQ) or 18 (HLG): written as a colour box (BT.2020) so Apple's player knows the
     /// video is HDR and switches the screen into HDR mode. Nil for SDR and Dolby Vision profile 5.
     var colourTransfer: Int? = nil
+
+    /// Bytes in each NAL unit's length prefix inside a sample.
+    var nalLengthSize: Int {
+        if configBoxType == "avcC" { return hvcC.count > 4 ? Int(hvcC[4] & 3) + 1 : 4 }
+        return hvcC.count > 21 ? Int(hvcC[21] & 3) + 1 : 4
+    }
 }
 
 /// One sample ready to be written into a fragment.
@@ -153,7 +162,7 @@ enum FragmentedMP4 {
         w.u32(0); w.u16(1)                           // reserved, frame_count
         w.zeros(32)                                  // compressorname
         w.u16(0x0018); w.u16(0xFFFF)                 // depth, pre_defined = -1
-        w.raw(BoxWriter.box("hvcC", v.hvcC))
+        w.raw(BoxWriter.box(v.configBoxType, v.hvcC))
         if let dv = v.dolbyVision { w.raw(BoxWriter.box(dv.boxType, dv.record)) }
         if let transfer = v.colourTransfer {
             var colr = BoxWriter()
@@ -226,6 +235,12 @@ enum FragmentedMP4 {
     }
 
     // MARK: Codec strings for HLS
+
+    /// "avc1.PPCCLL" from an avcC record (profile, constraint flags, level).
+    static func avcCodecString(_ avcC: [UInt8]) -> String? {
+        guard avcC.count >= 4, avcC[0] == 1 else { return nil }
+        return String(format: "avc1.%02X%02X%02X", avcC[1], avcC[2], avcC[3])
+    }
 
     /// "hvc1.2.4.L153.B0" from an HEVCDecoderConfigurationRecord.
     static func hevcCodecString(_ hvcC: [UInt8], prefix: String = "hvc1") -> String? {

@@ -14,6 +14,11 @@ enum AirPlayRoute {
         AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
     }
 
+    /// True while the whole screen is mirrored to a TV: Cinestash Player then shows there as it is.
+    static var isMirroring: Bool {
+        UIScreen.screens.count > 1
+    }
+
     static var deviceName: String? {
         AVAudioSession.sharedInstance().currentRoute.outputs.first { $0.portType == .airPlay }?.portName
     }
