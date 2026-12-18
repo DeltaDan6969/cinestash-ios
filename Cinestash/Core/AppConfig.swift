@@ -51,6 +51,8 @@ enum SettingsKeys {
     static let cinestashPlayer = "cinestashPlayer"
     /// Show the Cinestash Player's loading details and log over the picture.
     static let playerDebugInfo = "showPlaybackDetails"
+    /// Night mode: evens out loud and quiet parts and lifts dialogue.
+    static let nightMode = "nightMode"
     static let homeSort = "homeSort"
     static let openSubtitlesKey = "openSubtitlesKey"
     static let openSubtitlesUser = "openSubtitlesUser"

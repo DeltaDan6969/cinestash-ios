@@ -53,6 +53,9 @@ final class VLCPlayerModel: ObservableObject {
     @Published var isScrubbing = false
     @Published var rate: Float = 1
     @Published var subtitleDelay: Double = 0  // seconds
+    /// Sound against the picture, in seconds (positive: later).
+    @Published var audioDelay: Double = 0
+    @Published var nightMode = UserDefaults.standard.bool(forKey: SettingsKeys.nightMode)
     @Published var subtitleSize = UserDefaults.standard.object(forKey: SettingsKeys.subtitleScale) as? Int ?? 16
     @Published var fillScreen = false
     @Published var sleepTimer: SleepTimer = .off
@@ -92,6 +95,19 @@ final class VLCPlayerModel: ObservableObject {
     private var subtitleTimer: Timer?
     private var engineFailureHandled = false
     private let brightness = HDRBrightness()
+
+    // MARK: Chapters, previews, Picture in Picture, Lock Screen
+
+    /// Chapter marks (Cinestash Player), in time order.
+    @Published var chapters: [MKVChapter] = []
+    /// The preview picture for where the scrub bar is being dragged.
+    @Published var scrubImage: CGImage?
+    @Published var pipPossible = false
+    @Published var pipActive = false
+    private var pip: EnginePiP?
+    private var nowPlaying: NowPlaying?
+    private var thumbnailTask: Task<Void, Never>?
+    private var lastPlayingState: Bool?
 
     private let url: URL
     private var resumeAt: Double
@@ -156,8 +172,83 @@ final class VLCPlayerModel: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        setUpNowPlaying()
         loadSidecars()
     }
+
+    /// Lock Screen, Control Center and headphone controls.
+    fileprivate func setUpNowPlaying() {
+        let item = session.item
+        nowPlaying = NowPlaying(title: item.title, subtitle: item.subtitle, artworkPath: item.artworkPath, actions: .init(
+            play: { [weak self] in if self?.isPlaying == false { self?.togglePlay() } },
+            pause: { [weak self] in if self?.isPlaying == true { self?.togglePlay() } },
+            toggle: { [weak self] in self?.togglePlay() },
+            skip: { [weak self] seconds in self?.skip(Int32(seconds)) },
+            seek: { [weak self] seconds in self?.seek(to: seconds); self?.position = seconds },
+            next: session.next == nil ? nil : { [weak self] in self?.playNextNow() }))
+    }
+
+    /// Keeps the Lock Screen and the Picture in Picture window in step.
+    fileprivate func updateSystemPlayback() {
+        nowPlaying?.update(position: position, duration: duration, rate: rate, playing: isPlaying)
+        if lastPlayingState != isPlaying {
+            lastPlayingState = isPlaying
+            pip?.refresh()
+        }
+    }
+
+    // MARK: Chapters
+
+    /// The chapter playing now (index into `chapters`).
+    var currentChapter: Int? {
+        guard !chapters.isEmpty else { return nil }
+        let now = Int64(position * 1e9)
+        return chapters.lastIndex { $0.startNs <= now + 500_000_000 } ?? 0
+    }
+
+    func goToChapter(_ index: Int) {
+        guard chapters.indices.contains(index) else { return }
+        let seconds = Double(chapters[index].startNs) / 1e9
+        seek(to: seconds)
+        position = seconds
+    }
+
+    func nextChapter() {
+        guard let current = currentChapter, current + 1 < chapters.count else { return }
+        goToChapter(current + 1)
+    }
+
+    /// Back to the start of this chapter, or the one before when already near its start.
+    func previousChapter() {
+        guard let current = currentChapter else { return }
+        let start = Double(chapters[current].startNs) / 1e9
+        goToChapter(position - start > 3 || current == 0 ? current : current - 1)
+    }
+
+    // MARK: Scrub previews
+
+    var hasScrubPreviews: Bool { engine?.thumbnails != nil }
+
+    /// Asks for the preview at `seconds` while the scrub bar is dragged.
+    func requestScrubImage(at seconds: Double) {
+        guard let maker = engine?.thumbnails else { return }
+        thumbnailTask?.cancel()
+        thumbnailTask = Task { [weak self] in
+            let image = await maker.image(at: seconds)
+            guard !Task.isCancelled, let self, self.isScrubbing, let image else { return }
+            self.scrubImage = image
+        }
+    }
+
+    func endScrubbing() {
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
+        scrubImage = nil
+    }
+
+    // MARK: Picture in Picture
+
+    func togglePictureInPicture() { pip?.toggle() }
 
     private func loadSidecars() {
         guard let loadSidecar, !session.sidecarSubtitles.isEmpty else { return }
@@ -275,6 +366,7 @@ final class VLCPlayerModel: ObservableObject {
             lastReport = Date()
             onProgress(position, duration)
         }
+        updateSystemPlayback()
 
         // Skip Intro: offered in the first ten minutes of an episode.
         let skip = session.isEpisode && !introSkipped && position > 5 && position < 600
@@ -409,6 +501,28 @@ final class VLCPlayerModel: ObservableObject {
         subtitleDelay = 0
         if engine == nil { vlc { $0.currentVideoSubTitleDelay = 0 } }
     }
+    func shiftAudio(by seconds: Double) {
+        audioDelay = max(-5, min(5, (audioDelay + seconds).rounded(toPlaces: 2)))
+        applyAudioDelay()
+    }
+    func resetAudioDelay() {
+        audioDelay = 0
+        applyAudioDelay()
+    }
+    private func applyAudioDelay() {
+        let delay = audioDelay
+        if let engine {
+            engine.setAudioDelay(delay)
+        } else {
+            vlc { $0.currentAudioPlaybackDelay = Int(delay * 1_000_000) }
+        }
+    }
+    /// Night mode (Cinestash Player): remembered for next time.
+    func setNightMode(_ on: Bool) {
+        nightMode = on
+        UserDefaults.standard.set(on, forKey: SettingsKeys.nightMode)
+        engine?.setNightMode(on)
+    }
     func setSubtitleSize(_ value: Int) {
         subtitleSize = value
         UserDefaults.standard.set(value, forKey: SettingsKeys.subtitleScale)
@@ -475,6 +589,11 @@ final class VLCPlayerModel: ObservableObject {
         subtitleTimer = nil
         if position > 0 { onProgress(position, duration) }
         onEnded?(position, duration)
+        nowPlaying?.end()
+        nowPlaying = nil
+        pip?.end()
+        pip = nil
+        endScrubbing()
         if let engine {
             engine.stop()
             brightness.end()
@@ -523,6 +642,25 @@ extension VLCPlayerModel {
         if features.contains(where: { $0.hasPrefix("Dolby Vision") || $0.hasPrefix("HDR") || $0.hasPrefix("HLG") }) {
             brightness.begin()
         }
+
+        chapters = engine.chapters
+        if chapters.isEmpty {
+            Task { [weak self] in
+                let names = await engine.loadChapterNames()
+                if !names.isEmpty { self?.chapters = names }
+            }
+        }
+        let pip = EnginePiP(engine: engine)
+        pip.onSetPlaying = { [weak self] playing in
+            guard let self, playing != self.isPlaying else { return }
+            self.togglePlay()
+        }
+        pip.onSkip = { [weak self] seconds in self?.skip(Int32(seconds.rounded())) }
+        pip.onActiveChanged = { [weak self] active in self?.pipActive = active }
+        pip.onPossibleChanged = { [weak self] possible in self?.pipPossible = possible }
+        self.pip = pip
+        setUpNowPlaying()
+        if nightMode { engine.setNightMode(true) }
 
         engine.start(at: start)
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -704,6 +842,7 @@ struct VLCPlayerScreen: View {
     @State private var hideTask: Task<Void, Never>?
     @State private var showOnlineSubtitles = false
     @State private var showSubtitleTiming = false
+    @State private var showAudioSync = false
     /// Brief on-screen feedback for gestures ("+10s", volume, brightness).
     @State private var hud: (symbol: String, text: String)?
     @State private var hudTask: Task<Void, Never>?
@@ -715,6 +854,7 @@ struct VLCPlayerScreen: View {
         GeometryReader { geo in
             ZStack {
                 Color.black.ignoresSafeArea()
+                keyboardShortcuts
                 VLCDrawable(model: model).ignoresSafeArea()
                     .allowsHitTesting(false)
 
@@ -885,6 +1025,9 @@ struct VLCPlayerScreen: View {
         .sheet(isPresented: $showSubtitleTiming) {
             SubtitleTimingView(model: model).presentationDetents([.height(220)])
         }
+        .sheet(isPresented: $showAudioSync) {
+            AudioSyncView(model: model).presentationDetents([.height(220)])
+        }
     }
 
     private func upNextCard(_ next: PlayableItem, countdown: Int) -> some View {
@@ -928,6 +1071,52 @@ struct VLCPlayerScreen: View {
             .onEnded { _ in dragStart = nil }
     }
 
+    /// iPad keyboard: space plays/pauses, arrows skip and change volume, F fills, [ ] change
+    /// chapter, P starts Picture in Picture, Esc closes. Hold ⌘ to see them listed.
+    private var keyboardShortcuts: some View {
+        ZStack {
+            Button("Play/Pause") {
+                model.togglePlay()
+                flash(model.isPlaying ? "play.fill" : "pause.fill", model.isPlaying ? "Play" : "Paused")
+            }
+            .keyboardShortcut(.space, modifiers: [])
+            Button("Back 10 Seconds") { model.skip(-10); flash("gobackward.10", "−10s") }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+            Button("Forward 10 Seconds") { model.skip(10); flash("goforward.10", "+10s") }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+            Button("Back 1 Minute") { model.skip(-60); flash("gobackward.60", "−1m") }
+                .keyboardShortcut(.leftArrow, modifiers: .shift)
+            Button("Forward 1 Minute") { model.skip(60); flash("goforward.60", "+1m") }
+                .keyboardShortcut(.rightArrow, modifiers: .shift)
+            Button("Volume Up") { keyVolume(0.05) }
+                .keyboardShortcut(.upArrow, modifiers: [])
+            Button("Volume Down") { keyVolume(-0.05) }
+                .keyboardShortcut(.downArrow, modifiers: [])
+            Button(model.fillScreen ? "Fit to Screen" : "Fill Screen") { model.setFill(!model.fillScreen) }
+                .keyboardShortcut("f", modifiers: [])
+            if !model.chapters.isEmpty {
+                Button("Previous Chapter") { model.previousChapter(); flash("backward.end.fill", "Chapter") }
+                    .keyboardShortcut("[", modifiers: [])
+                Button("Next Chapter") { model.nextChapter(); flash("forward.end.fill", "Chapter") }
+                    .keyboardShortcut("]", modifiers: [])
+            }
+            if model.pipPossible {
+                Button("Picture in Picture") { model.togglePictureInPicture() }
+                    .keyboardShortcut("p", modifiers: [])
+            }
+            Button("Close Player") { close() }
+                .keyboardShortcut(.escape, modifiers: [])
+        }
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+    }
+
+    private func keyVolume(_ step: Double) {
+        let volume = model.changeVolume(by: step)
+        flash(volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", "\(Int(volume * 200))%")
+    }
+
     private func flash(_ symbol: String, _ text: String) {
         withAnimation(.easeOut(duration: 0.15)) { hud = (symbol, text) }
         hudTask?.cancel()
@@ -948,30 +1137,43 @@ struct VLCPlayerScreen: View {
                     }
                 }
                 Spacer()
+                if model.pipPossible || model.pipActive {
+                    Button { model.togglePictureInPicture() } label: {
+                        Image(systemName: model.pipActive ? "pip.exit" : "pip.enter").font(.title3)
+                    }
+                    .accessibilityLabel("Picture in Picture")
+                }
                 RoutePicker().frame(width: 30, height: 30)
+                if !model.chapters.isEmpty { chapterMenu }
                 trackMenus
                 moreMenu
             }
             .padding()
             Spacer()
             HStack(spacing: 48) {
+                if !model.chapters.isEmpty {
+                    Button { model.previousChapter(); tapFeedback += 1; scheduleHide() } label: { Image(systemName: "backward.end.fill").font(.system(size: 22)) }
+                        .accessibilityLabel("Previous Chapter")
+                }
                 Button { model.skip(-10); scheduleHide() } label: { Image(systemName: "gobackward.10") }
                 Button { model.togglePlay(); tapFeedback += 1; scheduleHide() } label: {
                     Image(systemName: model.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 44))
                 }
                 Button { model.skip(30); scheduleHide() } label: { Image(systemName: "goforward.30") }
+                if !model.chapters.isEmpty {
+                    Button { model.nextChapter(); tapFeedback += 1; scheduleHide() } label: { Image(systemName: "forward.end.fill").font(.system(size: 22)) }
+                        .accessibilityLabel("Next Chapter")
+                }
             }
             .font(.system(size: 30))
             Spacer()
             VStack(spacing: 4) {
-                Slider(value: Binding(get: { model.position }, set: { model.position = $0 }),
-                       in: 0...max(model.duration, 1)) { editing in
-                    model.isScrubbing = editing
-                    if !editing { model.seek(to: model.position) }
-                    scheduleHide()
-                }
+                scrubBar
                 HStack {
                     Text(Self.format(model.position))
+                    if let index = model.currentChapter {
+                        Text(model.chapters[index].title).lineLimit(1).foregroundStyle(.white.opacity(0.7))
+                    }
                     Spacer()
                     if model.rate != 1 { Text("\(Self.rateText(model.rate))×").foregroundStyle(.orange) }
                     if case .at(let date) = model.sleepTimer {
@@ -993,16 +1195,106 @@ struct VLCPlayerScreen: View {
         .onTapGesture { withAnimation { showControls = false } }
     }
 
+    /// The timeline, with chapter marks and, while dragging, a preview picture of where you'll land.
+    private var scrubBar: some View {
+        let length = max(model.duration, 1)
+        return Slider(value: Binding(get: { model.position }, set: { model.position = $0 }), in: 0...length) { editing in
+            model.isScrubbing = editing
+            if editing {
+                model.requestScrubImage(at: model.position)
+            } else {
+                model.endScrubbing()
+                model.seek(to: model.position)
+            }
+            scheduleHide()
+        }
+        .onChange(of: model.position) { _, value in
+            if model.isScrubbing { model.requestScrubImage(at: value) }
+        }
+        // A light tick each time scrubbing crosses into another chapter.
+        .sensoryFeedback(.selection, trigger: model.currentChapter) { _, _ in model.isScrubbing }
+        .background {
+            GeometryReader { geo in
+                // The track runs between the thumb's centre at each end.
+                let inset: CGFloat = 14
+                let width = max(1, geo.size.width - inset * 2)
+                ForEach(Array(model.chapters.enumerated()), id: \.offset) { index, chapter in
+                    if index > 0 {
+                        Capsule()
+                            .fill(.white.opacity(0.85))
+                            .frame(width: 2, height: 8)
+                            .position(x: inset + width * CGFloat(Double(chapter.startNs) / 1e9 / length), y: geo.size.height / 2)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .overlay(alignment: .bottomLeading) {
+            if model.isScrubbing {
+                GeometryReader { geo in
+                    let inset: CGFloat = 14
+                    let width = max(1, geo.size.width - inset * 2)
+                    let x = inset + width * CGFloat(min(1, max(0, model.position / length)))
+                    let cardWidth: CGFloat = model.scrubImage == nil ? 120 : 220
+                    let clamped = min(max(x, cardWidth / 2), geo.size.width - cardWidth / 2)
+                    VStack(spacing: 6) {
+                        if let image = model.scrubImage {
+                            Image(decorative: image, scale: 1)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: cardWidth)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.8), lineWidth: 1.5))
+                        }
+                        VStack(spacing: 1) {
+                            Text(Self.format(model.position)).font(.subheadline.monospacedDigit().weight(.semibold))
+                            if let index = model.currentChapter {
+                                Text(model.chapters[index].title).font(.caption2).lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(.black.opacity(0.6), in: Capsule())
+                    }
+                    .frame(width: cardWidth)
+                    .shadow(color: .black.opacity(0.5), radius: 8)
+                    .position(x: clamped, y: -(model.scrubImage == nil ? 24 : 24 + cardWidth * 9 / 32))
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var chapterMenu: some View {
+        Menu {
+            ForEach(Array(model.chapters.enumerated()), id: \.offset) { index, chapter in
+                Button { model.goToChapter(index); tapFeedback += 1; scheduleHide() } label: {
+                    let label = "\(chapter.title)  ·  \(Self.format(Double(chapter.startNs) / 1e9))"
+                    if index == model.currentChapter { Label(label, systemImage: "checkmark") } else { Text(label) }
+                }
+            }
+        } label: { Image(systemName: "list.bullet.rectangle").font(.title3) }
+        .accessibilityLabel("Chapters")
+    }
+
     private var trackMenus: some View {
         HStack(spacing: 20) {
             Menu {
-                ForEach(model.audioTracks) { track in
-                    Button { model.selectAudio(track) } label: {
-                        if track.id == model.currentAudio { Label(track.name, systemImage: "checkmark") } else { Text(track.name) }
+                Section {
+                    ForEach(model.audioTracks) { track in
+                        Button { model.selectAudio(track) } label: {
+                            if track.id == model.currentAudio { Label(track.name, systemImage: "checkmark") } else { Text(track.name) }
+                        }
                     }
                 }
+                Section {
+                    if model.engine != nil {
+                        Toggle(isOn: Binding(get: { model.nightMode }, set: { model.setNightMode($0) })) {
+                            Label("Night Mode", systemImage: "moon.stars")
+                        }
+                    }
+                    Button("Audio Sync…", systemImage: "waveform.path") { showAudioSync = true }
+                }
             } label: { Image(systemName: "speaker.wave.2.fill") }
-            .disabled(model.audioTracks.count < 2)
 
             Menu {
                 Section {
@@ -1110,6 +1402,30 @@ struct SubtitleTimingView: View {
             }
             .buttonStyle(.bordered)
             Text("Positive shows subtitles later.").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding()
+    }
+}
+
+/// Moves the sound earlier or later when it doesn't match the picture.
+struct AudioSyncView: View {
+    @ObservedObject var model: VLCPlayerModel
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Text("Audio Sync").font(.headline)
+            Text(model.audioDelay == 0 ? "In sync" : String(format: "%+.2f s", model.audioDelay))
+                .font(.title2.monospacedDigit().bold())
+            HStack(spacing: 14) {
+                Button("−0.1s") { model.shiftAudio(by: -0.1) }
+                Button("−0.02s") { model.shiftAudio(by: -0.02) }
+                Button("Reset") { model.resetAudioDelay() }
+                Button("+0.02s") { model.shiftAudio(by: 0.02) }
+                Button("+0.1s") { model.shiftAudio(by: 0.1) }
+            }
+            .buttonStyle(.bordered)
+            Text("Positive plays the sound later. Use it when voices come before lips move.")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .padding()
     }

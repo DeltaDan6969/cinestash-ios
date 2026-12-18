@@ -11,12 +11,15 @@ struct MovieCollection: Identifiable, Hashable {
 
 struct MoviesView: View {
     @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "movie" }, sort: \LibraryItem.title)
-    private var movies: [LibraryItem]
+    private var allMovieItems: [LibraryItem]
+    @ObservedObject private var profiles = ProfileStore.shared
+    private var movies: [LibraryItem] { allMovieItems.allowedForProfile() }
     @Query private var progress: [PlaybackProgress]
     @AppStorage("moviesSort") private var sortRaw = GridSort.title.rawValue
     @AppStorage("moviesUnwatchedOnly") private var unwatchedOnly = false
     @AppStorage("moviesGroupCollections") private var groupCollections = true
     @State private var genre: String?
+    @Namespace private var zoom
 
     private var sort: GridSort { GridSort(rawValue: sortRaw) ?? .title }
     private var watch: WatchIndex { WatchIndex(progress) }
@@ -61,6 +64,7 @@ struct MoviesView: View {
                                                    subtitle: "\(movies.oneVersionEach().filter { $0.collectionID == collection.id }.count) movies",
                                                    posterPath: collection.posterPath)
                                             .frame(width: 110)
+                                            .zoomSource("c:\(collection.id)", in: zoom)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -78,6 +82,7 @@ struct MoviesView: View {
                         NavigationLink(value: item) {
                             PosterCard(title: item.title, subtitle: subtitle(item), posterPath: item.posterPath,
                                        progress: watch.inProgress(item)?.fraction, watched: watch.isWatched(item))
+                                .zoomSource("m:" + item.key, in: zoom)
                         }
                         .buttonStyle(.plain)
                         .contextMenu { WatchedMenu(items: [item], watched: watch.isWatched(item)) }
@@ -112,8 +117,10 @@ struct MoviesView: View {
                 }
             }
             .navigationTitle("Movies")
-            .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0) }
-            .navigationDestination(for: MovieCollection.self) { CollectionDetailView(collection: $0) }
+            .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0).zoomDestination("m:" + $0.key, in: zoom) }
+            .navigationDestination(for: MovieCollection.self) {
+                CollectionDetailView(collection: $0).zoomDestination("c:\($0.id)", in: zoom)
+            }
         }
     }
 
@@ -222,9 +229,15 @@ struct WatchedMenu: View {
 
     var body: some View {
         if watched {
-            Button("Mark as Unwatched", systemImage: "eye.slash") { playback.setWatched(items, false) }
+            Button("Mark as Unwatched", systemImage: "eye.slash") {
+                playback.setWatched(items, false)
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
         } else {
-            Button("Mark as Watched", systemImage: "checkmark.circle") { playback.setWatched(items, true) }
+            Button("Mark as Watched", systemImage: "checkmark.circle") {
+                playback.setWatched(items, true)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
         }
     }
 }
@@ -236,8 +249,10 @@ struct MovieDetailView: View {
     @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "movie" }) private var allMovies: [LibraryItem]
     @State private var details: TMDBClient.MovieDetails?
     @State private var showFixMatch = false
+    @State private var showPosterPicker = false
     @State private var playTick = 0
     @State private var choosingVersion = false
+    @ObservedObject private var watchlist = Watchlist.shared
 
     init(item: LibraryItem) {
         self.item = item
@@ -307,9 +322,14 @@ struct MovieDetailView: View {
                             .buttonStyle(.bordered)
                             .accessibilityLabel("Play from start")
                         }
+                        if let trailer = TMDBClient.bestTrailer(details?.videos) {
+                            TrailerButton(video: trailer, compact: true)
+                        }
                         Button {
                             playTick += 1
                             playback.setWatched(versions, !watched)
+                            // Watched it: it's done with the watchlist.
+                            if !watched, let id = item.tmdbID { watchlist.remove(.movie, id) }
                         } label: {
                             Image(systemName: watched ? "checkmark.circle.fill" : "checkmark.circle").frame(height: 30)
                         }
@@ -343,7 +363,18 @@ struct MovieDetailView: View {
 
                 if !collectionMates.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(item.collectionName ?? "Collection").font(.title3.bold()).padding(.horizontal)
+                        if let id = item.collectionID {
+                            NavigationLink(value: MovieCollection(id: id, name: item.collectionName ?? "Collection",
+                                                                  posterPath: item.collectionPosterPath ?? item.posterPath,
+                                                                  backdropPath: item.collectionBackdropPath)) {
+                                HStack(spacing: 4) {
+                                    Text(item.collectionName ?? "Collection").font(.title3.bold())
+                                    Image(systemName: "chevron.right").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal)
+                        }
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(spacing: 14) {
                                 ForEach(collectionMates) { mate in
@@ -369,12 +400,22 @@ struct MovieDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     WatchedMenu(items: versions, watched: watched)
+                    if let entry = Watchlist.entry(movie: item) {
+                        Button(watchlist.contains(.movie, item.tmdbID) ? "Remove from Watchlist" : "Add to Watchlist",
+                               systemImage: watchlist.contains(.movie, item.tmdbID) ? "bookmark.slash" : "bookmark") {
+                            watchlist.toggle(entry)
+                        }
+                    }
                     DownloadMenu(items: [item])
                     Button("Fix Match…", systemImage: "wand.and.stars") { showFixMatch = true }
+                    if item.tmdbID != nil {
+                        Button("Choose Poster…", systemImage: "photo.on.rectangle") { showPosterPicker = true }
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }
         .sheet(isPresented: $showFixMatch) { FixMatchView(target: .movie(item)) }
+        .sheet(isPresented: $showPosterPicker) { PosterPickerView(items: versions) }
         .task(id: item.tmdbID) {
             if let id = item.tmdbID { details = await DetailsCache.shared.movie(id) }
         }
@@ -420,30 +461,99 @@ struct FileInfo: View {
 
 struct CollectionDetailView: View {
     let collection: MovieCollection
-    @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "movie" }) private var movies: [LibraryItem]
+    @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "movie" }) private var allMovieItems: [LibraryItem]
+    private var movies: [LibraryItem] { allMovieItems.allowedForProfile() }
     @Query private var progress: [PlaybackProgress]
+    @ObservedObject private var watchlist = Watchlist.shared
+    @State private var details: TMDBClient.CollectionDetails?
+    @State private var missingEntry: Watchlist.Entry?
 
     private var items: [LibraryItem] {
         movies.filter { $0.collectionID == collection.id }.oneVersionEach().sorted { $0.releaseSortDate < $1.releaseSortDate }
     }
 
+    /// Every film in the collection in release order: yours, and the ones you don't have.
+    private enum Slot: Identifiable {
+        case owned(LibraryItem)
+        case missing(TMDBClient.CollectionPart)
+        var id: String {
+            switch self {
+            case .owned(let item): return "o:" + item.key
+            case .missing(let part): return "m:\(part.id)"
+            }
+        }
+    }
+
+    private var slots: [Slot] {
+        let owned = items
+        guard let parts = details?.parts, !parts.isEmpty else { return owned.map { Slot.owned($0) } }
+        let byID = Dictionary(owned.compactMap { item in item.tmdbID.map { ($0, item) } }, uniquingKeysWith: { a, _ in a })
+        let ordered = parts.sorted { ($0.release_date ?? "9999") < ($1.release_date ?? "9999") }
+        var result: [Slot] = ordered.map { part in byID[part.id].map { Slot.owned($0) } ?? Slot.missing(part) }
+        // Anything of yours TMDB doesn't list (rare), at the end.
+        let listed = Set(parts.map(\.id))
+        result += owned.filter { $0.tmdbID == nil || !listed.contains($0.tmdbID!) }.map { Slot.owned($0) }
+        return result
+    }
+
     var body: some View {
         let watch = WatchIndex(progress)
+        let all = slots
+        let ownedCount = all.filter { if case .owned = $0 { return true } else { return false } }.count
+        let watchedCount = items.filter { watch.isWatched($0) }.count
         ScrollView {
-            DetailHero(backdropPath: collection.backdropPath, posterPath: collection.posterPath)
-            Text(collection.name).font(.largeTitle.bold()).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
+            DetailHero(backdropPath: collection.backdropPath ?? details?.backdrop_path, posterPath: collection.posterPath)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(details?.name ?? collection.name).font(.largeTitle.bold())
+                Text(details?.parts.isEmpty == false
+                     ? "You have \(ownedCount) of \(all.count) · \(watchedCount) watched"
+                     : "\(ownedCount) movies · \(watchedCount) watched")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                if ownedCount > 0 {
+                    ProgressView(value: Double(watchedCount), total: Double(max(1, ownedCount))).tint(.orange)
+                }
+                if let overview = details?.overview, !overview.isEmpty {
+                    Text(overview).font(.callout).foregroundStyle(.secondary).lineLimit(4)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 14)], spacing: 18) {
-                ForEach(items) { item in
-                    NavigationLink(value: item) {
-                        PosterCard(title: item.title, subtitle: item.year.map(String.init), posterPath: item.posterPath,
-                                   progress: watch.inProgress(item)?.fraction, watched: watch.isWatched(item))
+                ForEach(Array(all.enumerated()), id: \.element.id) { index, slot in
+                    switch slot {
+                    case .owned(let item):
+                        NavigationLink(value: item) {
+                            PosterCard(title: item.title, subtitle: "\(index + 1) · " + (item.year.map(String.init) ?? ""),
+                                       posterPath: item.posterPath,
+                                       progress: watch.inProgress(item)?.fraction, watched: watch.isWatched(item))
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { WatchedMenu(items: [item], watched: watch.isWatched(item)) }
+                    case .missing(let part):
+                        Button { missingEntry = Watchlist.entry(part: part) } label: {
+                            PosterCard(title: part.title,
+                                       subtitle: "\(index + 1) · " + (part.release_date.map { String($0.prefix(4)) } ?? "") + " · Not in library",
+                                       posterPath: part.poster_path)
+                                .opacity(0.45)
+                                .overlay(alignment: .topTrailing) {
+                                    if watchlist.contains(.movie, part.id) {
+                                        Image(systemName: "bookmark.fill").foregroundStyle(.orange).padding(6)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                    .contextMenu { WatchedMenu(items: [item], watched: watch.isWatched(item)) }
                 }
             }
             .padding()
         }
         .ignoresSafeArea(edges: .top)
+        .sheet(item: $missingEntry) { entry in
+            NavigationStack { TMDBTitleView(entry: entry) }
+                .presentationDetents([.large])
+        }
+        .task(id: collection.id) {
+            if let client = TMDBClient() { details = try? await client.collection(id: collection.id) }
+        }
     }
 }

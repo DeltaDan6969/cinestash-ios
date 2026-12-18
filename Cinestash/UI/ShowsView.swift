@@ -20,10 +20,13 @@ struct ShowGroup: Identifiable, Hashable {
 }
 
 struct ShowsView: View {
-    @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "episode" }) private var episodes: [LibraryItem]
+    @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "episode" }) private var allEpisodeItems: [LibraryItem]
+    @ObservedObject private var profiles = ProfileStore.shared
+    private var episodes: [LibraryItem] { allEpisodeItems.allowedForProfile() }
     @Query private var progress: [PlaybackProgress]
     @AppStorage("showsSort") private var sortRaw = GridSort.title.rawValue
     @AppStorage("showsUnwatchedOnly") private var unwatchedOnly = false
+    @Namespace private var zoom
     @State private var genre: String?
 
     private var sort: GridSort { GridSort(rawValue: sortRaw) ?? .title }
@@ -88,6 +91,7 @@ struct ShowsView: View {
                                        subtitle: entry.unwatched > 0 ? "\(entry.unwatched) unwatched" : "\(entry.show.episodeCount) episodes",
                                        posterPath: entry.show.posterPath,
                                        watched: entry.unwatched == 0, badge: entry.unwatched)
+                                .zoomSource("s:" + entry.show.id, in: zoom)
                         }
                         .buttonStyle(.plain)
                         .id(entry.id)
@@ -120,7 +124,7 @@ struct ShowsView: View {
                 }
             }
             .navigationTitle("TV Shows")
-            .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0) }
+            .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0).zoomDestination("s:" + $0.id, in: zoom) }
         }
     }
 }
@@ -134,7 +138,9 @@ struct ShowDetailView: View {
     @State private var selectedSeason: Int?
     @State private var details: TMDBClient.ShowDetails?
     @State private var showFixMatch = false
+    @State private var showPosterPicker = false
     @State private var playTick = 0
+    @ObservedObject private var watchlist = Watchlist.shared
 
     init(show: ShowGroup) {
         self.show = show
@@ -198,6 +204,24 @@ struct ShowDetailView: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
                         .sensoryFeedback(.impact, trigger: playTick)
+                    }
+                    let trailer = TMDBClient.bestTrailer(details?.videos)
+                    if trailer != nil || first?.tmdbID != nil {
+                        HStack {
+                            if let trailer { TrailerButton(video: trailer) }
+                            if let first, let id = first.tmdbID {
+                                let on = watchlist.contains(.show, id)
+                                Button {
+                                    watchlist.toggle(Watchlist.Entry(kind: .show, tmdbID: id, title: first.showTitle ?? show.title,
+                                                                     year: first.year, posterPath: first.posterPath,
+                                                                     backdropPath: first.backdropPath, overview: details?.overview,
+                                                                     addedAt: Date()))
+                                } label: {
+                                    Label(on ? "On Watchlist" : "Watchlist", systemImage: on ? "bookmark.fill" : "bookmark")
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
                     }
 
                     if let overview = details?.overview, !overview.isEmpty {
@@ -277,6 +301,9 @@ struct ShowDetailView: View {
                         }
                     }
                     Button("Fix Match…", systemImage: "wand.and.stars") { showFixMatch = true }
+                    if first?.tmdbID != nil {
+                        Button("Choose Poster…", systemImage: "photo.on.rectangle") { showPosterPicker = true }
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }
@@ -285,6 +312,7 @@ struct ShowDetailView: View {
                 groupKey = "tmdb:\(id)"
             }
         }
+        .sheet(isPresented: $showPosterPicker) { PosterPickerView(items: eps) }
         .task(id: first?.tmdbID) {
             if let id = first?.tmdbID { details = await DetailsCache.shared.show(id) }
         }

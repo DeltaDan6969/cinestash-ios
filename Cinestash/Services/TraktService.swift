@@ -70,6 +70,7 @@ final class TraktService: ObservableObject {
             isConnected = true
             await loadUsername()
             await importWatched()
+            await importWatchlist()
         } catch SourceError.cancelled {
             // closed the sign-in sheet
         } catch {
@@ -108,14 +109,14 @@ final class TraktService: ObservableObject {
 
     /// Tells Trakt where playback stopped. Trakt marks it watched past 80%.
     func scrobbleStop(key: String, position: Double, duration: Double) {
-        guard isConnected, Store.isProCached, duration > 0, position > 0, let item = libraryItem(key: key), var body = body(for: item) else { return }
+        guard isConnected, ProfileStore.isMain, Store.isProCached, duration > 0, position > 0, let item = libraryItem(key: key), var body = body(for: item) else { return }
         body["progress"] = min(100, position / duration * 100)
         Task { _ = try? await request("/scrobble/stop", method: "POST", body: body) }
     }
 
     /// Mirrors "Mark as Watched / Unwatched" to Trakt's history.
     func setWatched(_ items: [LibraryItem], _ watched: Bool) {
-        guard isConnected, Store.isProCached else { return }
+        guard isConnected, ProfileStore.isMain, Store.isProCached else { return }
         var movies: [[String: Any]] = []
         var shows: [Int: [Int: [Int]]] = [:]
         for item in items {
@@ -135,6 +136,32 @@ final class TraktService: ObservableObject {
         Task { _ = try? await request(path, method: "POST", body: ["movies": movies, "shows": showBody]) }
     }
 
+    // MARK: Watchlist
+
+    /// Adds to or removes from the Trakt watchlist.
+    func setOnWatchlist(kind: Watchlist.Kind, tmdbID: Int, _ on: Bool) {
+        guard isConnected, ProfileStore.isMain else { return }
+        let entry: [String: Any] = ["ids": ["tmdb": tmdbID]]
+        let body: [String: Any] = kind == .movie ? ["movies": [entry]] : ["shows": [entry]]
+        Task { _ = try? await request(on ? "/sync/watchlist" : "/sync/watchlist/remove", method: "POST", body: body) }
+    }
+
+    /// Brings Trakt's watchlist into the app's.
+    func importWatchlist() async {
+        guard isConnected, ProfileStore.isMain else { return }
+        struct Ids: Decodable { let tmdb: Int? }
+        struct Item: Decodable { let title: String?; let year: Int?; let ids: Ids }
+        struct Entry: Decodable { let type: String; let movie: Item?; let show: Item? }
+        guard let data = try? await request("/sync/watchlist"),
+              let list = try? JSONDecoder().decode([Entry].self, from: data) else { return }
+        let remote: [(kind: Watchlist.Kind, tmdbID: Int, title: String, year: Int?)] = list.compactMap { entry in
+            if entry.type == "movie", let m = entry.movie, let id = m.ids.tmdb { return (.movie, id, m.title ?? "Movie", m.year) }
+            if entry.type == "show", let s = entry.show, let id = s.ids.tmdb { return (.show, id, s.title ?? "Show", s.year) }
+            return nil
+        }
+        await Watchlist.shared.merge(fromTrakt: remote)
+    }
+
     /// Marks everything Trakt says you've watched as watched here.
     func importWatched() async {
         struct Ids: Decodable { let tmdb: Int? }
@@ -145,6 +172,7 @@ final class TraktService: ObservableObject {
             let show: S
             let seasons: [Season]?
         }
+        guard ProfileStore.isMain else { return }
         status = "Importing your Trakt history…"
         do {
             let movies = try JSONDecoder().decode([MovieEntry].self, from: try await request("/sync/watched/movies"))

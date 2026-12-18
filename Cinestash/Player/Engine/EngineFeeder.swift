@@ -40,6 +40,10 @@ final class EngineFeeder: @unchecked Sendable {
     private var audio: EngineAudio?
     private var synchronizer: AVSampleBufferRenderSynchronizer?
     private var plainHEVC = false
+    /// Night mode: decoded sound gets its loud parts evened out and dialogue lifted.
+    private var nightMode = false
+    /// Audio shifted against the picture (positive: sound later), for files that are out of sync.
+    private var audioOffsetNs: Int64 = 0
     private var pcmFormats: [String: CMAudioFormatDescription] = [:]
     /// "Renderer full" is normal while playing; log it once per start or seek.
     private var loggedFull: Set<String> = []
@@ -71,6 +75,12 @@ final class EngineFeeder: @unchecked Sendable {
 
     /// Play the HDR10 picture of a Dolby Vision stream from now on.
     func usePlainHEVC() { lock.withLock { plainHEVC = true } }
+
+    /// Takes effect from the next start or seek.
+    func setNightMode(_ on: Bool) { lock.withLock { nightMode = on } }
+
+    /// Takes effect from the next start or seek.
+    func setAudioOffset(ns: Int64) { lock.withLock { audioOffsetNs = ns } }
 
     func stop() {
         lock.withLock {
@@ -184,6 +194,9 @@ final class EngineFeeder: @unchecked Sendable {
         /// Mix surround down to stereo when the output (speakers, headphones) is stereo.
         let downmix: Bool
         let softVideo: SoftVideoDecoder?
+        /// Night mode processing for decoded sound (nil when off).
+        let night: NightProcessor?
+        let audioOffsetNs: Int64
         let imageTrack: MKVTrack?
         let imageDecoder: SoftSubtitleDecoder?
         let tracks: [UInt64: MKVTrack]
@@ -203,7 +216,8 @@ final class EngineFeeder: @unchecked Sendable {
 
         init(gen: Int, target: Int64, videoRenderer: AVSampleBufferVideoRenderer, audioRenderer: AVSampleBufferAudioRenderer,
              synchronizer: AVSampleBufferRenderSynchronizer, audio: EngineAudio?, plain: Bool, downmix: Bool,
-             softVideo: SoftVideoDecoder?, imageTrack: MKVTrack?, imageDecoder: SoftSubtitleDecoder?,
+             softVideo: SoftVideoDecoder?, night: NightProcessor?, audioOffsetNs: Int64,
+             imageTrack: MKVTrack?, imageDecoder: SoftSubtitleDecoder?,
              tracks: [UInt64: MKVTrack], wanted: Set<UInt64>) {
             self.gen = gen
             self.target = target
@@ -214,6 +228,8 @@ final class EngineFeeder: @unchecked Sendable {
             self.plain = plain
             self.downmix = downmix
             self.softVideo = softVideo
+            self.night = night
+            self.audioOffsetNs = audioOffsetNs
             self.imageTrack = imageTrack
             self.imageDecoder = imageDecoder
             self.tracks = tracks
@@ -226,6 +242,7 @@ final class EngineFeeder: @unchecked Sendable {
         let (videoRenderer, audioRenderer, audio, synchronizer, plain, imageNumber) = lock.withLock {
             (self.videoRenderer, self.audioRenderer, self.audio, self.synchronizer, self.plainHEVC, self.imageTrack)
         }
+        let (night, audioOffsetNs) = lock.withLock { (self.nightMode, self.audioOffsetNs) }
         guard let videoRenderer, let audioRenderer, let synchronizer else { return }
         let video = setup.video
         var wanted: Set<UInt64> = [video.trackNumber]
@@ -266,6 +283,7 @@ final class EngineFeeder: @unchecked Sendable {
 
         let pass = Pass(gen: gen, target: target, videoRenderer: videoRenderer, audioRenderer: audioRenderer,
                         synchronizer: synchronizer, audio: audio, plain: plain, downmix: downmix, softVideo: softVideo,
+                        night: night && audio?.decoder != nil ? NightProcessor() : nil, audioOffsetNs: audioOffsetNs,
                         imageTrack: imageTrack, imageDecoder: imageDecoder, tracks: tracks, wanted: wanted)
         if let demuxer = setup.demuxer {
             await runDemux(demuxer, pass)
@@ -469,6 +487,7 @@ final class EngineFeeder: @unchecked Sendable {
             // Decoded here. The sound runs on continuously from where it started; it's lined up
             // with the file's times again only after a gap.
             guard var out = decoder.decode(frame.data) else { return true }
+            if let night = p.night { out = night.process(out) }
             if p.downmix { out = SoftAudioDecoder.downmixToStereo(out) }
             let lengthNs = Int64(Double(out.frames) * 1e9 / Double(out.sampleRate))
             let pieceNs: Int64
@@ -507,8 +526,8 @@ final class EngineFeeder: @unchecked Sendable {
                 p.pendingFrames = 0
             }
             guard let ready else { return true }
-            startNs = readyStart
-            made = makePCMSample(ready, atNs: readyStart, audio: audio)
+            startNs = readyStart + p.audioOffsetNs
+            made = makePCMSample(ready, atNs: startNs, audio: audio)
         } else if let config = audio.config {
             // Laced frames share their block's time; space them by their length.
             startNs = frame.timeNs == p.lastAudioBlockNs ? p.nextAudioNs : frame.timeNs
@@ -516,13 +535,14 @@ final class EngineFeeder: @unchecked Sendable {
             let samples = config.duration(of: frame.data)
             p.nextAudioNs = startNs + Int64(Double(samples) * 1e9 / Double(max(1, config.sampleRate)))
             guard startNs >= p.target - 20_000_000 else { return true }
-            made = makeAudioSample(frame.data, atNs: startNs, samples: samples, audio: audio)
+            made = makeAudioSample(frame.data, atNs: startNs + p.audioOffsetNs, samples: samples, audio: audio)
         } else {
             return true
         }
         guard let sample = made else { return true }
         let renderer = p.audioRenderer
-        guard await waitForRoom(renderer.isReadyForMoreMediaData, pts: Double(startNs) / 1e9,
+        let shownNs = audio.decoder != nil ? startNs : startNs + p.audioOffsetNs
+        guard await waitForRoom(renderer.isReadyForMoreMediaData, pts: Double(shownNs) / 1e9,
                                 synchronizer: p.synchronizer, generation: p.gen, name: "audio",
                                 ready: { renderer.isReadyForMoreMediaData }) else { return false }
         renderer.enqueue(sample)

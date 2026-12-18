@@ -332,3 +332,108 @@ extension Array where Element == LibraryItem {
         return filter { seen.insert($0.versionGroupKey).inserted }
     }
 }
+
+/// Posters the user picked instead of TMDB's default, kept across library refreshes.
+enum ArtworkOverrides {
+    private static let key = "posterOverrides"
+
+    private static var all: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    /// "m:603" for a movie, "s:1399" for a show (its episodes share the show's TMDB id).
+    static func id(for item: LibraryItem) -> String? {
+        guard let tmdb = item.tmdbID else { return nil }
+        return (item.kind == .movie ? "m:" : "s:") + String(tmdb)
+    }
+
+    static func poster(for item: LibraryItem) -> String? { id(for: item).flatMap { all[$0] } }
+
+    static func set(_ path: String?, for item: LibraryItem) {
+        guard let id = id(for: item) else { return }
+        all[id] = path
+    }
+}
+
+/// Pick a different poster from the ones TMDB has for this movie or show.
+struct PosterPickerView: View {
+    /// Every library item that shows this poster (all versions of a movie, or all episodes).
+    let items: [LibraryItem]
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
+    @State private var posters: [TMDBClient.ImageInfo] = []
+    @State private var loading = true
+    @State private var message: String?
+
+    private var first: LibraryItem? { items.first }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                if let message { Text(message).foregroundStyle(.secondary).padding() }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12)], spacing: 12) {
+                    ForEach(posters) { poster in
+                        Button { choose(poster.file_path) } label: {
+                            Artwork(path: poster.file_path, size: "w185")
+                                .aspectRatio(2 / 3, contentMode: .fit)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay {
+                                    if poster.file_path == first?.posterPath {
+                                        RoundedRectangle(cornerRadius: 8).stroke(.orange, lineWidth: 3)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding()
+            }
+            .overlay { if loading { ProgressView() } }
+            .navigationTitle("Choose Poster")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                if first.flatMap({ ArtworkOverrides.poster(for: $0) }) != nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Use Default") { resetToDefault() }
+                    }
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        defer { loading = false }
+        guard let first, let id = first.tmdbID, let client = TMDBClient() else {
+            message = "This title isn't matched on The Movie Database yet."
+            return
+        }
+        let images: TMDBClient.Images?
+        if first.kind == .movie { images = try? await client.images(movie: id) } else { images = try? await client.images(show: id) }
+        posters = (images?.posters ?? []).sorted { ($0.vote_average ?? 0) > ($1.vote_average ?? 0) }
+        if posters.isEmpty { message = "No other posters found." }
+    }
+
+    private func choose(_ path: String) {
+        guard let first else { return }
+        ArtworkOverrides.set(path, for: first)
+        for item in items { item.posterPath = path }
+        try? context.save()
+        dismiss()
+    }
+
+    private func resetToDefault() {
+        guard let first else { return }
+        ArtworkOverrides.set(nil, for: first)
+        Task {
+            guard let id = first.tmdbID, let client = TMDBClient() else { return }
+            let path: String?
+            if first.kind == .movie { path = (try? await client.movie(id: id))?.poster_path } else { path = (try? await client.show(id: id))?.poster_path }
+            for item in items { item.posterPath = path }
+            try? context.save()
+            dismiss()
+        }
+    }
+}

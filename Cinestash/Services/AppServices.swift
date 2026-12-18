@@ -41,6 +41,7 @@ final class AppServices {
             sync.push(record)
             widget.scheduleUpdate()
         }
+        Watchlist.shared.trakt = trakt
         playback.onWatchedChanged = { [trakt, downloads] items, watched in
             trakt.setWatched(items, watched)
             if watched { downloads.removeWatched(keys: items.map(\.key)) }

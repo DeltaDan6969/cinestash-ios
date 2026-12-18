@@ -168,6 +168,8 @@ final class LibraryItem {
     var subtitleData: Data?
     /// Comma-separated names of the main cast, from TMDB (for search).
     var cast: String?
+    /// Age rating with its country ("GB:15", "US:PG-13"), for Kids profiles.
+    var certification: String?
 
     init(sourceID: UUID, folderID: UUID, file: RemoteItem, parsed: ParsedName) {
         self.key = ProgressKey.make(sourceID: sourceID, fileID: file.id)

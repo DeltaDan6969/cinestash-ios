@@ -214,6 +214,27 @@ struct MKVTrack: Codable {
     }
 }
 
+/// A chapter mark: where it starts and its name ("Chapter 3", "The Heist"…).
+struct MKVChapter: Codable, Hashable {
+    let startNs: Int64
+    let title: String
+}
+
+extension MKVChapter {
+    /// Sorted, duplicates removed, and blank names filled in ("Chapter 4").
+    static func tidy(_ list: [MKVChapter]) -> [MKVChapter] {
+        var result: [MKVChapter] = []
+        for chapter in list.sorted(by: { $0.startNs < $1.startNs }) where result.last?.startNs != chapter.startNs {
+            result.append(chapter)
+        }
+        // A single chapter at the start isn't worth showing.
+        if result.count < 2 { return [] }
+        return result.enumerated().map { index, chapter in
+            chapter.title.isEmpty ? MKVChapter(startNs: chapter.startNs, title: "Chapter \(index + 1)") : chapter
+        }
+    }
+}
+
 struct MKVCue: Codable {
     let timeNs: Int64
     let clusterPosition: Int64   // absolute file offset
@@ -242,6 +263,8 @@ struct MKVHeader: Codable {
     var segmentDataStart: Int64 = 0
     /// Where the last cluster's data ends (start of the next top-level element after it, or EOF).
     var clustersEnd: Int64 = 0
+    /// Chapter marks, in time order (nil when the file has none).
+    var chapters: [MKVChapter]?
 }
 
 /// Random access to the file's bytes.
@@ -301,6 +324,12 @@ enum MatroskaReader {
         }
         let (tracksBuffer, tracks) = try await element(in: head, orReadAt: tracksPos, from: source)
         header.tracks = parseTracks(tracksBuffer, tracks)
+
+        if let chaptersPos = positions[MKVID.chapters],
+           let (buffer, e) = try? await element(in: head, orReadAt: chaptersPos, from: source), e.id == MKVID.chapters {
+            let chapters = parseChapters(buffer, e)
+            if !chapters.isEmpty { header.chapters = chapters }
+        }
 
         guard let cuesPos = positions[MKVID.cues] else { throw RemuxError.unsupported("no seek index in this file") }
         let (cuesBuffer, cues) = try await readElement(source, at: cuesPos)
@@ -426,6 +455,46 @@ enum MatroskaReader {
             tracks.append(t)
         }
         return tracks
+    }
+
+    /// The default edition's chapters (or the first edition's), hidden ones left out.
+    static func parseChapters(_ b: EBMLBuffer, _ e: EBMLElement) -> [MKVChapter] {
+        var editions: [(isDefault: Bool, chapters: [MKVChapter])] = []
+        for edition in b.children(from: e.dataStart, to: e.dataEnd ?? b.count) where edition.id == 0x45B9 {
+            var isDefault = false
+            var hidden = false
+            var chapters: [MKVChapter] = []
+            for atom in b.children(from: edition.dataStart, to: edition.dataEnd ?? b.count) {
+                if atom.id == 0x45DB { isDefault = b.uint(atom) != 0 }
+                if atom.id == 0x45BD { hidden = b.uint(atom) != 0 }
+                guard atom.id == 0xB6 else { continue }
+                var start: Int64?
+                var atomHidden = false
+                var enabled = true
+                var title = ""
+                for c in b.children(from: atom.dataStart, to: atom.dataEnd ?? b.count) {
+                    switch c.id {
+                    case 0x91: start = Int64(clamping: b.uint(c))
+                    case 0x98: atomHidden = b.uint(c) != 0
+                    case 0x4598: enabled = b.uint(c) != 0
+                    case 0x80:
+                        // ChapterDisplay: the first name wins.
+                        if title.isEmpty {
+                            for d in b.children(from: c.dataStart, to: c.dataEnd ?? b.count) where d.id == 0x85 {
+                                title = b.string(d).trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                        }
+                    default: break
+                    }
+                }
+                if let start, !atomHidden, enabled {
+                    chapters.append(MKVChapter(startNs: start, title: title))
+                }
+            }
+            if !hidden || editions.isEmpty { editions.append((isDefault, chapters)) }
+        }
+        let chosen = editions.first(where: { $0.isDefault && !$0.chapters.isEmpty }) ?? editions.first(where: { !$0.chapters.isEmpty })
+        return MKVChapter.tidy(chosen?.chapters ?? [])
     }
 
     private static func parseCues(_ b: EBMLBuffer, _ e: EBMLElement, videoTrack: UInt64?, scale: UInt64,

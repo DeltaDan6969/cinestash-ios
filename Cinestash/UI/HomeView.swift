@@ -5,13 +5,18 @@ struct HomeView: View {
     @EnvironmentObject private var playback: PlaybackCoordinator
     @EnvironmentObject private var scanner: LibraryScanner
     @Query(sort: \PlaybackProgress.updatedAt, order: .reverse) private var progress: [PlaybackProgress]
-    @Query(sort: \LibraryItem.addedAt, order: .reverse) private var items: [LibraryItem]
+    @Query(sort: \LibraryItem.addedAt, order: .reverse) private var allItems: [LibraryItem]
+    @ObservedObject private var profiles = ProfileStore.shared
+    @State private var showProfiles = false
+    private var items: [LibraryItem] { allItems.allowedForProfile() }
     @Query private var accounts: [SourceAccount]
     @AppStorage(SettingsKeys.homeSort) private var sortRaw = LibrarySort.dateAdded.rawValue
 
     private var sort: LibrarySort { LibrarySort(rawValue: sortRaw) ?? .dateAdded }
 
     @State private var showSettings = false
+    @State private var watchlistEntry: Watchlist.Entry?
+    @ObservedObject private var watchlist = Watchlist.shared
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var continueWatching: [PlaybackProgress] {
@@ -104,6 +109,90 @@ struct HomeView: View {
         return result
     }
 
+    // MARK: Smarter rows
+
+    /// Unwatched movies, one version each.
+    private var unwatchedMovies: [LibraryItem] {
+        let watch = WatchIndex(progress)
+        return items.filter { $0.kind == .movie && !watch.isWatched($0) && watch.inProgress($0) == nil }.oneVersionEach()
+    }
+
+    /// "Because You Watched …": unwatched movies sharing the most genres with the last movie finished.
+    private var becauseYouWatched: (title: String, items: [LibraryItem])? {
+        let watch = WatchIndex(progress)
+        let lookup = byKey
+        guard let seed = progress.lazy.compactMap({ p -> LibraryItem? in
+            guard let item = lookup[p.key], item.kind == .movie, !item.genreList.isEmpty,
+                  p.isWatched || p.fraction > 0.5 else { return nil }
+            return item
+        }).first else { return nil }
+        let genres = Set(seed.genreList)
+        let scored = unwatchedMovies.compactMap { item -> (LibraryItem, Int)? in
+            guard item.versionGroupKey != seed.versionGroupKey, !watch.isWatched(item) else { return nil }
+            let shared = genres.intersection(item.genreList).count
+            // Same collection counts extra: the next film in a series is the obvious pick.
+            let bonus = item.collectionID != nil && item.collectionID == seed.collectionID ? 3 : 0
+            return shared + bonus > 0 ? (item, shared + bonus) : nil
+        }
+        let picks = scored.sorted { a, b in a.1 != b.1 ? a.1 > b.1 : (a.0.rating ?? 0) > (b.0.rating ?? 0) }.prefix(20).map(\.0)
+        return picks.count >= 3 ? (seed.title, Array(picks)) : nil
+    }
+
+    /// Unwatched films in 4K, HDR or Dolby Vision (from their file names).
+    private var unwatchedPremium: [LibraryItem] {
+        let list = unwatchedMovies.filter { Self.isPremium($0.fileName) }.sorted { ($0.rating ?? 0) > ($1.rating ?? 0) }
+        return list.count >= 3 ? Array(list.prefix(20)) : []
+    }
+
+    static func isPremium(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        let tokens = lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        let set = Set(tokens)
+        return set.contains("2160p") || set.contains("4k") || set.contains("uhd") || set.contains("dv")
+            || set.contains("dovi") || set.contains("hdr") || set.contains("hdr10") || lower.contains("dolby.vision")
+            || lower.contains("dolby vision")
+    }
+
+    /// Unwatched films under 1 h 40, best rated first.
+    private var shortOnTime: [LibraryItem] {
+        let list = unwatchedMovies.filter { ($0.runtime ?? 0) > 0 && ($0.runtime ?? 0) <= 100 }
+            .sorted { ($0.rating ?? 0) > ($1.rating ?? 0) }
+        return list.count >= 3 ? Array(list.prefix(20)) : []
+    }
+
+    /// The library movie or show for a watchlist entry, when you have it.
+    private func owned(_ entry: Watchlist.Entry) -> LibraryItem? {
+        switch entry.kind {
+        case .movie: return items.first { $0.kind == .movie && $0.tmdbID == entry.tmdbID }
+        case .show: return items.first { $0.kind == .episode && $0.tmdbID == entry.tmdbID }
+        }
+    }
+
+    @ViewBuilder
+    private func watchlistCard(_ entry: Watchlist.Entry) -> some View {
+        if let item = owned(entry) {
+            if item.kind == .movie {
+                NavigationLink(value: item) {
+                    PosterCard(title: entry.title, subtitle: "In your library", posterPath: item.posterPath ?? entry.posterPath)
+                        .frame(width: posterWidth)
+                }
+            } else if let show = ShowGroup.groups(from: items.filter { $0.showGroupKey == item.showGroupKey }).first {
+                NavigationLink(value: show) {
+                    PosterCard(title: entry.title, subtitle: "In your library", posterPath: show.posterPath ?? entry.posterPath)
+                        .frame(width: posterWidth)
+                }
+            }
+        } else {
+            Button { watchlistEntry = entry } label: {
+                PosterCard(title: entry.title, subtitle: entry.year.map(String.init), posterPath: entry.posterPath)
+                    .frame(width: posterWidth)
+            }
+            .contextMenu {
+                Button("Remove from Watchlist", systemImage: "bookmark.slash") { watchlist.remove(entry.kind, entry.tmdbID) }
+            }
+        }
+    }
+
     private var newMovies: [LibraryItem] {
         let movies = items.filter { $0.kind == .movie }.oneVersionEach()
         let sorted = sort == .dateAdded ? movies
@@ -164,6 +253,21 @@ struct HomeView: View {
                             }
                         }
                     }
+                    if !watchlist.entries.isEmpty {
+                        shelf("Watchlist") {
+                            ForEach(watchlist.entries) { entry in watchlistCard(entry) }
+                        }
+                    }
+                    if let because = becauseYouWatched {
+                        shelf("Because You Watched \(because.title)") {
+                            ForEach(because.items) { item in
+                                NavigationLink(value: item) {
+                                    PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
+                                        .frame(width: posterWidth)
+                                }
+                            }
+                        }
+                    }
                     if !newMovies.isEmpty {
                         shelf(sort == .dateAdded ? "Recently Added Movies" : "Latest Movie Releases") {
                             ForEach(newMovies) { item in
@@ -179,6 +283,27 @@ struct HomeView: View {
                             ForEach(newShows) { show in
                                 NavigationLink(value: show) {
                                     PosterCard(title: show.title, subtitle: "\(show.episodeCount) episodes", posterPath: show.posterPath)
+                                        .frame(width: posterWidth)
+                                }
+                            }
+                        }
+                    }
+                    if !unwatchedPremium.isEmpty {
+                        shelf("Unwatched in 4K & HDR") {
+                            ForEach(unwatchedPremium) { item in
+                                NavigationLink(value: item) {
+                                    PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
+                                        .frame(width: posterWidth)
+                                }
+                            }
+                        }
+                    }
+                    if !shortOnTime.isEmpty {
+                        shelf("Short on Time") {
+                            ForEach(shortOnTime) { item in
+                                NavigationLink(value: item) {
+                                    PosterCard(title: item.title, subtitle: item.runtime.map { Format.runtime(minutes: $0) },
+                                               posterPath: item.posterPath)
                                         .frame(width: posterWidth)
                                 }
                             }
@@ -226,8 +351,16 @@ struct HomeView: View {
                     .accessibilityElement(children: .combine)
                 }
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                        .accessibilityLabel("Settings")
+                    if !profiles.current.isKids {
+                        Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                            .accessibilityLabel("Settings")
+                    }
+                }
+                if profiles.profiles.count > 1 {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { showProfiles = true } label: { ProfileAvatar(profile: profiles.current, size: 28) }
+                            .accessibilityLabel("Profile: \(profiles.current.name)")
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) { CastButton() }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -243,9 +376,12 @@ struct HomeView: View {
                 }
             }
             .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0) }
+            .navigationDestination(for: MovieCollection.self) { CollectionDetailView(collection: $0) }
             .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0) }
             .refreshable { scanner.scanAll() }
             .sheet(isPresented: $showSettings) { SettingsView(isSheet: true) }
+            .sheet(isPresented: $showProfiles) { ProfilePicker() }
+            .sheet(item: $watchlistEntry) { entry in NavigationStack { TMDBTitleView(entry: entry) } }
         }
     }
 

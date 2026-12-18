@@ -65,6 +65,7 @@ struct RootView: View {
             case .active:
                 scanner.scanIfStale()
                 AppServices.shared.sync.pull()
+                Task { await AppServices.shared.trakt.importWatchlist() }
             case .background:
                 lock.lockIfEnabled()
                 BackgroundRefresh.schedule()

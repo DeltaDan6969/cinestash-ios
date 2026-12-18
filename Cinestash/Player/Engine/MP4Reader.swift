@@ -31,6 +31,8 @@ struct MP4Track {
     var defaultDurationNs: Int64 = 0
     /// Samples in decode order.
     var samples: [MP4Sample] = []
+    /// Track IDs of QuickTime chapter tracks this track points at ("tref"/"chap").
+    var chapterRefs: [UInt64] = []
 }
 
 /// Reads the sample tables of an MP4/MOV file (not fragmented ones), so its frames can be
@@ -43,13 +45,24 @@ enum MP4Reader {
         return ["ftyp", "moov", "free", "wide", "mdat", "skip"].contains(type)
     }
 
-    static func read(_ source: RemuxByteSource) async throws -> (durationNs: Int64, tracks: [MP4Track]) {
-        guard let (start, size) = try await findMoov(source) else { throw RemuxError.malformed("no movie header (moov)") }
-        guard size <= 96 << 20 else { throw RemuxError.unsupported("movie header too big") }
-        let moov = [UInt8](try await source.read(start ..< start + size))
+    static func read(_ source: RemuxByteSource, cacheKey: String? = nil) async throws
+        -> (durationNs: Int64, tracks: [MP4Track], chapters: [MKVChapter], chapterSamples: [MP4Sample]) {
+        let moov: [UInt8]
+        if let cacheKey, let cached = MoovCache.load(cacheKey, size: source.size) {
+            moov = [UInt8](cached)
+        } else {
+            guard let (start, size) = try await findMoov(source) else { throw RemuxError.malformed("no movie header (moov)") }
+            guard size <= 96 << 20 else { throw RemuxError.unsupported("movie header too big") }
+            let data = try await source.read(start ..< start + size)
+            // Big files have big headers (tens of MB for a long 4K film): keep them for next time.
+            if let cacheKey, size >= 1 << 20 { MoovCache.save(data, key: cacheKey, size: source.size) }
+            moov = [UInt8](data)
+        }
         var movieTimescale: UInt32 = 1000
         var movieDuration: UInt64 = 0
         var tracks: [MP4Track] = []
+        var textTracks: [MP4Track] = []
+        var chapters: [MKVChapter] = []
         for box in boxes(moov, 8, moov.count) {
             switch box.type {
             case "mvhd":
@@ -62,7 +75,12 @@ enum MP4Reader {
                     movieDuration = UInt64(be32(moov, box.payload + 16))
                 }
             case "trak":
-                if let track = try parseTrack(moov, box.payload, box.end, movieTimescale: movieTimescale) { tracks.append(track) }
+                if let track = try parseTrack(moov, box.payload, box.end, movieTimescale: movieTimescale) {
+                    if track.handler == "text" { textTracks.append(track) } else { tracks.append(track) }
+                }
+            case "udta":
+                // Nero chapters ("chpl"), written by many tools alongside or instead of a chapter track.
+                for u in boxes(moov, box.payload, box.end) where u.type == "chpl" { chapters = parseChpl(moov, u.payload, u.end) }
             case "mvex":
                 // Fragmented files keep their samples in moof boxes, which aren't read here.
                 if tracks.allSatisfy({ $0.samples.isEmpty }) { throw RemuxError.unsupported("fragmented MP4") }
@@ -71,7 +89,48 @@ enum MP4Reader {
         }
         guard tracks.contains(where: { !$0.samples.isEmpty }) else { throw RemuxError.unsupported("fragmented or empty MP4") }
         let durationNs = movieTimescale > 0 ? Int64(Double(movieDuration) * 1e9 / Double(movieTimescale)) : 0
-        return (durationNs, tracks)
+        // A QuickTime chapter track: a text track the video or sound points at. Its samples (the
+        // names) are read later, so they don't hold up the start.
+        let referenced = Set(tracks.flatMap(\.chapterRefs))
+        let chapterTrack = textTracks.first { referenced.contains($0.id) }
+        let chapterSamples = chapters.isEmpty ? (chapterTrack?.samples ?? []) : []
+        return (durationNs, tracks, MKVChapter.tidy(chapters), chapterSamples)
+    }
+
+    /// Nero "chpl": version, flags, (4 reserved bytes in version 1), count, then for each chapter
+    /// a 64-bit start in 100 ns units and a length-prefixed UTF-8 name.
+    private static func parseChpl(_ b: [UInt8], _ start: Int, _ end: Int) -> [MKVChapter] {
+        guard start + 5 <= end else { return [] }
+        var p = start + 4
+        if b[start] != 0 { p += 4 }
+        guard p < end else { return [] }
+        let count = Int(b[p])
+        p += 1
+        var result: [MKVChapter] = []
+        for _ in 0 ..< count {
+            guard p + 9 <= end else { break }
+            let time = Int64(bitPattern: be64(b, p))
+            let length = Int(b[p + 8])
+            p += 9
+            guard p + length <= end else { break }
+            let title = String(decoding: b[p ..< p + length], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            p += length
+            result.append(MKVChapter(startNs: time * 100, title: title))
+        }
+        return result
+    }
+
+    /// The name in a QuickTime text sample: a 16-bit length, then UTF-8 (or UTF-16 with a byte-order mark).
+    static func chapterTitle(_ data: Data) -> String {
+        let b = [UInt8](data)
+        guard b.count >= 2 else { return "" }
+        let length = min(Int(be16(b, 0)), b.count - 2)
+        let text = Array(b[2 ..< 2 + length])
+        if text.count >= 2, (text[0] == 0xFE && text[1] == 0xFF) || (text[0] == 0xFF && text[1] == 0xFE) {
+            let encoding: String.Encoding = text[0] == 0xFE ? .utf16BigEndian : .utf16LittleEndian
+            return (String(data: Data(text[2...]), encoding: encoding) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return String(decoding: text, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: Tracks
@@ -85,6 +144,11 @@ enum MP4Reader {
             switch box.type {
             case "tkhd":
                 track.id = UInt64(be32(b, box.payload + (b[box.payload] == 1 ? 20 : 12)))
+            case "tref":
+                for r in boxes(b, box.payload, box.end) where r.type == "chap" {
+                    var p = r.payload
+                    while p + 4 <= r.end { track.chapterRefs.append(UInt64(be32(b, p))); p += 4 }
+                }
             case "edts":
                 for e in boxes(b, box.payload, box.end) where e.type == "elst" {
                     let v = b[e.payload]
@@ -119,7 +183,7 @@ enum MP4Reader {
             default: break
             }
         }
-        guard let stbl, track.timescale > 0, ["vide", "soun"].contains(track.handler) else { return nil }
+        guard let stbl, track.timescale > 0, ["vide", "soun", "text"].contains(track.handler) else { return nil }
         // The edit list's start and any leading gap, in the track's timescale.
         let shift = Int64(Double(emptyEdit) * Double(track.timescale) / Double(max(1, movieTimescale))) - mediaTime
         try parseSampleTable(b, stbl.0, stbl.1, shift: shift, into: &track)
@@ -374,5 +438,50 @@ enum MP4Reader {
             p = d.end
         }
         return nil
+    }
+}
+
+/// Movie headers of large MP4 files, kept on disk so opening (or resuming) them again skips
+/// downloading the header. Oldest are removed past 400 MB.
+enum MoovCache {
+    private static let limit: Int64 = 400 << 20
+
+    private static var folder: URL {
+        let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Moov", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private static func file(_ key: String, size: Int64) -> URL {
+        let safe = "\(key)-\(size)".map { $0.isLetter || $0.isNumber ? $0 : "_" }
+        return folder.appendingPathComponent(String(String(safe).suffix(120)) + ".moov")
+    }
+
+    static func load(_ key: String, size: Int64) -> Data? {
+        let url = file(key, size: size)
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count >= 8 else { return nil }
+        // Mark as recently used.
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return data
+    }
+
+    static func save(_ data: Data, key: String, size: Int64) {
+        try? data.write(to: file(key, size: size), options: .atomic)
+        trim()
+    }
+
+    private static func trim() {
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys) else { return }
+        var entries = files.compactMap { url -> (URL, Int64, Date)? in
+            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
+            return (url, Int64(values.fileSize ?? 0), values.contentModificationDate ?? .distantPast)
+        }
+        var total = entries.reduce(Int64(0)) { $0 + $1.1 }
+        entries.sort { $0.2 < $1.2 }
+        for entry in entries where total > limit {
+            try? FileManager.default.removeItem(at: entry.0)
+            total -= entry.1
+        }
     }
 }

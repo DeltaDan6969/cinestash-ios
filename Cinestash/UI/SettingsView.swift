@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.hdrFullBrightness) private var hdrFullBrightness = true
     @AppStorage(SettingsKeys.cinestashPlayer) private var cinestashPlayer = true
     @AppStorage(SettingsKeys.playerDebugInfo) private var playerDebugInfo = false
+    @AppStorage(SettingsKeys.nightMode) private var nightMode = false
     @State private var showPlaybackInfo = false
     @AppStorage(SettingsKeys.skipIntroSeconds) private var skipIntro = 85.0
     @AppStorage(SettingsKeys.openSubtitlesKey) private var openSubtitlesKey = ""
@@ -23,6 +24,8 @@ struct SettingsView: View {
     @EnvironmentObject private var trakt: TraktService
     @EnvironmentObject private var lock: AppLock
     @EnvironmentObject private var store: Store
+    @ObservedObject private var profiles = ProfileStore.shared
+    @State private var showProfilePicker = false
     @State private var reports = Diagnostics.reports()
     var isSheet = false
     @Environment(\.dismiss) private var dismiss
@@ -79,11 +82,34 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        ProfilesSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ProfileAvatar(profile: profiles.current, size: 30)
+                            VStack(alignment: .leading) {
+                                Text("Profiles")
+                                Text("Watching as \(profiles.current.name)").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("Give each person their own Continue Watching, and make Kids profiles that only show titles rated for their age.")
+                }
+
+                Section {
                     // Everything plays in Cinestash Player, so there's no player to choose.
                     Toggle(isOn: $playerDebugInfo) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Show Playback Details")
                             Text("Shows what Cinestash Player is doing while it loads and plays, to help fix problems.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    Toggle(isOn: $nightMode) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Night Mode")
+                            Text("Quiet parts louder, loud parts quieter and dialogue clearer, for watching at low volume. Atmos plays as its surround mix while it's on.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
@@ -273,6 +299,21 @@ struct SettingsView: View {
                 }
             }
             .sheet(isPresented: $showPlaybackInfo) { PlaybackInfoSheet() }
+            .overlay {
+                // Kids can't change settings: only switch back to another profile.
+                if profiles.current.isKids {
+                    ContentUnavailableView {
+                        Label("Settings Are Locked", systemImage: "lock.fill")
+                    } description: {
+                        Text("\(profiles.current.name) is a Kids profile.")
+                    } actions: {
+                        Button("Switch Profile") { showProfilePicker = true }.buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.systemGroupedBackground))
+                }
+            }
+            .sheet(isPresented: $showProfilePicker) { ProfilePicker() }
             .navigationTitle("Settings")
             .toolbar {
                 if isSheet {

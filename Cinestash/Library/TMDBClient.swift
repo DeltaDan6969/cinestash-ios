@@ -21,6 +21,43 @@ struct TMDBClient {
         let profile_path: String?
     }
     struct Credits: Decodable { let cast: [CastMember] }
+    struct Video: Decodable, Hashable {
+        let key: String
+        let site: String
+        let type: String
+        let name: String?
+        let official: Bool?
+        let iso_639_1: String?
+    }
+    struct Videos: Decodable { let results: [Video] }
+    struct ImageInfo: Decodable, Hashable, Identifiable {
+        let file_path: String
+        let iso_639_1: String?
+        let vote_average: Double?
+        let width: Int?
+        let height: Int?
+        var id: String { file_path }
+    }
+    struct Images: Decodable {
+        let posters: [ImageInfo]?
+        let backdrops: [ImageInfo]?
+    }
+    struct CollectionPart: Decodable, Identifiable, Hashable {
+        let id: Int
+        let title: String
+        let overview: String?
+        let poster_path: String?
+        let backdrop_path: String?
+        let release_date: String?
+    }
+    struct CollectionDetails: Decodable {
+        let id: Int
+        let name: String
+        let overview: String?
+        let poster_path: String?
+        let backdrop_path: String?
+        let parts: [CollectionPart]
+    }
     struct MovieDetails: Decodable {
         let id: Int
         let runtime: Int?
@@ -29,6 +66,20 @@ struct TMDBClient {
         let tagline: String?
         let belongs_to_collection: CollectionRef?
         let credits: Credits?
+        let videos: Videos?
+        let release_dates: ReleaseDates?
+    }
+    struct ReleaseDates: Decodable {
+        struct Country: Decodable {
+            struct Release: Decodable { let certification: String? }
+            let iso_3166_1: String
+            let release_dates: [Release]
+        }
+        let results: [Country]
+    }
+    struct ContentRatings: Decodable {
+        struct CountryRating: Decodable { let iso_3166_1: String; let rating: String? }
+        let results: [CountryRating]
     }
     struct NextEpisode: Decodable, Hashable {
         let air_date: String?
@@ -47,6 +98,8 @@ struct TMDBClient {
         let tagline: String?
         let number_of_seasons: Int?
         let credits: Credits?
+        let videos: Videos?
+        let content_ratings: ContentRatings?
     }
     private struct Page<T: Decodable>: Decodable { let results: [T] }
 
@@ -123,11 +176,57 @@ struct TMDBClient {
     }
 
     func movieDetails(id: Int, credits: Bool = false) async throws -> MovieDetails {
-        try await get("/movie/\(id)", credits ? ["append_to_response": "credits"] : [:], as: MovieDetails.self)
+        try await get("/movie/\(id)", credits ? ["append_to_response": "credits,videos,release_dates"] : [:], as: MovieDetails.self)
     }
 
     func showDetails(id: Int, credits: Bool = false) async throws -> ShowDetails {
-        try await get("/tv/\(id)", credits ? ["append_to_response": "credits"] : [:], as: ShowDetails.self)
+        try await get("/tv/\(id)", credits ? ["append_to_response": "credits,videos,content_ratings"] : [:], as: ShowDetails.self)
+    }
+
+    /// Posters and backdrops for a movie or show (English and text-free ones).
+    func images(movie id: Int) async throws -> Images {
+        try await get("/movie/\(id)/images", ["include_image_language": "en,null"], as: Images.self)
+    }
+
+    func images(show id: Int) async throws -> Images {
+        try await get("/tv/\(id)/images", ["include_image_language": "en,null"], as: Images.self)
+    }
+
+    /// Every film in a collection ("The Dark Knight Collection").
+    func collection(id: Int) async throws -> CollectionDetails {
+        try await get("/collection/\(id)", as: CollectionDetails.self)
+    }
+
+    /// The age rating where the user lives (else the US one): "PG-13", "15", "TV-MA"…
+    static func certification(_ details: MovieDetails?) -> String? {
+        guard let countries = details?.release_dates?.results else { return nil }
+        for code in Rating.regions {
+            if let c = countries.first(where: { $0.iso_3166_1 == code }),
+               let cert = c.release_dates.compactMap({ $0.certification }).first(where: { !$0.isEmpty }) {
+                return Rating.tag(code, cert)
+            }
+        }
+        return nil
+    }
+
+    static func certification(_ details: ShowDetails?) -> String? {
+        guard let ratings = details?.content_ratings?.results else { return nil }
+        for code in Rating.regions {
+            if let r = ratings.first(where: { $0.iso_3166_1 == code })?.rating, !r.isEmpty { return Rating.tag(code, r) }
+        }
+        return nil
+    }
+
+    /// The best trailer to show: an official YouTube trailer, else any trailer or teaser.
+    static func bestTrailer(_ videos: Videos?) -> Video? {
+        let list = (videos?.results ?? []).filter { $0.site == "YouTube" }
+        let ranked = list.sorted { a, b in
+            func score(_ v: Video) -> Int {
+                (v.type == "Trailer" ? 4 : v.type == "Teaser" ? 2 : 0) + (v.official == true ? 2 : 0) + (v.iso_639_1 == "en" ? 1 : 0)
+            }
+            return score(a) > score(b)
+        }
+        return ranked.first { $0.type == "Trailer" || $0.type == "Teaser" }
     }
 
     func season(show: Int, season: Int) async throws -> [Episode] {
