@@ -753,7 +753,27 @@ struct VLCPlayerScreen: View {
                 }
                 if showControls { controls.transition(.opacity) }
 
-                if let note = model.engineNote, showEngineNote {
+                if let note = model.engineNote, showEngineNote, model.engineFeatures.isEmpty {
+                    // A message rather than badges (e.g. why VLC is playing this file).
+                    VStack {
+                        Label(note, systemImage: "info.circle")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                            .frame(maxWidth: 560)
+                            .padding(.top, 70)
+                            .padding(.horizontal, 24)
+                            .onTapGesture { withAnimation { showEngineNote = false } }
+                        Spacer()
+                    }
+                    .transition(.opacity)
+                    .task {
+                        // Long enough to read (or screenshot); tap to hide sooner.
+                        try? await Task.sleep(nanoseconds: 20_000_000_000)
+                        withAnimation { showEngineNote = false }
+                    }
+                } else if let note = model.engineNote, showEngineNote {
                     VStack(alignment: .trailing, spacing: 8) {
                         FormatBadgeRow(features: model.engineFeatures)
                         Text("Cinestash Player")

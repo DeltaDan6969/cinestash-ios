@@ -116,12 +116,16 @@ final class PlaybackCoordinator: ObservableObject {
                 let progress = progressRecord(for: item)
                 let resume = fromStart || progress.isWatched ? 0 : (progress.isInProgress ? progress.position : 0)
                 let playerSession = session(for: item)
-                if let engine = await cinestashEngine(for: item, url: url) {
+                let (engine, engineProblem) = await cinestashEngine(for: item, url: url)
+                if let engine {
                     presentEngine(engine, url: url, session: playerSession, resumeAt: resume)
                     return
                 }
                 let (remux, skipped) = await appleRemux(for: item, sourceURL: url, memoryKey: playerSession.memoryKey)
-                present(url: url, session: playerSession, resumeAt: resume, remux: remux, vlcReason: skipped)
+                let reason = [engineProblem.map { "Cinestash Player couldn't open it: \($0)." }, skipped]
+                    .compactMap { $0 }.joined(separator: " ")
+                present(url: url, session: playerSession, resumeAt: resume, remux: remux,
+                        vlcReason: reason.isEmpty ? nil : reason)
             } catch SourceError.cancelled {
             } catch {
                 errorMessage = error.localizedDescription
@@ -283,15 +287,16 @@ final class PlaybackCoordinator: ObservableObject {
     /// so Apple's player (which has Dolby's decoders) can play it. Nil means use VLC.
     /// Returns the repackaged stream, or (for MKVs) why VLC is used instead.
     /// Opens an MKV, MP4 or MOV in Cinestash's own player; nil when it's off or can't play this file.
-    private func cinestashEngine(for item: PlayableItem, url: URL) async -> CinestashEngine? {
+    /// The engine, or why it couldn't open the file (nil reason when it's simply not used).
+    private func cinestashEngine(for item: PlayableItem, url: URL) async -> (CinestashEngine?, String?) {
         guard ["mkv", "mp4", "m4v", "mov"].contains(VideoFormats.ext(item.file.name)), enginePreference == .automatic,
-              UserDefaults.standard.object(forKey: SettingsKeys.cinestashPlayer) as? Bool ?? true else { return nil }
+              UserDefaults.standard.object(forKey: SettingsKeys.cinestashPlayer) as? Bool ?? true else { return (nil, nil) }
         let key = item.progressKey
         do {
-            return try await withTimeout(seconds: 25) { try await CinestashEngine.open(url: url, cacheKey: key) }
+            return (try await withTimeout(seconds: 25) { try await CinestashEngine.open(url: url, cacheKey: key) }, nil)
         } catch {
             remuxLog.notice("Cinestash Player skipped: \(error.localizedDescription, privacy: .public)")
-            return nil
+            return (nil, error.localizedDescription)
         }
     }
 

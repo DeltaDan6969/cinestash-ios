@@ -270,6 +270,11 @@ actor MegaClient {
         return node
     }
 
+    /// Drops a saved download link, so the next request asks MEGA for a fresh one.
+    func forgetLink(_ handle: String) {
+        downloadLinks[handle] = nil
+    }
+
     /// A temporary download URL for the (encrypted) file bytes.
     func downloadLink(_ handle: String) async throws -> (url: String, size: Int64) {
         if let cached = downloadLinks[handle], Date().timeIntervalSince(cached.at) < 20 * 60 {
@@ -304,6 +309,9 @@ final class MegaSource: MediaSource, AccountLabeling {
     func playbackRequest(for item: RemoteItem) async throws -> PlaybackRequest {
         let node = try await client.node(item.id)
         let client = self.client
+        // A link saved from an earlier play may have stopped working (e.g. after the app was in
+        // the background): start each play with a fresh one.
+        await client.forgetLink(node.handle)
         let contentType = VideoFormats.mimeType(item.name)
         // Placeholder URL: the planner fetches a fresh MEGA link per range request.
         return PlaybackRequest(url: URL(string: MegaAPI.endpoint)!, headers: nil, fileName: item.name,
