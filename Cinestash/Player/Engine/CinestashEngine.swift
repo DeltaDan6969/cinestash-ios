@@ -106,8 +106,7 @@ final class CinestashEngine {
 
     /// Reads the file's header and decides how to play it. Throws when this engine can't
     /// play the file, so the caller can use another player.
-    static func open(url: URL, cacheKey: String) async throws -> CinestashEngine {
-        let log = EngineLog()
+    static func open(url: URL, cacheKey: String, log: EngineLog = EngineLog()) async throws -> CinestashEngine {
         log.add(url.isFileURL ? "Opening downloaded file" : "Opening stream")
         let source: RemuxByteSource = url.isFileURL ? try FileByteSource(url: url) : try await HTTPByteSource.open(url)
         log.add(String(format: "File size %.2f GB", Double(source.size) / 1e9))

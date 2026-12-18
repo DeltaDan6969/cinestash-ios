@@ -64,6 +64,8 @@ enum TrackMemory {
 final class PlaybackCoordinator: ObservableObject {
     @Published var isPreparing = false
     @Published var errorMessage: String?
+    /// The player's loading log when a file couldn't be opened (for "Copy Details").
+    @Published var errorDetails: String?
 
     private let registry: SourceRegistry
     private let context: ModelContext
@@ -89,43 +91,32 @@ final class PlaybackCoordinator: ObservableObject {
                     try await cast(item, fromStart: fromStart)
                     return
                 }
+                // Everything plays in Cinestash Player: no other player is used.
                 var url: URL
-                let fixLabels = enginePreference == .automatic && VideoFormats.isNative(item.file.name)
-                    && VideoFormats.ext(item.file.name) != "m3u8"
                 if let downloaded = localFile?(item.progressKey) {
                     // Saved on the device: plays offline, no cloud needed.
                     url = downloaded
-                    if fixLabels { await MP4SampleEntryFix.fixFile(at: downloaded) }
                 } else {
                     let source = try registry.source(id: item.sourceID)
-                    var request = try await source.playbackRequest(for: item.file)
-                    if request.needsProxy {
-                        url = try await LocalStreamProxy.shared.localURL(for: request)
-                    } else {
-                        url = request.url
-                    }
-                    if fixLabels, let patches = await sampleEntryPatches(at: url), !patches.isEmpty {
-                        if !request.needsProxy {
-                            // Route it through the local proxy so the labels can be changed.
-                            request = PlaybackRequest(url: request.url, headers: { [:] }, fileName: request.fileName)
-                            url = try await LocalStreamProxy.shared.localURL(for: request)
-                        }
-                        LocalStreamProxy.shared.setPatches(patches, for: url)
-                    }
+                    let request = try await source.playbackRequest(for: item.file)
+                    url = request.needsProxy ? try await LocalStreamProxy.shared.localURL(for: request) : request.url
                 }
                 let progress = progressRecord(for: item)
                 let resume = fromStart || progress.isWatched ? 0 : (progress.isInProgress ? progress.position : 0)
                 let playerSession = session(for: item)
-                let (engine, engineProblem) = await cinestashEngine(for: item, url: url)
-                if let engine {
+                let log = EngineLog()
+                do {
+                    let key = item.progressKey
+                    let engine = try await withTimeout(seconds: 25) {
+                        try await CinestashEngine.open(url: url, cacheKey: key, log: log)
+                    }
                     presentEngine(engine, url: url, session: playerSession, resumeAt: resume)
-                    return
+                } catch {
+                    log.add("Couldn't open: \(error.localizedDescription)")
+                    remuxLog.notice("Cinestash Player couldn't open: \(error.localizedDescription, privacy: .public)")
+                    errorDetails = (["Cinestash Player", item.file.name] + log.all).joined(separator: "\n")
+                    errorMessage = "Cinestash Player can't play this file yet (\(error.localizedDescription))."
                 }
-                let (remux, skipped) = await appleRemux(for: item, sourceURL: url, memoryKey: playerSession.memoryKey)
-                let reason = [engineProblem.map { "Cinestash Player couldn't open it: \($0)." }, skipped]
-                    .compactMap { $0 }.joined(separator: " ")
-                present(url: url, session: playerSession, resumeAt: resume, remux: remux,
-                        vlcReason: reason.isEmpty ? nil : reason)
             } catch SourceError.cancelled {
             } catch {
                 errorMessage = error.localizedDescription

@@ -79,28 +79,14 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("Player engine", selection: $engine) {
-                        ForEach(EnginePreference.allCases) { Text($0.title).tag($0.rawValue) }
-                    }
-                    Toggle(isOn: $cinestashPlayer) {
+                    // Everything plays in Cinestash Player, so there's no player to choose.
+                    Toggle(isOn: $playerDebugInfo) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Cinestash Player (Beta)")
-                            Text("Plays MKV files with Cinestash's own player: Dolby Vision, HDR and Atmos, quick to start and seek.")
+                            Text("Show Playback Details")
+                            Text("Shows what Cinestash Player is doing while it loads and plays, to help fix problems.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                    .disabled(engine != EnginePreference.automatic.rawValue)
-                    if cinestashPlayer {
-                        Toggle(isOn: $playerDebugInfo) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Show Playback Details")
-                                Text("Shows what Cinestash Player is doing while it loads and plays, to help fix problems.")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    Toggle("Dolby Vision & Atmos for MKV", isOn: $appleRemux)
-                        .disabled(engine != EnginePreference.automatic.rawValue)
                     Toggle(isOn: $hdrFullBrightness) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Full Brightness for HDR")
@@ -297,20 +283,22 @@ struct SettingsView: View {
     }
 }
 
-/// What "Automatic" does, in its own pop-up instead of a long footer.
+/// How playback works, in its own pop-up instead of a long footer.
 private struct PlaybackInfoSheet: View {
     var body: some View {
         InfoSheet(
             title: "How Playback Works",
-            intro: "With the player engine on Automatic, Cinestash picks the best player for each file.",
+            intro: "Every video plays in Cinestash Player, Cinestash's own player, using the hardware decoders in your device.",
             items: [
-                .init(symbol: "apple.logo", title: "Apple's player",
-                      text: "MP4 and MOV files: HDR, Dolby Vision, AirPlay and Picture in Picture."),
-                .init(symbol: "sparkles.tv", title: "Dolby Vision & Atmos for MKV",
-                      text: "MKV files with Dolby Vision, HDR10 or Dolby Atmos are repackaged as they play (nothing is re-encoded) so Apple's player can show them at their best. TrueHD and DTS audio, and subtitles inside the MKV, stay with VLC."),
-                .init(symbol: "play.rectangle.on.rectangle", title: "VLC engine",
-                      text: "Everything else: other MKVs, AVI, DTS, TrueHD, PGS subtitles and subtitle files next to the video. If Apple's player can't play a file, VLC takes over from the same point."),
-                .init(symbol: "hand.tap", title: "VLC gestures",
+                .init(symbol: "sparkles.tv", title: "Picture",
+                      text: "Dolby Vision, HDR10, HDR10+ and HLG in HEVC, plus H.264 and AV1, from MKV, MP4 and MOV files. Nothing is re-encoded."),
+                .init(symbol: "hifispeaker.2.fill", title: "Sound",
+                      text: "Dolby Atmos (Dolby Digital Plus), Dolby Digital, AAC, Dolby TrueHD, DTS and DTS-HD MA."),
+                .init(symbol: "captions.bubble", title: "Subtitles",
+                      text: "Text subtitles inside the file and subtitle files next to the video."),
+                .init(symbol: "exclamationmark.bubble", title: "If a file can't play",
+                      text: "Cinestash says why, with details you can copy and send so support for it can be added."),
+                .init(symbol: "hand.tap", title: "Gestures",
                       text: "Double-tap the sides to skip. Swipe up or down on the left for brightness and on the right for volume. Pinch to fill the screen."),
             ],
             links: [

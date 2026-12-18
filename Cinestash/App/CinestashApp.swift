@@ -98,8 +98,11 @@ struct RootView: View {
         }
         .alert("Can't play this file", isPresented: Binding(
             get: { playback.errorMessage != nil },
-            set: { if !$0 { playback.errorMessage = nil } }
+            set: { if !$0 { playback.errorMessage = nil; playback.errorDetails = nil } }
         )) {
+            if let details = playback.errorDetails {
+                Button("Copy Details") { UIPasteboard.general.string = details }
+            }
             Button("OK", role: .cancel) {}
         } message: {
             Text(playback.errorMessage ?? "")
