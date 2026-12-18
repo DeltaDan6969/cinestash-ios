@@ -60,3 +60,30 @@ private struct AirPlayPickerRepresentable: UIViewRepresentable {
     }
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
+
+/// The AirPlay and Cast buttons for a screen's toolbar. They float on their own, with no glass
+/// capsule behind them; the Cast button only appears when a Chromecast is on the Wi-Fi.
+struct TVToolbarItem: ToolbarContent {
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            HStack(spacing: 16) {
+                AirPlayButton()
+                CastButton()
+            }
+            .shadow(color: .black.opacity(0.6), radius: 4)
+        }
+        .withoutGlassBackground()
+    }
+}
+
+extension ToolbarContent {
+    /// iOS 26 puts toolbar buttons on a shared glass background; this leaves it off.
+    @ToolbarContentBuilder
+    func withoutGlassBackground() -> some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+    }
+}

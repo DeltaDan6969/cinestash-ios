@@ -15,6 +15,8 @@ final class CastManager: ObservableObject {
     /// True while connected to a Cast device.
     @Published private(set) var isConnected = false
     @Published private(set) var deviceName: String?
+    /// True when a Chromecast is on the Wi-Fi (the Cast button only shows then).
+    @Published private(set) var devicesAvailable = false
 
     #if canImport(GoogleCast)
     private var listener: SessionListener?
@@ -28,15 +30,22 @@ final class CastManager: ObservableObject {
         #endif
     }
 
-    /// Call once at launch. Device discovery (and the Local Network prompt) only starts
-    /// after the cast button is first tapped.
+    /// Call once at launch. Starts looking for Chromecasts on the Wi-Fi.
     func setUp() {
         #if canImport(GoogleCast)
         let criteria = GCKDiscoveryCriteria(applicationID: kGCKDefaultMediaReceiverApplicationID)
         let options = GCKCastOptions(discoveryCriteria: criteria)
         options.physicalVolumeButtonsWillControlDeviceVolume = true
-        options.startDiscoveryAfterFirstTapOnCastButton = true
+        // Look for Chromecasts straight away, so the Cast button appears only when there is one
+        // (a hidden button would leave an empty gap in the toolbar).
+        options.startDiscoveryAfterFirstTapOnCastButton = false
         GCKCastContext.setSharedInstanceWith(options)
+        devicesAvailable = GCKCastContext.sharedInstance().castState != .noDevicesAvailable
+        NotificationCenter.default.addObserver(forName: .gckCastStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.devicesAvailable = GCKCastContext.sharedInstance().castState != .noDevicesAvailable
+            }
+        }
         let listener = SessionListener { [weak self] name in
             MainActor.assumeIsolated {
                 self?.isConnected = name != nil
@@ -99,13 +108,17 @@ private final class SessionListener: NSObject, GCKSessionManagerListener {
 }
 #endif
 
-/// The standard Cast button (shows only when a Cast device is on the network).
+/// The standard Cast button. Takes no space at all unless a Chromecast is on the Wi-Fi.
 struct CastButton: View {
+    @ObservedObject private var cast = CastManager.shared
+
     var body: some View {
         #if canImport(GoogleCast)
-        CastButtonRepresentable()
-            .frame(width: 28, height: 28)
-            .accessibilityLabel("Cast to a device")
+        if cast.devicesAvailable || cast.isConnected {
+            CastButtonRepresentable()
+                .frame(width: 28, height: 28)
+                .accessibilityLabel("Cast to a device")
+        }
         #else
         EmptyView()
         #endif
