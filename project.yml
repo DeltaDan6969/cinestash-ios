@@ -84,7 +84,7 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        NSLocalNetworkUsageDescription: Cinestash connects to media servers and network drives on your local network, and finds Chromecasts to play videos on.
+        NSLocalNetworkUsageDescription: Cinestash connects to media servers and network drives on your local network, and finds Chromecasts and AirPlay TVs to play videos on.
         NSBonjourServices:
           - _googlecast._tcp
           - _CC1AD845._googlecast._tcp
