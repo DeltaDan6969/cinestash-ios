@@ -25,6 +25,11 @@ struct SettingsView: View {
     @EnvironmentObject private var lock: AppLock
     @EnvironmentObject private var store: Store
     @ObservedObject private var profiles = ProfileStore.shared
+    @AppStorage(SettingsKeys.omdbKey) private var omdbKey = ""
+    @AppStorage(SmartDownloads.enabledKey) private var smartDownloads = false
+    @AppStorage(SmartDownloads.countKey) private var smartCount = 2
+    /// A key built into the app (Codemagic) hides the field.
+    private var hasBundledOMDb: Bool { omdbKey.isEmpty && AppConfig.omdbKey != nil }
     @State private var showProfilePicker = false
     @State private var reports = Diagnostics.reports()
     var isSheet = false
@@ -121,7 +126,7 @@ struct SettingsView: View {
                         }
                     }
                     Toggle("Play Next Episode Automatically", isOn: $autoPlayNext)
-                    Stepper("Skip Intro jumps \(Int(skipIntro))s", value: $skipIntro, in: 30...180, step: 5)
+                    Stepper("Skip Intro jumps \(Int(skipIntro))s when it can't find the intro", value: $skipIntro, in: 30...180, step: 5)
                 } header: {
                     Text("Playback")
                 } footer: {
@@ -131,6 +136,9 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    NavigationLink { SubtitleStyleSettings() } label: {
+                        Label("Subtitle Style", systemImage: "textformat")
+                    }
                     TextField("Languages, e.g. en,es", text: $subtitleLanguages)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("OpenSubtitles API key", text: $openSubtitlesKey)
@@ -152,12 +160,17 @@ struct SettingsView: View {
                     }
                     Button("Fetch Missing Artwork") { scanner.refreshMetadata() }
                         .disabled(AppConfig.tmdbKey == nil)
+                    if !hasBundledOMDb {
+                        SecureField("OMDb API key (optional)", text: $omdbKey)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
                 } header: {
                     Text("Artwork & Info")
                 } footer: {
-                    Text(AppConfig.bundledTMDBKey == nil
+                    Text((AppConfig.bundledTMDBKey == nil
                          ? "Posters and descriptions come from themoviedb.org. Get a free API key at themoviedb.org → Settings → API."
                          : "Posters and descriptions come from themoviedb.org.")
+                         + (hasBundledOMDb ? "" : " Add a free key from omdbapi.com to see IMDb, Rotten Tomatoes and Metacritic scores."))
                 }
 
                 Section {
@@ -238,8 +251,21 @@ struct SettingsView: View {
                          + "If notifications are turned off for Cinestash in the Settings app, no alerts appear.")
                 }
 
-                Section("Storage") {
+                Section {
                     NavigationLink { DownloadsView() } label: { Label("Downloads", systemImage: "arrow.down.circle") }
+                    NavigationLink { DuplicatesView() } label: { Label("Duplicates", systemImage: "square.on.square") }
+                    NavigationLink { StatsView() } label: { Label("Your Stats", systemImage: "chart.bar.xaxis") }
+                    Toggle(isOn: Binding(get: { store.isPro && smartDownloads },
+                                         set: { on in store.requirePro("Smart Downloads") { smartDownloads = on; SmartDownloads.schedule(); SmartDownloads.run() } })) {
+                        HStack { Text("Smart Downloads"); if !store.isPro { ProBadge() } }
+                    }
+                    if smartDownloads {
+                        Stepper("Keep \(smartCount) episode\(smartCount == 1 ? "" : "s") ready per show", value: $smartCount, in: 1...5)
+                    }
+                } header: {
+                    Text("Storage")
+                } footer: {
+                    Text("Smart Downloads keeps the next episodes of the shows you're watching on this device, so they play offline. It downloads on Wi-Fi only, when you leave the app and overnight while charging.")
                 }
 
                 Section {
@@ -256,8 +282,9 @@ struct SettingsView: View {
                             reports = []
                         }
                     }
+                    NavigationLink { FeedbackView() } label: { Label("Send Feedback", systemImage: "envelope") }
                 } header: {
-                    Text("Crash Reports")
+                    Text("Feedback & Crash Reports")
                 } footer: {
                     Text("iOS collects crash and freeze reports privately on this device. Tap one to share it with the developer.")
                 }

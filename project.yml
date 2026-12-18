@@ -72,9 +72,10 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
-        UIBackgroundModes: [audio, fetch]
+        UIBackgroundModes: [audio, fetch, processing]
         BGTaskSchedulerPermittedIdentifiers:
           - $(PRODUCT_BUNDLE_IDENTIFIER).refresh
+          - $(PRODUCT_BUNDLE_IDENTIFIER).smartdownloads
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -96,6 +97,7 @@ targets:
         CinestashBoxClientID: $(BOX_CLIENT_ID)
         CinestashBoxClientSecret: $(BOX_CLIENT_SECRET)
         CinestashTMDBKey: $(TMDB_API_KEY)
+        CinestashOMDbKey: $(OMDB_API_KEY)
         CinestashOpenSubtitlesKey: $(OPENSUBTITLES_API_KEY)
         CinestashTraktClientID: $(TRAKT_CLIENT_ID)
         CinestashTraktClientSecret: $(TRAKT_CLIENT_SECRET)

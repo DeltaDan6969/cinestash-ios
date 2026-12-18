@@ -58,8 +58,16 @@ final class VLCPlayerModel: ObservableObject {
     @Published var nightMode = UserDefaults.standard.bool(forKey: SettingsKeys.nightMode)
     @Published var subtitleSize = UserDefaults.standard.object(forKey: SettingsKeys.subtitleScale) as? Int ?? 16
     @Published var fillScreen = false
-    @Published var sleepTimer: SleepTimer = .off
+    @Published var sleepTimer: SleepTimer = .off {
+        didSet { if sleepFading { sleepFading = false; applyOutputVolume(1) } }
+    }
     @Published var showSkipIntro = false
+    /// "Skip Intro" or "Skip Recap", from the chapter name.
+    @Published var skipIntroTitle = "Skip Intro"
+    /// Movies: the "watch next" card during the end credits.
+    @Published var showSuggestion = false
+    /// How subtitles look (Cinestash Player draws them; VLC gets close).
+    @Published var subtitleStyle = SubtitleStyle.saved
     /// Seconds until the next episode starts, while the Up Next card is shown.
     @Published var upNextCountdown: Int?
     @Published var closed = false
@@ -125,7 +133,20 @@ final class VLCPlayerModel: ObservableObject {
     /// Set once video is actually running; before that the spinner always shows.
     private var hasStarted = false
     private var introSkipped = false
+    private var skipTarget: Double?
     private var upNextCancelled = false
+    private var suggestionDismissed = false
+    private var sleepFading = false
+    private var appliedSettings = false
+    /// Learning where the intro is: a run of jumps (scrubs, skips) close together.
+    private var lastTickPosition: Double = -1
+    private var steadyTicks = 0
+    private var jumpFrom: Double?
+    private var jumpLanding: Double = 0
+    private var lastJumpAt = Date.distantPast
+    private var ignoreNextJump = false
+    /// How long this show's credits run, learned from earlier episodes.
+    private lazy var learnedCreditsLength: Double? = session.isEpisode ? SkipMarkers.learnedCreditsLength(session.memoryKey) : nil
     private var advanced = false
     private var appliedRememberedTracks = false
     private var pollInFlight = false
@@ -161,11 +182,13 @@ final class VLCPlayerModel: ObservableObject {
         }
         let url = self.url
         let fontSize = subtitleSize
+        let style = subtitleStyle.vlcOptions
         vlc { player in
             player.drawable = view
             let media = VLCMedia(url: url)
             media.addOption(":network-caching=3000")
             media.addOption(":freetype-rel-fontsize=\(fontSize)")
+            for option in style { media.addOption(option) }
             player.media = media
             player.play()
         }
@@ -355,12 +378,15 @@ final class VLCPlayerModel: ObservableObject {
             let target = Int32(resumeAt * 1000)
             vlc { $0.time = VLCTime(int: target) }
             resumeAt = 0
+            ignoreNextJump = true
         }
         if let audio = snap.audio, audio != audioTracks { audioTracks = audio }
         if let subs = snap.subtitles, subs != subtitleTracks { subtitleTracks = subs }
         if currentAudio != snap.currentAudio { currentAudio = snap.currentAudio }
         if currentSubtitle != snap.currentSubtitle { currentSubtitle = snap.currentSubtitle }
         applyRememberedTracks()
+        applyRememberedSettings()
+        watchForJumps()
 
         if Date().timeIntervalSince(lastReport) > 5, position > 0 {
             lastReport = Date()
@@ -368,34 +394,162 @@ final class VLCPlayerModel: ObservableObject {
         }
         updateSystemPlayback()
 
-        // Skip Intro: offered in the first ten minutes of an episode.
-        let skip = session.isEpisode && !introSkipped && position > 5 && position < 600
-        if showSkipIntro != skip { showSkipIntro = skip }
+        updateSkipIntro()
 
-        // Up Next card in the last 30 seconds, then on to the next episode.
+        // Up Next: from the start of the end credits (when known), else the last 30 seconds.
+        let credits = creditsStart
         if let next = session.next, autoPlayNext, !upNextCancelled, sleepTimer != .endOfEpisode, duration > 0 {
-            let remaining = duration - position
+            let cardFrom = credits.map { min($0, duration - 30) } ?? duration - 30
+            let deadline = credits.map { min(duration, $0 + 20) } ?? duration
             if finished && hasStarted {
                 goToNext(next)
-            } else if remaining <= 30 && position > 0 {
-                let countdown = max(0, Int(remaining.rounded()))
+            } else if position >= cardFrom && position > 0 {
+                let left = max(0, deadline - position)
+                let countdown = Int(left.rounded())
                 if upNextCountdown != countdown { upNextCountdown = countdown }
-                if remaining <= 1 { goToNext(next) }
+                if left <= 1 { goToNext(next) }
             } else if upNextCountdown != nil {
                 upNextCountdown = nil
             }
         }
 
-        // Sleep timer.
+        // Films: suggest what to watch next once the credits roll (never starts by itself).
+        if session.next == nil, session.suggestion != nil, !suggestionDismissed, sleepTimer != .endOfEpisode, duration > 0 {
+            let show = position > 0 && position >= (credits ?? duration - 25)
+            if showSuggestion != show { showSuggestion = show }
+        }
+
+        // Sleep timer: the sound fades over the last 10 seconds, then the player closes.
         switch sleepTimer {
-        case .at(let date) where Date() >= date:
-            sleepTimer = .off
-            closed = true
+        case .at(let date):
+            let left = date.timeIntervalSinceNow
+            if left <= 0 {
+                sleepTimer = .off
+                closed = true
+            } else if left <= 10 {
+                sleepFading = true
+                applyOutputVolume(left / 10)
+            }
         case .endOfEpisode where finished && hasStarted:
             sleepTimer = .off
             closed = true
         default: break
         }
+    }
+
+    // MARK: Skip Intro, credits
+
+    /// When the end credits start: from a chapter name, or learned from earlier episodes.
+    var creditsStart: Double? {
+        if let start = SkipMarkers.creditsStart(chapters: chapters, duration: duration) { return start }
+        if let length = learnedCreditsLength, duration > length * 4 { return duration - length }
+        return nil
+    }
+
+    /// Offers Skip Intro where the intro is: its chapter, where it was in earlier episodes, or
+    /// (with nothing to go on) anywhere in the first ten minutes of an episode.
+    private func updateSkipIntro() {
+        var target: Double?
+        var title = "Skip Intro"
+        if !introSkipped, hasStarted, duration > 0 {
+            if let span = SkipMarkers.intro(chapters: chapters, duration: duration) {
+                if position >= span.start - 1 && position < span.end - 2 {
+                    target = span.end
+                    if let chapter = currentChapter, chapters[chapter].title.lowercased().contains("recap")
+                        || chapters[chapter].title.lowercased().contains("previously") {
+                        title = "Skip Recap"
+                    }
+                }
+            } else if session.isEpisode, let learned = SkipMarkers.learnedIntro(session.memoryKey) {
+                if position > max(2, learned.start - 30) && position < learned.end - 3 { target = learned.end }
+            } else if session.isEpisode && position > 5 && position < 600 {
+                let skip = UserDefaults.standard.object(forKey: SettingsKeys.skipIntroSeconds) as? Double ?? 85
+                target = position + skip
+            }
+        }
+        skipTarget = target
+        if showSkipIntro != (target != nil) { showSkipIntro = target != nil }
+        if skipIntroTitle != title { skipIntroTitle = title }
+    }
+
+    /// Spots the user jumping past the intro (scrubbing, double-taps, chapter skips) so later
+    /// episodes of the show can offer Skip Intro at the right spot.
+    private func watchForJumps() {
+        guard hasStarted, !isScrubbing else { return }
+        defer { lastTickPosition = position }
+        guard lastTickPosition >= 0 else { return }
+        let moved = position - lastTickPosition
+        let expected = isPlaying ? 0.5 * Double(rate) : 0
+        if abs(moved - expected) > 3 {
+            if ignoreNextJump {
+                ignoreNextJump = false
+                jumpFrom = nil
+                return
+            }
+            // A jump before playback has settled is the resume, not the user.
+            guard steadyTicks >= 6 else { return }
+            if jumpFrom == nil { jumpFrom = lastTickPosition }
+            jumpLanding = position
+            lastJumpAt = Date()
+            steadyTicks = 0
+        } else {
+            steadyTicks += 1
+            if let from = jumpFrom, Date().timeIntervalSince(lastJumpAt) > 3 {
+                jumpFrom = nil
+                if session.isEpisode, jumpLanding > from {
+                    SkipMarkers.learnIntro(session.memoryKey, from: from, to: jumpLanding)
+                }
+            }
+        }
+    }
+
+    /// Per show: fill or fit and subtitle size. Per file: audio and subtitle delays.
+    private func applyRememberedSettings() {
+        guard !appliedSettings, hasStarted else { return }
+        appliedSettings = true
+        let file = session.item.progressKey
+        let show = session.memoryKey
+        if let delay = PlayerMemory.value(file, "audioDelay"), delay != 0 {
+            audioDelay = delay
+            applyAudioDelay()
+        }
+        if let delay = PlayerMemory.value(file, "subtitleDelay"), delay != 0 {
+            subtitleDelay = delay
+            let micro = Int(delay * 1_000_000)
+            if engine == nil { vlc { $0.currentVideoSubTitleDelay = micro } }
+        }
+        if let fill = PlayerMemory.value(show, "fill") { setFill(fill == 1, remember: false) }
+        if let size = PlayerMemory.value(show, "subtitleSize"), Int(size) != subtitleSize {
+            setSubtitleSize(Int(size), remember: false)
+        }
+    }
+
+    /// The sleep timer's fade: a share of the chosen volume, without changing the chosen volume.
+    private func applyOutputVolume(_ factor: Double) {
+        let level = volume * max(0, min(1, factor))
+        if let engine {
+            engine.setVolume(Float(min(1, level / 100)))
+        } else {
+            let value = Int32(level)
+            vlc { $0.audio?.volume = value }
+        }
+    }
+
+    func setSleepTimer(_ timer: SleepTimer) { sleepTimer = timer }
+
+    func extendSleepTimer(minutes: Double) {
+        if case .at(let date) = sleepTimer {
+            sleepTimer = .at(max(date, Date()).addingTimeInterval(minutes * 60))
+        }
+    }
+
+    func dismissSuggestion() {
+        suggestionDismissed = true
+        showSuggestion = false
+    }
+
+    func playSuggestion() {
+        if let suggestion = session.suggestion { goToNext(suggestion) }
     }
 
     /// Picks the audio and subtitle tracks the user chose last time for this show or movie.
@@ -465,10 +619,14 @@ final class VLCPlayerModel: ObservableObject {
         lastProgressAt = Date()
     }
     func skipIntro() {
+        let skip = UserDefaults.standard.object(forKey: SettingsKeys.skipIntroSeconds) as? Double ?? 85
+        let target = skipTarget ?? position + skip
         introSkipped = true
         showSkipIntro = false
-        let skip = UserDefaults.standard.object(forKey: SettingsKeys.skipIntroSeconds) as? Double ?? 85
-        seek(to: position + skip)
+        // Our own jump isn't something to learn from.
+        ignoreNextJump = true
+        seek(to: target)
+        position = target
     }
     func selectAudio(_ track: Track) {
         let id = track.id
@@ -496,18 +654,22 @@ final class VLCPlayerModel: ObservableObject {
         subtitleDelay = (subtitleDelay + seconds).rounded(toPlaces: 1)
         let micro = Int(subtitleDelay * 1_000_000)
         if engine == nil { vlc { $0.currentVideoSubTitleDelay = micro } }
+        PlayerMemory.set(session.item.progressKey, "subtitleDelay", subtitleDelay == 0 ? nil : subtitleDelay)
     }
     func resetSubtitleDelay() {
         subtitleDelay = 0
         if engine == nil { vlc { $0.currentVideoSubTitleDelay = 0 } }
+        PlayerMemory.set(session.item.progressKey, "subtitleDelay", nil)
     }
     func shiftAudio(by seconds: Double) {
         audioDelay = max(-5, min(5, (audioDelay + seconds).rounded(toPlaces: 2)))
         applyAudioDelay()
+        PlayerMemory.set(session.item.progressKey, "audioDelay", audioDelay == 0 ? nil : audioDelay)
     }
     func resetAudioDelay() {
         audioDelay = 0
         applyAudioDelay()
+        PlayerMemory.set(session.item.progressKey, "audioDelay", nil)
     }
     private func applyAudioDelay() {
         let delay = audioDelay
@@ -523,17 +685,22 @@ final class VLCPlayerModel: ObservableObject {
         UserDefaults.standard.set(on, forKey: SettingsKeys.nightMode)
         engine?.setNightMode(on)
     }
-    func setSubtitleSize(_ value: Int) {
+    /// Sizes chosen in the player are remembered for this show (and become the default).
+    func setSubtitleSize(_ value: Int, remember: Bool = true) {
         subtitleSize = value
-        UserDefaults.standard.set(value, forKey: SettingsKeys.subtitleScale)
+        if remember {
+            UserDefaults.standard.set(value, forKey: SettingsKeys.subtitleScale)
+            PlayerMemory.set(session.memoryKey, "subtitleSize", Double(value))
+        }
         guard engine == nil else { return }
         vlc { player in
             let selector = NSSelectorFromString("setTextRendererFontSize:")
             if player.responds(to: selector) { player.perform(selector, with: NSNumber(value: value)) }
         }
     }
-    func setFill(_ fill: Bool) {
+    func setFill(_ fill: Bool, remember: Bool = true) {
         fillScreen = fill
+        if remember { PlayerMemory.set(session.memoryKey, "fill", fill ? 1 : 0) }
         if let engine {
             engine.displayLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
             return
@@ -569,7 +736,10 @@ final class VLCPlayerModel: ObservableObject {
         upNextCountdown = nil
     }
     func playNextNow() {
-        if let next = session.next { goToNext(next) }
+        guard let next = session.next else { return }
+        // Moving on before the end: remember how long this show's credits are.
+        if session.isEpisode, duration > 0 { SkipMarkers.learnCredits(session.memoryKey, remaining: duration - position) }
+        goToNext(next)
     }
 
     private func goToNext(_ next: PlayableItem) {
@@ -595,6 +765,7 @@ final class VLCPlayerModel: ObservableObject {
         pip = nil
         endScrubbing()
         if let engine {
+            Diagnostics.saveLastPlayback(title: session.item.title, fileName: session.item.file.name, report: engine.fullReport)
             engine.stop()
             brightness.end()
             return
@@ -843,6 +1014,7 @@ struct VLCPlayerScreen: View {
     @State private var showOnlineSubtitles = false
     @State private var showSubtitleTiming = false
     @State private var showAudioSync = false
+    @State private var showSubtitleStyle = false
     /// Brief on-screen feedback for gestures ("+10s", volume, brightness).
     @State private var hud: (symbol: String, text: String)?
     @State private var hudTask: Task<Void, Never>?
@@ -857,6 +1029,11 @@ struct VLCPlayerScreen: View {
                 keyboardShortcuts
                 VLCDrawable(model: model).ignoresSafeArea()
                     .allowsHitTesting(false)
+                    // During the end credits the picture shrinks to a corner, next to the Up Next card.
+                    .clipShape(RoundedRectangle(cornerRadius: shrinkVideo ? 24 : 0))
+                    .scaleEffect(shrinkVideo ? 0.45 : 1, anchor: .topLeading)
+                    .offset(x: shrinkVideo ? 32 : 0, y: shrinkVideo ? 32 : 0)
+                    .animation(.spring(duration: 0.5), value: shrinkVideo)
 
                 // Picture subtitles, placed over the video as they were on the disc.
                 if let engine = model.engine, let cue = model.subtitleImage, let image = cue.image {
@@ -873,17 +1050,13 @@ struct VLCPlayerScreen: View {
                 }
 
                 // The Cinestash engine's subtitles (VLC draws its own into the picture).
-                if model.engine != nil, let line = model.subtitleText {
+                if model.engine != nil, !shrinkVideo, let line = model.subtitleText {
                     VStack {
                         Spacer()
-                        Text(line)
-                            .font(.system(size: max(14, geo.size.height / CGFloat(model.subtitleSize) * 0.6), weight: .semibold))
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.center)
-                            .shadow(color: .black, radius: 2)
-                            .shadow(color: .black.opacity(0.8), radius: 6)
+                        StyledSubtitle(text: line, style: model.subtitleStyle,
+                                       size: max(14, geo.size.height / CGFloat(model.subtitleSize) * 0.6))
                             .padding(.horizontal, 40)
-                            .padding(.bottom, showControls ? 120 : 36)
+                            .padding(.bottom, (showControls ? 120 : 36) + geo.size.height * model.subtitleStyle.lift)
                     }
                     .allowsHitTesting(false)
                 }
@@ -999,9 +1172,13 @@ struct VLCPlayerScreen: View {
                         Spacer()
                         if let countdown = model.upNextCountdown, let next = model.session.next {
                             upNextCard(next, countdown: countdown)
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                        } else if model.showSuggestion, let suggestion = model.session.suggestion {
+                            suggestionCard(suggestion)
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
                         } else if model.showSkipIntro {
-                            Button { model.skipIntro() } label: {
-                                Label("Skip Intro", systemImage: "forward.fill")
+                            Button { model.skipIntro(); tapFeedback += 1 } label: {
+                                Label(model.skipIntroTitle, systemImage: "forward.fill")
                                     .font(.headline)
                                     .padding(.horizontal, 18).padding(.vertical, 12)
                                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
@@ -1028,6 +1205,42 @@ struct VLCPlayerScreen: View {
         .sheet(isPresented: $showAudioSync) {
             AudioSyncView(model: model).presentationDetents([.height(220)])
         }
+        .sheet(isPresented: $showSubtitleStyle) {
+            NavigationStack {
+                SubtitleStyleView(style: $model.subtitleStyle)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSubtitleStyle = false } } }
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    /// The picture shrinks while an Up Next or suggestion card is showing.
+    private var shrinkVideo: Bool {
+        model.upNextCountdown != nil || model.showSuggestion
+    }
+
+    private func suggestionCard(_ movie: PlayableItem) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Artwork(path: movie.artworkPath)
+                .frame(width: 80, height: 120)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 8) {
+                Text(model.session.suggestionReason ?? "Watch Next").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    .lineLimit(2)
+                Text(movie.title).font(.headline).lineLimit(2)
+                if let year = movie.subtitle { Text(year).font(.caption).foregroundStyle(.white.opacity(0.7)) }
+                HStack {
+                    Button { model.playSuggestion() } label: { Label("Play", systemImage: "play.fill") }
+                        .buttonStyle(.borderedProminent)
+                    Button("Not Now") { model.dismissSuggestion() }
+                        .buttonStyle(.bordered)
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(16)
+        .frame(maxWidth: 360, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func upNextCard(_ next: PlayableItem, countdown: Int) -> some View {
@@ -1177,7 +1390,11 @@ struct VLCPlayerScreen: View {
                     Spacer()
                     if model.rate != 1 { Text("\(Self.rateText(model.rate))×").foregroundStyle(.orange) }
                     if case .at(let date) = model.sleepTimer {
-                        Label(date.formatted(date: .omitted, time: .shortened), systemImage: "moon.zzz.fill").foregroundStyle(.orange)
+                        // Counts down live: "Sleep 23:10".
+                        Label { Text(timerInterval: Date()...max(date, Date()), countsDown: true) } icon: {
+                            Image(systemName: "moon.zzz.fill")
+                        }
+                        .foregroundStyle(.orange)
                     } else if model.sleepTimer == .endOfEpisode {
                         Image(systemName: "moon.zzz.fill").foregroundStyle(.orange)
                     }
@@ -1307,6 +1524,7 @@ struct VLCPlayerScreen: View {
                 Section {
                     Button("Search Online…", systemImage: "magnifyingglass") { showOnlineSubtitles = true }
                     Button("Timing…", systemImage: "clock.arrow.2.circlepath") { showSubtitleTiming = true }
+                    Button("Style…", systemImage: "textformat") { showSubtitleStyle = true }
                     Menu("Size") {
                         ForEach(VLCPlayerModel.subtitleSizes, id: \.value) { size in
                             Button { model.setSubtitleSize(size.value) } label: {
@@ -1329,14 +1547,17 @@ struct VLCPlayerScreen: View {
                     }
                 }
             }
-            Menu("Sleep Timer") {
-                Button("Off") { model.sleepTimer = .off }
-                ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in
-                    Button("\(minutes) minutes") { model.sleepTimer = .at(Date().addingTimeInterval(Double(minutes) * 60)) }
+            Menu("Sleep Timer", systemImage: "moon.zzz") {
+                if case .at = model.sleepTimer {
+                    Button("Add 15 Minutes", systemImage: "plus") { model.extendSleepTimer(minutes: 15) }
                 }
-                if model.session.isEpisode {
-                    Button("End of Episode") { model.sleepTimer = .endOfEpisode }
+                Button("Off") { model.setSleepTimer(.off) }
+                ForEach([15, 30, 45, 60, 90, 120], id: \.self) { minutes in
+                    Button(minutes < 120 ? "\(minutes) minutes" : "2 hours") {
+                        model.setSleepTimer(.at(Date().addingTimeInterval(Double(minutes) * 60)))
+                    }
                 }
+                Button(model.session.isEpisode ? "End of Episode" : "End of Movie") { model.setSleepTimer(.endOfEpisode) }
             }
             if let engine = model.engine {
                 Button(model.showEngineInfo ? "Hide Playback Details" : "Show Playback Details", systemImage: "info.circle") {

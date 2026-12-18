@@ -41,6 +41,8 @@ struct TMDBClient {
     struct Images: Decodable {
         let posters: [ImageInfo]?
         let backdrops: [ImageInfo]?
+        /// Title artwork (the film's logo), with a see-through background.
+        let logos: [ImageInfo]?
     }
     struct CollectionPart: Decodable, Identifiable, Hashable {
         let id: Int
@@ -68,6 +70,8 @@ struct TMDBClient {
         let credits: Credits?
         let videos: Videos?
         let release_dates: ReleaseDates?
+        /// For IMDb and Rotten Tomatoes scores (OMDb).
+        let imdb_id: String?
     }
     struct ReleaseDates: Decodable {
         struct Country: Decodable {
@@ -100,6 +104,38 @@ struct TMDBClient {
         let credits: Credits?
         let videos: Videos?
         let content_ratings: ContentRatings?
+        let external_ids: ExternalIDs?
+    }
+    struct ExternalIDs: Decodable { let imdb_id: String? }
+    /// Someone's films and shows (for cast pages).
+    struct PersonCredit: Decodable, Identifiable, Hashable {
+        let id: Int
+        let media_type: String?
+        let title: String?
+        let name: String?
+        let character: String?
+        let poster_path: String?
+        let backdrop_path: String?
+        let overview: String?
+        let release_date: String?
+        let first_air_date: String?
+        let popularity: Double?
+        let episode_count: Int?
+
+        var displayTitle: String { title ?? name ?? "" }
+        var year: Int? { (release_date ?? first_air_date).flatMap { Int($0.prefix(4)) } }
+        var isMovie: Bool { media_type == "movie" }
+    }
+    struct PersonCredits: Decodable { let cast: [PersonCredit] }
+    struct Person: Decodable {
+        let id: Int
+        let name: String
+        let biography: String?
+        let birthday: String?
+        let place_of_birth: String?
+        let profile_path: String?
+        let known_for_department: String?
+        let combined_credits: PersonCredits?
     }
     private struct Page<T: Decodable>: Decodable { let results: [T] }
 
@@ -180,7 +216,12 @@ struct TMDBClient {
     }
 
     func showDetails(id: Int, credits: Bool = false) async throws -> ShowDetails {
-        try await get("/tv/\(id)", credits ? ["append_to_response": "credits,videos,content_ratings"] : [:], as: ShowDetails.self)
+        try await get("/tv/\(id)", credits ? ["append_to_response": "credits,videos,content_ratings,external_ids"] : [:], as: ShowDetails.self)
+    }
+
+    /// An actor's details and everything they've been in.
+    func person(id: Int) async throws -> Person {
+        try await get("/person/\(id)", ["append_to_response": "combined_credits"], as: Person.self)
     }
 
     /// Posters and backdrops for a movie or show (English and text-free ones).

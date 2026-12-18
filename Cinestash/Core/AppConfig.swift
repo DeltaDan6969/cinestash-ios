@@ -30,6 +30,14 @@ enum AppConfig {
         return value("CinestashOpenSubtitlesKey")
     }
 
+    /// OMDb key for IMDb, Rotten Tomatoes and Metacritic scores: typed in Settings, or bundled.
+    static var omdbKey: String? {
+        let user = UserDefaults.standard.string(forKey: SettingsKeys.omdbKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let user, !user.isEmpty { return user }
+        return value("CinestashOMDbKey")
+    }
+
     static var bundleID: String { Bundle.main.bundleIdentifier ?? "com.example.cinestash" }
 
     /// The key the user typed in Settings wins over the bundled one.
@@ -67,4 +75,5 @@ enum SettingsKeys {
     /// Most space downloads may use, in GB (0 = no limit).
     static let downloadLimitGB = "downloadLimitGB"
     static let backgroundRefresh = "backgroundRefresh"
+    static let omdbKey = "omdbKey"
 }

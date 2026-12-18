@@ -15,20 +15,27 @@ struct MoviesView: View {
     @ObservedObject private var profiles = ProfileStore.shared
     private var movies: [LibraryItem] { allMovieItems.allowedForProfile() }
     @Query private var progress: [PlaybackProgress]
+    @Query(filter: #Predicate<DownloadRecord> { $0.stateRaw == "done" }) private var saved: [DownloadRecord]
     @AppStorage("moviesSort") private var sortRaw = GridSort.title.rawValue
     @AppStorage("moviesUnwatchedOnly") private var unwatchedOnly = false
     @AppStorage("moviesGroupCollections") private var groupCollections = true
     @State private var genre: String?
+    /// 4K, HDR, decade, rating, length, recently added (More Filters…).
+    @State private var smart = SmartFilter()
+    @State private var showFilters = false
     @Namespace private var zoom
 
     private var sort: GridSort { GridSort(rawValue: sortRaw) ?? .title }
     private var watch: WatchIndex { WatchIndex(progress) }
+    private var offlineKeys: Set<String> { Set(saved.map(\.key)) }
     private var genres: [String] { Array(Set(movies.flatMap(\.genreList))).sorted() }
 
     private var filtered: [LibraryItem] {
         let w = watch
+        let extras = smart
         return movies.oneVersionEach().filter { item in
             (!unwatchedOnly || !w.isWatched(item)) && (genre == nil || item.genreList.contains(genre!))
+                && extras.matches(item, watched: false)
         }
         .sorted(by: sort, watch: w)
     }
@@ -45,6 +52,23 @@ struct MoviesView: View {
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    /// The sheet edits genre and unwatched along with the rest.
+    private var smartBinding: Binding<SmartFilter> {
+        Binding(get: {
+            var filter = smart
+            filter.genre = genre
+            filter.unwatchedOnly = unwatchedOnly
+            return filter
+        }, set: { filter in
+            genre = filter.genre
+            unwatchedOnly = filter.unwatchedOnly
+            var extras = filter
+            extras.genre = nil
+            extras.unwatchedOnly = false
+            smart = extras
+        })
+    }
+
     var body: some View {
         let shown = filtered
         let firstForLetter = sort == .title ? Dictionary(shown.map { (AlphabetIndex.letter(for: $0.title), $0.key) },
@@ -53,7 +77,7 @@ struct MoviesView: View {
             ScrollViewReader { proxy in
             ScrollView {
                 LibraryStatusBanner(hasItems: !movies.isEmpty).padding(.top, 8)
-                if groupCollections && !collections.isEmpty && genre == nil && !unwatchedOnly {
+                if groupCollections && !collections.isEmpty && genre == nil && !unwatchedOnly && !smart.hasExtras {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Collections").font(.title3.bold()).padding(.horizontal)
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -74,14 +98,15 @@ struct MoviesView: View {
                     }
                     .padding(.top, 8)
                 }
-                if genre != nil || unwatchedOnly {
-                    FilterSummary(genre: $genre, unwatchedOnly: $unwatchedOnly)
+                if genre != nil || unwatchedOnly || smart.hasExtras {
+                    FilterSummary(genre: $genre, unwatchedOnly: $unwatchedOnly, extras: smart.labels) { smart = SmartFilter() }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 14)], spacing: 18) {
                     ForEach(shown) { item in
                         NavigationLink(value: item) {
                             PosterCard(title: item.title, subtitle: subtitle(item), posterPath: item.posterPath,
-                                       progress: watch.inProgress(item)?.fraction, watched: watch.isWatched(item))
+                                       progress: watch.inProgress(item)?.fraction, watched: watch.isWatched(item),
+                                       offline: offlineKeys.contains(item.key))
                                 .zoomSource("m:" + item.key, in: zoom)
                         }
                         .buttonStyle(.plain)
@@ -113,14 +138,17 @@ struct MoviesView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     GridOptionsMenu(sortRaw: $sortRaw, unwatchedOnly: $unwatchedOnly, genre: $genre, genres: genres,
-                                    groupCollections: $groupCollections)
+                                    groupCollections: $groupCollections, extrasActive: smart.hasExtras) { showFilters = true }
                 }
             }
             .navigationTitle("Movies")
+            .sheet(isPresented: $showFilters) { SmartFilterSheet(filter: smartBinding, genres: genres) }
             .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0).zoomDestination("m:" + $0.key, in: zoom) }
             .navigationDestination(for: MovieCollection.self) {
                 CollectionDetailView(collection: $0).zoomDestination("c:\($0.id)", in: zoom)
             }
+            .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0) }
+            .navigationDestination(for: PersonLink.self) { PersonView(personID: $0.id, name: $0.name, profilePath: $0.profilePath) }
         }
     }
 
@@ -160,6 +188,8 @@ struct GridOptionsMenu: View {
     @Binding var genre: String?
     let genres: [String]
     var groupCollections: Binding<Bool>? = nil
+    var extrasActive = false
+    var onMoreFilters: (() -> Void)? = nil
 
     var body: some View {
         Menu {
@@ -182,8 +212,11 @@ struct GridOptionsMenu: View {
                     }
                 }
             }
+            if let onMoreFilters {
+                Button("More Filters…", systemImage: "slider.horizontal.3", action: onMoreFilters)
+            }
         } label: {
-            Label("Sort & Filter", systemImage: (unwatchedOnly || genre != nil)
+            Label("Sort & Filter", systemImage: (unwatchedOnly || genre != nil || extrasActive)
                   ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
         }
     }
@@ -192,9 +225,14 @@ struct GridOptionsMenu: View {
 struct FilterSummary: View {
     @Binding var genre: String?
     @Binding var unwatchedOnly: Bool
+    var extras: [String] = []
+    var clearExtras: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 8) {
+            if !extras.isEmpty, let clearExtras {
+                chip(extras.joined(separator: " · "), clear: clearExtras)
+            }
             if let genre {
                 chip(genre) { self.genre = nil }
             }
@@ -252,7 +290,10 @@ struct MovieDetailView: View {
     @State private var showPosterPicker = false
     @State private var playTick = 0
     @State private var choosingVersion = false
+    @State private var showEditDetails = false
+    @State private var showVersions = false
     @ObservedObject private var watchlist = Watchlist.shared
+    @ObservedObject private var layout = HomeLayout.shared
 
     init(item: LibraryItem) {
         self.item = item
@@ -275,6 +316,12 @@ struct MovieDetailView: View {
         record.flatMap { r in versions.first { $0.key == r.key } } ?? item
     }
     private var resume: PlaybackProgress? { record.flatMap { $0.isInProgress && !$0.isWatched ? $0 : nil } }
+    /// The copy Play will use.
+    private var shownVersion: LibraryItem { resume == nil ? (preferredVersion ?? current) : current }
+    /// The copy chosen to always play (Manage Versions), if any.
+    private var preferredVersion: LibraryItem? {
+        PreferredVersion.key(for: item.versionGroupKey).flatMap { key in versions.first { $0.key == key } }
+    }
     private var watched: Bool { record?.isWatched == true }
     private var collectionMates: [LibraryItem] {
         guard let id = item.collectionID else { return [] }
@@ -295,12 +342,15 @@ struct MovieDetailView: View {
                     if !item.infoLine.isEmpty {
                         Text(item.infoLine).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                     }
+                    ScoresRow(imdbID: details?.imdb_id)
                     if !item.genreList.isEmpty { GenreChips(genres: item.genreList) }
 
                     HStack {
                         Button {
                             playTick += 1
-                            if resume == nil && versions.count > 1 {
+                            if resume == nil, let preferredVersion {
+                                playback.play(preferredVersion.playable())
+                            } else if resume == nil && versions.count > 1 {
                                 choosingVersion = true
                             } else {
                                 playback.play(current.playable())
@@ -346,8 +396,13 @@ struct MovieDetailView: View {
                         Text("You have \(versions.count) copies of \(item.title).")
                     }
                     if versions.count > 1 {
-                        Label("\(versions.count) versions · \(current.versionLabel)", systemImage: "square.stack")
-                            .font(.caption).foregroundStyle(.secondary)
+                        Button { showVersions = true } label: {
+                            Label("\(versions.count) versions · \(shownVersion.versionLabel)",
+                                  systemImage: preferredVersion == nil ? "square.stack" : "star.square.on.square")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
                     }
 
                     if let resume, resume.duration > 0 {
@@ -411,11 +466,21 @@ struct MovieDetailView: View {
                     if item.tmdbID != nil {
                         Button("Choose Poster…", systemImage: "photo.on.rectangle") { showPosterPicker = true }
                     }
+                    Button(layout.isPinned("m:" + item.versionGroupKey) ? "Unpin from Home" : "Pin to Home",
+                           systemImage: layout.isPinned("m:" + item.versionGroupKey) ? "pin.slash" : "pin") {
+                        layout.togglePin("m:" + item.versionGroupKey)
+                    }
+                    Button("Edit Details…", systemImage: "pencil") { showEditDetails = true }
+                    Button(versions.count > 1 ? "Manage Versions…" : "Merge With Another Copy…", systemImage: "square.stack") {
+                        showVersions = true
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }
         .sheet(isPresented: $showFixMatch) { FixMatchView(target: .movie(item)) }
         .sheet(isPresented: $showPosterPicker) { PosterPickerView(items: versions) }
+        .sheet(isPresented: $showEditDetails) { EditDetailsView(items: versions) }
+        .sheet(isPresented: $showVersions) { ManageVersionsView(item: item) }
         .task(id: item.tmdbID) {
             if let id = item.tmdbID { details = await DetailsCache.shared.movie(id) }
         }

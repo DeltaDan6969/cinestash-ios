@@ -79,6 +79,7 @@ final class LibraryScanner: ObservableObject {
     private func runFullScan() async {
         do {   // (scope only)
             let folders = (try? context.fetch(FetchDescriptor<LibraryFolder>())) ?? []
+            let started = Date()
             var added = 0
             var scanned = 0
             for folder in folders {
@@ -89,9 +90,11 @@ final class LibraryScanner: ObservableObject {
                 }
             }
             if notice == nil && scanned > 0 {
+                let seconds = Int(Date().timeIntervalSince(started).rounded())
+                let took = seconds < 60 ? "\(max(1, seconds))s" : "\(seconds / 60)m \(seconds % 60)s"
                 notice = added > 0
-                    ? "Added \(added) new video\(added == 1 ? "" : "s") to your library."
-                    : "Scan finished. No new videos: everything found is already in your library."
+                    ? "Added \(added) new video\(added == 1 ? "" : "s") to your library (\(took))."
+                    : "Scan finished in \(took). No new videos: everything found is already in your library."
             }
             if !Task.isCancelled { await fetchMissingMetadata() }
         }
@@ -130,7 +133,12 @@ final class LibraryScanner: ObservableObject {
             notice = "“\(folderName)” belongs to a source that was removed. Remove this folder in Sources and add it again."
             return nil
         }
-        status = "Scanning \(folderName)…"
+        // "MEGA · Movies" so it's clear which storage is being read.
+        let sourceUUIDForName = folder.sourceID
+        let sourceName = (try? context.fetch(FetchDescriptor<SourceAccount>(
+            predicate: #Predicate<SourceAccount> { $0.id == sourceUUIDForName })))?.first?.name
+        let label = sourceName.map { "\($0) · \(folderName)" } ?? folderName
+        status = "Scanning \(label)…"
 
         let folderUUID = folder.id
         let sourceUUID = folder.sourceID
@@ -163,67 +171,88 @@ final class LibraryScanner: ObservableObject {
             }
         }
 
+        // Several folders are listed at once (cloud listings are mostly waiting on the network).
+        let width = 4
         while !queue.isEmpty {
             if Task.isCancelled {
                 _ = save()
                 return added
             }
-            let (id, depth) = queue.removeFirst()
-            if let id {
-                guard !visited.contains(id) else { continue }   // guards against loops/symlinks
-                visited.insert(id)
-            }
-            let items: [RemoteItem]
-            do {
-                items = try await source.list(folderID: id)
-            } catch {
-                // Offline, expired sign-in… keep what's in the library.
-                if depth == 0 {
-                    notice = "Couldn't open “\(folderName)”: \(error.localizedDescription)"
-                    return nil
+            var batch: [(String?, Int)] = []
+            while batch.count < width, !queue.isEmpty {
+                let next = queue.removeFirst()
+                if let id = next.0 {
+                    guard !visited.contains(id) else { continue }   // guards against loops/symlinks
+                    visited.insert(id)
                 }
-                hadErrors = true
-                continue
+                batch.append(next)
             }
-            foldersListed += 1
-            var videosHere: [RemoteItem] = []
-            var subtitlesHere: [RemoteItem] = []
-            for item in items {
-                if item.isFolder {
-                    if depth < maxDepth { queue.append((item.id, depth + 1)) }
-                } else if item.isVideo, !Self.isExtra(item.name) {
-                    videosHere.append(item)
-                } else if VideoFormats.isSubtitle(item.name) {
-                    subtitlesHere.append(item)
+            guard !batch.isEmpty else { continue }
+            let listings: [(index: Int, items: [RemoteItem]?, error: Error?)] = await withTaskGroup(
+                of: (Int, [RemoteItem]?, Error?).self
+            ) { group in
+                for (index, entry) in batch.enumerated() {
+                    let folderID = entry.0
+                    group.addTask {
+                        do { return (index, try await source.list(folderID: folderID), nil) }
+                        catch { return (index, nil, error) }
+                    }
                 }
+                var results: [(index: Int, items: [RemoteItem]?, error: Error?)] = []
+                for await result in group { results.append((index: result.0, items: result.1, error: result.2)) }
+                return results.sorted { $0.index < $1.index }
             }
+            for listing in listings {
+                let depth = batch[listing.index].1
+                guard let items = listing.items else {
+                    // Offline, expired sign-in… keep what's in the library.
+                    if depth == 0 {
+                        notice = "Couldn't open “\(folderName)”: \(listing.error?.localizedDescription ?? "unknown error")"
+                        return nil
+                    }
+                    hadErrors = true
+                    continue
+                }
+                foldersListed += 1
+                var videosHere: [RemoteItem] = []
+                var subtitlesHere: [RemoteItem] = []
+                for item in items {
+                    if item.isFolder {
+                        if depth < maxDepth { queue.append((item.id, depth + 1)) }
+                    } else if item.isVideo, !Self.isExtra(item.name) {
+                        videosHere.append(item)
+                    } else if VideoFormats.isSubtitle(item.name) {
+                        subtitlesHere.append(item)
+                    }
+                }
 
-            for video in videosHere {
-                let key = ProgressKey.make(sourceID: sourceUUID, fileID: video.id)
-                // The same file can be listed twice (shortcuts, shared folders…).
-                guard seenKeys.insert(key).inserted else { continue }
-                videosFound += 1
-                // Pair subtitles: same base name ("Movie.2020.en.srt" → "Movie.2020.mkv"),
-                // or every subtitle when the folder holds a single video.
-                let base = (video.name as NSString).deletingPathExtension.lowercased()
-                let subs = subtitlesHere.filter { videosHere.count == 1 || $0.name.lowercased().hasPrefix(base) }
-                if let existing = inFolder[key] {
-                    if existing.subtitleFiles != subs { existing.subtitleFiles = subs }
-                } else if !knownKeys.contains(key) {
-                    let item = LibraryItem(sourceID: sourceUUID, folderID: folderUUID, file: video,
-                                           parsed: FileNameParser.parse(video.name))
-                    item.subtitleFiles = subs
-                    context.insert(item)
-                    knownKeys.insert(key)
-                    added += 1
-                    unsaved += 1
+                for video in videosHere {
+                    let key = ProgressKey.make(sourceID: sourceUUID, fileID: video.id)
+                    // The same file can be listed twice (shortcuts, shared folders…).
+                    guard seenKeys.insert(key).inserted else { continue }
+                    videosFound += 1
+                    // Pair subtitles: same base name ("Movie.2020.en.srt" → "Movie.2020.mkv"),
+                    // or every subtitle when the folder holds a single video.
+                    let base = (video.name as NSString).deletingPathExtension.lowercased()
+                    let subs = subtitlesHere.filter { videosHere.count == 1 || $0.name.lowercased().hasPrefix(base) }
+                    if let existing = inFolder[key] {
+                        if existing.subtitleFiles != subs { existing.subtitleFiles = subs }
+                    } else if !knownKeys.contains(key) {
+                        let item = LibraryItem(sourceID: sourceUUID, folderID: folderUUID, file: video,
+                                               parsed: FileNameParser.parse(video.name))
+                        item.subtitleFiles = subs
+                        context.insert(item)
+                        knownKeys.insert(key)
+                        added += 1
+                        unsaved += 1
+                    }
                 }
+                if unsaved >= 25 {
+                    if !save() { return nil }
+                    unsaved = 0
+                }
+                status = "Scanning \(label)… \(foldersListed) folders, \(videosFound) videos, \(added) new"
             }
-            if unsaved >= 25 {
-                if !save() { return nil }
-                unsaved = 0
-            }
-            status = "Scanning \(folderName)… \(foldersListed) folders, \(videosFound) videos, \(added) new"
         }
 
         // Only remove missing files when every subfolder was read successfully.
@@ -404,6 +433,8 @@ final class LibraryScanner: ObservableObject {
             if let y = u.year { item.year = y }
             item.overview = u.overview
             item.posterPath = ArtworkOverrides.poster(for: item) ?? u.posterPath
+            // Titles, years and descriptions the user typed in win over TMDB's.
+            DetailOverrides.apply(to: item)
             item.backdropPath = u.backdropPath
             item.episodeTitle = u.episodeTitle
             item.stillPath = u.stillPath

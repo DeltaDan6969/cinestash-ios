@@ -49,6 +49,9 @@ enum Format {
     }
 
     static func rating(_ value: Double) -> String { String(format: "%.1f", value) }
+
+    /// "2h 10m" from seconds.
+    static func duration(_ seconds: Double) -> String { runtime(minutes: Int((seconds / 60).rounded())) }
 }
 
 extension LibraryItem {
@@ -94,6 +97,7 @@ struct CastRow: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(cast.prefix(20)) { person in
+                            NavigationLink(value: PersonLink(id: person.id, name: person.name, profilePath: person.profile_path)) {
                             VStack(spacing: 6) {
                                 Artwork(path: person.profile_path, size: "w185", placeholderSymbol: "person.fill")
                                     .frame(width: 78, height: 78)
@@ -106,6 +110,8 @@ struct CastRow: View {
                                 }
                             }
                             .frame(width: 90)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal)
@@ -297,8 +303,26 @@ struct AlphabetIndex: View {
 extension LibraryItem {
     /// Files of the same movie (a 4K and an HD copy…) share their TMDB match.
     var versionGroupKey: String {
+        if let versionGroup, !versionGroup.isEmpty { return versionGroup }
         guard kind == .movie, let tmdbID else { return key }
         return "tmdb:\(tmdbID)"
+    }
+
+    /// Picture and sound features read from the file name, for filters.
+    var qualityTags: Set<QualityTag> {
+        let name = fileName.lowercased()
+        func has(_ words: String...) -> Bool {
+            words.contains { word in
+                name.range(of: "(^|[^a-z0-9])\(word)([^a-z0-9]|$)", options: .regularExpression) != nil
+            }
+        }
+        var tags = Set<QualityTag>()
+        if has("2160p", "4k", "uhd") { tags.insert(.uhd) }
+        if has("dv", "dovi", "dolby ?vision", "dolbyvision") { tags.insert(.dolbyVision); tags.insert(.hdr) }
+        if has("hdr", "hdr10", "hdr10\\+", "hdr10plus", "hlg") { tags.insert(.hdr) }
+        if has("atmos") { tags.insert(.atmos) }
+        if has("remux") { tags.insert(.remux) }
+        return tags
     }
 
     /// What sets this file apart, read from its name: "4K · Dolby Vision · Atmos · MKV · 58.2 GB".

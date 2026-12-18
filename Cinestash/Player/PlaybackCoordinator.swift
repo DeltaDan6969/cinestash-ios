@@ -36,6 +36,10 @@ struct PlayerSession {
     let showTMDB: Int?
     let season: Int?
     let episode: Int?
+    /// Movies: something to watch next from the library (shown during the end credits).
+    var suggestion: PlayableItem? = nil
+    /// Why it's suggested ("Next in The Dark Knight Collection").
+    var suggestionReason: String? = nil
 
     var searchTitle: String { item.title }
 }
@@ -188,12 +192,48 @@ final class PlaybackCoordinator: ObservableObject {
                 next = episodes[index + 1].playable()
             }
         }
-        return PlayerSession(item: item, next: next, isEpisode: library.kind == .episode,
-                             memoryKey: library.kind == .episode ? library.showGroupKey : library.key,
-                             sidecarSubtitles: library.subtitleFiles,
-                             movieTMDB: library.kind == .movie ? library.tmdbID : nil,
-                             showTMDB: library.kind == .episode ? library.tmdbID : nil,
-                             season: library.season, episode: library.episode)
+        var session = PlayerSession(item: item, next: next, isEpisode: library.kind == .episode,
+                                    memoryKey: library.kind == .episode ? library.showGroupKey : library.key,
+                                    sidecarSubtitles: library.subtitleFiles,
+                                    movieTMDB: library.kind == .movie ? library.tmdbID : nil,
+                                    showTMDB: library.kind == .episode ? library.tmdbID : nil,
+                                    season: library.season, episode: library.episode)
+        if library.kind == .movie, let pick = suggestion(after: library) {
+            session.suggestion = pick.0.playable()
+            session.suggestionReason = pick.1
+        }
+        return session
+    }
+
+    /// What to watch after a film: the next one in its collection, else an unwatched film that
+    /// shares the most genres (best rated first). Only films the current profile may see.
+    private func suggestion(after movie: LibraryItem) -> (LibraryItem, String)? {
+        let movies = ((try? context.fetch(FetchDescriptor<LibraryItem>(
+            predicate: #Predicate<LibraryItem> { $0.kindRaw == "movie" }))) ?? []).allowedForProfile()
+        let progress = (try? context.fetch(FetchDescriptor<PlaybackProgress>())) ?? []
+        let watchedKeys = Set(progress.filter(\.isWatched).map(\.key))
+        // A film counts as watched when any copy of it is.
+        let watchedGroups = Set(movies.filter { watchedKeys.contains($0.key) }.map(\.versionGroupKey))
+        let candidates = movies.oneVersionEach().filter {
+            $0.versionGroupKey != movie.versionGroupKey && !watchedGroups.contains($0.versionGroupKey)
+        }
+        if let collection = movie.collectionID {
+            let next = candidates
+                .filter { $0.collectionID == collection && $0.releaseSortDate > movie.releaseSortDate }
+                .min { $0.releaseSortDate < $1.releaseSortDate }
+            if let next { return (next, "Next in \(movie.collectionName ?? "the collection")") }
+        }
+        let genres = Set(movie.genreList)
+        guard !genres.isEmpty else { return nil }
+        let scored = candidates.compactMap { other -> (LibraryItem, Int)? in
+            let shared = genres.intersection(other.genreList).count
+            return shared > 0 ? (other, shared) : nil
+        }
+        let best = scored.max { a, b in
+            a.1 != b.1 ? a.1 < b.1 : (a.0.rating ?? 0) < (b.0.rating ?? 0)
+        }
+        guard let pick = best?.0 else { return nil }
+        return (pick, "Because you watched \(movie.title)")
     }
 
     /// Downloads a subtitle file that sits next to the video into a temporary file.

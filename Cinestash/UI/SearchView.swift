@@ -184,6 +184,7 @@ struct SearchView: View {
             .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0) }
             .navigationDestination(for: MovieCollection.self) { CollectionDetailView(collection: $0) }
             .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0) }
+            .navigationDestination(for: PersonLink.self) { PersonView(personID: $0.id, name: $0.name, profilePath: $0.profilePath) }
         }
     }
 

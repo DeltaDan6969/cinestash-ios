@@ -125,6 +125,9 @@ struct ShowsView: View {
             }
             .navigationTitle("TV Shows")
             .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0).zoomDestination("s:" + $0.id, in: zoom) }
+            .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0) }
+            .navigationDestination(for: MovieCollection.self) { CollectionDetailView(collection: $0) }
+            .navigationDestination(for: PersonLink.self) { PersonView(personID: $0.id, name: $0.name, profilePath: $0.profilePath) }
         }
     }
 }
@@ -139,8 +142,10 @@ struct ShowDetailView: View {
     @State private var details: TMDBClient.ShowDetails?
     @State private var showFixMatch = false
     @State private var showPosterPicker = false
+    @State private var showEditDetails = false
     @State private var playTick = 0
     @ObservedObject private var watchlist = Watchlist.shared
+    @ObservedObject private var layout = HomeLayout.shared
 
     init(show: ShowGroup) {
         self.show = show
@@ -180,6 +185,7 @@ struct ShowDetailView: View {
                                 "\(seasons.filter { $0 > 0 }.count) seasons",
                                 "\(watch.unwatchedCount(eps)) unwatched"].compactMap { $0 }
                     Text(info.joined(separator: " · ")).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                    ScoresRow(imdbID: details?.external_ids?.imdb_id)
                     if let genres = first?.genreList, !genres.isEmpty { GenreChips(genres: genres) }
                     if let upcoming = nextAiring {
                         Label(upcoming, systemImage: "calendar.badge.clock")
@@ -300,9 +306,15 @@ struct ShowDetailView: View {
                             }
                         }
                     }
+                    Button(layout.isPinned("s:" + groupKey) ? "Unpin from Home" : "Pin to Home",
+                           systemImage: layout.isPinned("s:" + groupKey) ? "pin.slash" : "pin") {
+                        layout.togglePin("s:" + groupKey)
+                    }
                     Button("Fix Match…", systemImage: "wand.and.stars") { showFixMatch = true }
                     if first?.tmdbID != nil {
                         Button("Choose Poster…", systemImage: "photo.on.rectangle") { showPosterPicker = true }
+                        // Unmatched shows are grouped by name, so renaming them would split them up.
+                        Button("Edit Details…", systemImage: "pencil") { showEditDetails = true }
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
@@ -313,6 +325,7 @@ struct ShowDetailView: View {
             }
         }
         .sheet(isPresented: $showPosterPicker) { PosterPickerView(items: eps) }
+        .sheet(isPresented: $showEditDetails) { EditDetailsView(items: eps) }
         .task(id: first?.tmdbID) {
             if let id = first?.tmdbID { details = await DetailsCache.shared.show(id) }
         }
