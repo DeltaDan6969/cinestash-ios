@@ -24,7 +24,7 @@ struct MoviesView: View {
 
     private var filtered: [LibraryItem] {
         let w = watch
-        return movies.filter { item in
+        return movies.oneVersionEach().filter { item in
             (!unwatchedOnly || !w.isWatched(item)) && (genre == nil || item.genreList.contains(genre!))
         }
         .sorted(by: sort, watch: w)
@@ -32,7 +32,7 @@ struct MoviesView: View {
 
     /// Collections with at least two of the user's movies.
     private var collections: [MovieCollection] {
-        let grouped = Dictionary(grouping: movies.filter { $0.collectionID != nil }, by: { $0.collectionID! })
+        let grouped = Dictionary(grouping: movies.oneVersionEach().filter { $0.collectionID != nil }, by: { $0.collectionID! })
         return grouped.compactMap { id, items in
             guard items.count >= 2, let first = items.first else { return nil }
             return MovieCollection(id: id, name: first.collectionName ?? "Collection",
@@ -58,7 +58,7 @@ struct MoviesView: View {
                                 ForEach(collections) { collection in
                                     NavigationLink(value: collection) {
                                         PosterCard(title: collection.name,
-                                                   subtitle: "\(movies.filter { $0.collectionID == collection.id }.count) movies",
+                                                   subtitle: "\(movies.oneVersionEach().filter { $0.collectionID == collection.id }.count) movies",
                                                    posterPath: collection.posterPath)
                                             .frame(width: 110)
                                     }
@@ -237,19 +237,34 @@ struct MovieDetailView: View {
     @State private var details: TMDBClient.MovieDetails?
     @State private var showFixMatch = false
     @State private var playTick = 0
+    @State private var choosingVersion = false
 
     init(item: LibraryItem) {
         self.item = item
-        let key = item.key
-        _progress = Query(filter: #Predicate<PlaybackProgress> { $0.key == key })
+        _progress = Query(sort: \PlaybackProgress.updatedAt, order: .reverse)
     }
 
-    private var record: PlaybackProgress? { progress.first }
+    /// Every file of this movie, best (largest) first.
+    private var versions: [LibraryItem] {
+        let group = item.versionGroupKey
+        let all = allMovies.filter { $0.versionGroupKey == group }.sorted { $0.size > $1.size }
+        return all.isEmpty ? [item] : all
+    }
+    /// The newest progress on any version of this movie.
+    private var record: PlaybackProgress? {
+        let keys = Set(versions.map(\.key))
+        return progress.first { keys.contains($0.key) }
+    }
+    /// The version being watched, or the one opened.
+    private var current: LibraryItem {
+        record.flatMap { r in versions.first { $0.key == r.key } } ?? item
+    }
     private var resume: PlaybackProgress? { record.flatMap { $0.isInProgress && !$0.isWatched ? $0 : nil } }
     private var watched: Bool { record?.isWatched == true }
     private var collectionMates: [LibraryItem] {
         guard let id = item.collectionID else { return [] }
-        return allMovies.filter { $0.collectionID == id && $0.key != item.key }.sorted { $0.releaseSortDate < $1.releaseSortDate }
+        return allMovies.filter { $0.collectionID == id && $0.versionGroupKey != item.versionGroupKey }.oneVersionEach()
+            .sorted { $0.releaseSortDate < $1.releaseSortDate }
     }
 
     var body: some View {
@@ -270,7 +285,11 @@ struct MovieDetailView: View {
                     HStack {
                         Button {
                             playTick += 1
-                            playback.play(item.playable())
+                            if resume == nil && versions.count > 1 {
+                                choosingVersion = true
+                            } else {
+                                playback.play(current.playable())
+                            }
                         } label: {
                             VStack(spacing: 2) {
                                 Label(resume == nil ? "Play" : "Resume", systemImage: "play.fill").font(.headline)
@@ -282,7 +301,7 @@ struct MovieDetailView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         if resume != nil {
-                            Button { playback.play(item.playable(), fromStart: true) } label: {
+                            Button { playback.play(current.playable(), fromStart: true) } label: {
                                 Image(systemName: "backward.end.fill").frame(height: 30)
                             }
                             .buttonStyle(.bordered)
@@ -290,7 +309,7 @@ struct MovieDetailView: View {
                         }
                         Button {
                             playTick += 1
-                            playback.setWatched([item], !watched)
+                            playback.setWatched(versions, !watched)
                         } label: {
                             Image(systemName: watched ? "checkmark.circle.fill" : "checkmark.circle").frame(height: 30)
                         }
@@ -299,11 +318,22 @@ struct MovieDetailView: View {
                     }
                     .controlSize(.large)
                     .sensoryFeedback(.impact, trigger: playTick)
+                    .confirmationDialog("Which version?", isPresented: $choosingVersion, titleVisibility: .visible) {
+                        ForEach(versions) { version in
+                            Button(version.versionLabel) { playback.play(version.playable()) }
+                        }
+                    } message: {
+                        Text("You have \(versions.count) copies of \(item.title).")
+                    }
+                    if versions.count > 1 {
+                        Label("\(versions.count) versions · \(current.versionLabel)", systemImage: "square.stack")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
 
                     if let resume, resume.duration > 0 {
                         ProgressView(value: resume.fraction).tint(.orange)
                     }
-                    DownloadStatusRow(item: item)
+                    DownloadStatusRow(item: current)
 
                     if let overview = item.overview, !overview.isEmpty { Text(overview).font(.body) }
                 }
@@ -329,7 +359,7 @@ struct MovieDetailView: View {
                     }
                 }
 
-                FileInfo(item: item).padding(.horizontal)
+                ForEach(versions.count > 1 ? versions : [current]) { FileInfo(item: $0).padding(.horizontal) }
             }
             .padding(.bottom, 30)
         }
@@ -338,7 +368,7 @@ struct MovieDetailView: View {
             ToolbarItem(placement: .topBarTrailing) { CastButton() }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    WatchedMenu(items: [item], watched: watched)
+                    WatchedMenu(items: versions, watched: watched)
                     DownloadMenu(items: [item])
                     Button("Fix Match…", systemImage: "wand.and.stars") { showFixMatch = true }
                 } label: { Image(systemName: "ellipsis.circle") }
@@ -394,7 +424,7 @@ struct CollectionDetailView: View {
     @Query private var progress: [PlaybackProgress]
 
     private var items: [LibraryItem] {
-        movies.filter { $0.collectionID == collection.id }.sorted { $0.releaseSortDate < $1.releaseSortDate }
+        movies.filter { $0.collectionID == collection.id }.oneVersionEach().sorted { $0.releaseSortDate < $1.releaseSortDate }
     }
 
     var body: some View {

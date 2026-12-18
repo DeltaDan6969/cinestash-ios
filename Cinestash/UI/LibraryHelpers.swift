@@ -291,3 +291,44 @@ struct AlphabetIndex: View {
         }
     }
 }
+
+// MARK: - Several files of the same movie
+
+extension LibraryItem {
+    /// Files of the same movie (a 4K and an HD copy…) share their TMDB match.
+    var versionGroupKey: String {
+        guard kind == .movie, let tmdbID else { return key }
+        return "tmdb:\(tmdbID)"
+    }
+
+    /// What sets this file apart, read from its name: "4K · Dolby Vision · Atmos · MKV · 58.2 GB".
+    var versionLabel: String {
+        let name = fileName.lowercased()
+        func has(_ words: String...) -> Bool {
+            words.contains { word in
+                name.range(of: "(^|[^a-z0-9])\(word)([^a-z0-9]|$)", options: .regularExpression) != nil
+            }
+        }
+        var parts: [String] = []
+        if has("2160p", "4k", "uhd") { parts.append("4K") }
+        else if has("1080p", "1080i") { parts.append("1080p") }
+        else if has("720p") { parts.append("720p") }
+        else if has("480p", "576p", "dvd") { parts.append("SD") }
+        if has("dv", "dovi", "dolby ?vision", "dolbyvision") { parts.append("Dolby Vision") }
+        else if has("hdr10\\+", "hdr10plus") { parts.append("HDR10+") }
+        else if has("hdr", "hdr10") { parts.append("HDR") }
+        if has("atmos") { parts.append("Atmos") }
+        if has("remux") { parts.append("Remux") }
+        parts.append(VideoFormats.ext(fileName).uppercased())
+        parts.append(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+extension Array where Element == LibraryItem {
+    /// One entry per movie when the library holds several files of it (keeps the first one seen).
+    func oneVersionEach() -> [LibraryItem] {
+        var seen = Set<String>()
+        return filter { seen.insert($0.versionGroupKey).inserted }
+    }
+}
