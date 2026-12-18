@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import AVKit
+import MediaPlayer
 import CoreMedia
 import os
 
@@ -734,9 +735,18 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
 
     private func undoBoost() {
         guard let screen = boostedScreen, let saved = savedBrightness else { return }
-        // Only put it back if the user hasn't changed it themselves meanwhile.
-        if screen.brightness > 0.99 { screen.brightness = saved }
         savedBrightness = nil
+        // Only put it back if the user hasn't changed it themselves meanwhile.
+        guard screen.brightness > 0.99 else { return }
+        screen.brightness = saved
+        // iPadOS can ignore the change while the HDR picture is still on screen,
+        // so ask again once the player has gone (unless the boost was turned back on).
+        for delay in [0.5, 1.2, 2.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard self?.savedBrightness == nil, screen.brightness > 0.99 else { return }
+                screen.brightness = saved
+            }
+        }
     }
 
     private func endBrightnessBoost() {
@@ -1128,6 +1138,10 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         endObserver = nil
         statusObserver = nil
         player?.pause()
+        // Without this, Control Center keeps showing an empty Cinestash player after closing.
+        player?.replaceCurrentItem(with: nil)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
     }
 }
 
