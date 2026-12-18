@@ -759,7 +759,7 @@ final class VLCPlayerModel: ObservableObject {
     /// When a TV is picked, hand the video over to it instead.
     private func watchForAirPlay() {
         airPlayWatcher = AirPlayWatcher { [weak self] active in
-            guard let self, active, !self.stopped, let handOff = self.onAirPlayChosen else { return }
+            guard let self, active, !AirPlayRoute.isMirroring, !self.stopped, let handOff = self.onAirPlayChosen else { return }
             self.stop()
             handOff()
         }

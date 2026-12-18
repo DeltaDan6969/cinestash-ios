@@ -250,7 +250,10 @@ actor HLSRemuxSession {
         guard let videoTrack = header.tracks.first(where: { $0.kind == .video && $0.isEnabled }) else {
             throw RemuxError.unsupported("no video track")
         }
-        guard videoTrack.codecID == "V_MPEGH/ISO/HEVC", videoTrack.codecPrivate.count >= 23 else {
+        // HEVC (hvcC record) or H.264 (avcC record): both go into fMP4 untouched.
+        let isAVC = videoTrack.codecID == "V_MPEG4/ISO/AVC"
+        guard (videoTrack.codecID == "V_MPEGH/ISO/HEVC" && videoTrack.codecPrivate.count >= 23)
+                || (isAVC && videoTrack.codecPrivate.count >= 7) else {
             throw RemuxError.unsupported("video codec \(videoTrack.codecID)")
         }
         guard !videoTrack.hasContentEncoding else { throw RemuxError.unsupported("compressed video track") }
@@ -262,8 +265,9 @@ actor HLSRemuxSession {
         // The first audio frame describes the Dolby stream (channels, Atmos…), and the
         // first video frames show whether there's Dolby Vision metadata in the video.
         var firstAudio: Data? = entry.firstAudio[String(audioTrack.number)]
-        var rpuProfile = entry.rpuProfile
-        let nalLengthSize = Int(videoTrack.codecPrivate[21] & 3) + 1
+        // H.264 never carries Dolby Vision metadata, so there's nothing to look for.
+        var rpuProfile = isAVC ? 0 : entry.rpuProfile
+        let nalLengthSize = Int(videoTrack.codecPrivate[isAVC ? 4 : 21] & 3) + 1
         for segment in segments.prefix(3) where firstAudio == nil || rpuProfile == nil {
             let probeRange = segment.byteRange.lowerBound ..< min(segment.byteRange.upperBound,
                                                                   segment.byteRange.lowerBound + (4 << 20))
@@ -293,8 +297,8 @@ actor HLSRemuxSession {
         // UHD Blu-rays) is converted to 8.1, as is metadata in files whose header doesn't
         // mention it.
         let declared = Int(videoTrack.transfer)
-        let transfer = declared != 0 && declared != 2 ? declared : (HEVCInfo.transfer(hvcC: videoTrack.codecPrivate) ?? declared)
-        var dolbyVision = videoTrack.dolbyVision
+        let transfer = (declared != 0 && declared != 2) || isAVC ? declared : (HEVCInfo.transfer(hvcC: videoTrack.codecPrivate) ?? declared)
+        var dolbyVision = isAVC ? nil : videoTrack.dolbyVision
         var dvInfo = dolbyVision.flatMap { FragmentedMP4.dolbyVisionInfo($0.record) }
         var convertDV = false
         let fps = videoTrack.defaultDurationNs > 0 ? 1e9 / Double(videoTrack.defaultDurationNs) : 24
@@ -311,17 +315,20 @@ actor HLSRemuxSession {
             dvInfo = nil
         }
         let isProfile5 = dvInfo?.profile == 5
-        let stripDV = videoTrack.dolbyVision != nil && dolbyVision == nil
+        let stripDV = !isAVC && videoTrack.dolbyVision != nil && dolbyVision == nil
         let (timescale, frameDuration) = videoTiming(defaultDurationNs: videoTrack.defaultDurationNs)
-        var video = RemuxVideoConfig(sampleEntryType: isProfile5 ? "dvh1" : "hvc1", hvcC: videoTrack.codecPrivate,
+        var video = RemuxVideoConfig(sampleEntryType: isAVC ? "avc1" : (isProfile5 ? "dvh1" : "hvc1"),
+                                     configBoxType: isAVC ? "avcC" : "hvcC", hvcC: videoTrack.codecPrivate,
                                      dolbyVision: dolbyVision, width: videoTrack.width, height: videoTrack.height,
                                      timescale: timescale, frameDuration: frameDuration,
                                      stripDolbyVisionNALs: stripDV)
         video.convertDolbyVisionToProfile81 = convertDV
 
         // HLS attributes.
-        guard let hevcCodec = FragmentedMP4.hevcCodecString(videoTrack.codecPrivate) else {
-            throw RemuxError.malformed("HEVC configuration")
+        let videoCodec = isAVC ? FragmentedMP4.avcCodecString(videoTrack.codecPrivate)
+                               : FragmentedMP4.hevcCodecString(videoTrack.codecPrivate)
+        guard let hevcCodec = videoCodec else {
+            throw RemuxError.malformed(isAVC ? "H.264 configuration" : "HEVC configuration")
         }
         var codecs = hevcCodec
         var supplemental: String?
@@ -340,7 +347,7 @@ actor HLSRemuxSession {
                 default: supplemental = "dvh1.08.\(level)/db1p"; range = "PQ"
                 }
             }
-        } else if transfer == 16 || videoTrack.dolbyVision != nil {
+        } else if transfer == 16 || (!isAVC && videoTrack.dolbyVision != nil) {
             range = "PQ"
             // Dual-layer Dolby Vision (profile 7, from Blu-rays) isn't playable on Apple
             // devices; its HDR10 base layer is.
@@ -511,7 +518,7 @@ actor HLSRemuxSession {
     /// Frames arrive in decode order with presentation times. Decode times are the
     /// presentation times sorted, so frame order and timing stay continuous across segments.
     private static func videoRun(_ frames: [MKVFrame], _ v: RemuxVideoConfig) -> FragmentedMP4.TrackRun {
-        let lengthSize = v.hvcC.count > 21 ? Int(v.hvcC[21] & 3) + 1 : 4
+        let lengthSize = v.nalLengthSize
         let payloads: [Data]
         if v.convertDolbyVisionToProfile81 {
             payloads = frames.map { DolbyVisionRPU.convertSample($0.data, lengthSize: lengthSize) }
