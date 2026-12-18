@@ -1,0 +1,247 @@
+import Foundation
+import AVFoundation
+import CoreMedia
+
+/// Reads the file ahead of the playhead and hands frames to the renderers, off the main thread.
+final class EngineFeeder: @unchecked Sendable {
+    struct Status {
+        /// Latest presentation time (seconds) of the video queued for the decoder.
+        var bufferedUntil: Double = 0
+        /// Every frame to the end of the file has been queued.
+        var finished = false
+        var error: String?
+    }
+
+    /// How far ahead of the playhead frames are queued.
+    private static let queueAhead = 5.0
+
+    private let setup: EngineSetup
+    private let cueStore: SubtitleCueStore
+    private let lock = NSLock()
+    private var current = Status()
+    private var generation = 0
+    private var task: Task<Void, Never>?
+    private var prefetched: [Int: Task<Data, Error>] = [:]
+    private var videoRenderer: AVSampleBufferVideoRenderer?
+    private var audioRenderer: AVSampleBufferAudioRenderer?
+    private var audio: EngineAudio?
+    private var synchronizer: AVSampleBufferRenderSynchronizer?
+    private var plainHEVC = false
+    var textTracks: [CinestashEngine.TextTrack] = []
+
+    init(setup: EngineSetup, cueStore: SubtitleCueStore) {
+        self.setup = setup
+        self.cueStore = cueStore
+    }
+
+    var status: Status { lock.withLock { current } }
+
+    func configure(video: AVSampleBufferVideoRenderer, audio audioRenderer: AVSampleBufferAudioRenderer,
+                   audioSetup: EngineAudio?, synchronizer: AVSampleBufferRenderSynchronizer) {
+        lock.withLock {
+            self.videoRenderer = video
+            self.audioRenderer = audioRenderer
+            self.audio = audioSetup
+            self.synchronizer = synchronizer
+        }
+    }
+
+    /// Play the HDR10 picture of a Dolby Vision stream from now on.
+    func usePlainHEVC() { lock.withLock { plainHEVC = true } }
+
+    func stop() {
+        lock.withLock {
+            generation += 1
+            task?.cancel()
+            task = nil
+        }
+    }
+
+    func start(atNs target: Int64) {
+        let gen: Int = lock.withLock {
+            generation += 1
+            current = Status(bufferedUntil: Double(target) / 1e9)
+            return generation
+        }
+        let task = Task.detached(priority: .userInitiated) { [self] in await self.run(from: target, generation: gen) }
+        lock.withLock { self.task = task }
+    }
+
+    private func isCurrent(_ gen: Int) -> Bool { lock.withLock { generation == gen } && !Task.isCancelled }
+
+    // MARK: Reading
+
+    private func chunkData(_ index: Int) async throws -> Data {
+        let task = prefetch(index)
+        do {
+            return try await task.value
+        } catch {
+            lock.withLock { prefetched[index] = nil }
+            throw error
+        }
+    }
+
+    @discardableResult
+    private func prefetch(_ index: Int) -> Task<Data, Error> {
+        lock.withLock {
+            if let existing = prefetched[index] { return existing }
+            let source = setup.source
+            let range = setup.chunks[index].byteRange
+            let task = Task.detached(priority: .userInitiated) { try await source.read(range) }
+            prefetched[index] = task
+            // 4K chunks can be 40 MB each: keep only the few around the playhead.
+            for key in prefetched.keys where key < index - 1 || key > index + 3 {
+                prefetched[key]?.cancel()
+                prefetched[key] = nil
+            }
+            return task
+        }
+    }
+
+    private func run(from target: Int64, generation gen: Int) async {
+        let chunks = setup.chunks
+        var index = chunks.lastIndex { $0.startNs <= target } ?? 0
+        let (videoRenderer, audioRenderer, audio, synchronizer, plain) = lock.withLock {
+            (self.videoRenderer, self.audioRenderer, self.audio, self.synchronizer, self.plainHEVC)
+        }
+        guard let videoRenderer, let audioRenderer, let synchronizer else { return }
+        let video = setup.video
+        var wanted: Set<UInt64> = [video.trackNumber]
+        if let audio { wanted.insert(audio.track.number) }
+        for t in textTracks { wanted.insert(t.number) }
+
+        var nextAudioNs: Int64 = 0
+        var lastAudioBlockNs: Int64 = .min
+        var newestVideo = Double(target) / 1e9
+
+        while index < chunks.count {
+            guard isCurrent(gen) else { return }
+            let data: Data
+            do {
+                data = try await chunkData(index)
+            } catch {
+                guard isCurrent(gen) else { return }
+                lock.withLock { current.error = "Couldn't read the file: \(error.localizedDescription)" }
+                return
+            }
+            for ahead in 1 ... 2 where index + ahead < chunks.count { prefetch(index + ahead) }
+
+            let frames = MatroskaReader.frames(in: data, scale: setup.header.timestampScale, tracks: wanted)
+            for t in textTracks {
+                let cues = frames.filter { $0.track == t.number }.compactMap {
+                    SubtitleParser.cue(fromMKV: $0, codecID: t.codecID, defaultDurationNs: t.defaultDurationNs)
+                }
+                if !cues.isEmpty { cueStore.add("mkv:\(t.number)", cues) }
+            }
+
+            for frame in frames {
+                if frame.track == video.trackNumber {
+                    guard let sample = makeVideoSample(frame, video: video, plain: plain, hidden: frame.timeNs < target - 1_000_000)
+                    else { continue }
+                    let pts = Double(frame.timeNs) / 1e9
+                    guard await waitForRoom(videoRenderer.isReadyForMoreMediaData, pts: pts, synchronizer: synchronizer,
+                                            generation: gen, ready: { videoRenderer.isReadyForMoreMediaData }) else { return }
+                    videoRenderer.enqueue(sample)
+                    let end = pts + Double(video.frameDurationNs) / 1e9
+                    if end > newestVideo {
+                        newestVideo = end
+                        lock.withLock { current.bufferedUntil = end }
+                    }
+                } else if let audio, frame.track == audio.track.number {
+                    // Laced frames share their block's time; space them by their length.
+                    let startNs = frame.timeNs == lastAudioBlockNs ? nextAudioNs : frame.timeNs
+                    lastAudioBlockNs = frame.timeNs
+                    let samples = audio.config.duration(of: frame.data)
+                    nextAudioNs = startNs + Int64(Double(samples) * 1e9 / Double(max(1, audio.config.sampleRate)))
+                    guard startNs >= target - 20_000_000,
+                          let sample = makeAudioSample(frame.data, atNs: startNs, samples: samples, audio: audio) else { continue }
+                    guard await waitForRoom(audioRenderer.isReadyForMoreMediaData, pts: Double(startNs) / 1e9,
+                                            synchronizer: synchronizer, generation: gen,
+                                            ready: { audioRenderer.isReadyForMoreMediaData }) else { return }
+                    audioRenderer.enqueue(sample)
+                }
+            }
+            index += 1
+        }
+        if isCurrent(gen) { lock.withLock { current.finished = true } }
+    }
+
+    /// Waits until the renderer takes more and the frame is within `queueAhead` of the playhead.
+    /// Returns false if this read was cancelled meanwhile.
+    private func waitForRoom(_ initiallyReady: Bool, pts: Double, synchronizer: AVSampleBufferRenderSynchronizer,
+                             generation gen: Int, ready: () -> Bool) async -> Bool {
+        var isReady = initiallyReady
+        while true {
+            guard isCurrent(gen) else { return false }
+            let now = synchronizer.currentTime().seconds
+            if isReady && (!now.isFinite || pts - now < Self.queueAhead) { return true }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            isReady = ready()
+        }
+    }
+
+    // MARK: Sample buffers
+
+    private func makeVideoSample(_ frame: MKVFrame, video: EngineVideo, plain: Bool, hidden: Bool) -> CMSampleBuffer? {
+        let payload: Data
+        if plain || video.stripDolbyVision {
+            payload = HLSRemuxSession.removeDolbyVisionNALs(frame.data, lengthSize: video.lengthSize)
+        } else if video.convertDolbyVision {
+            payload = DolbyVisionRPU.convertSample(frame.data, lengthSize: video.lengthSize)
+        } else {
+            payload = frame.data
+        }
+        let format = plain ? (video.plainFormat ?? video.format) : video.format
+        guard !payload.isEmpty, let block = Self.blockBuffer(payload) else { return nil }
+        var timing = CMSampleTimingInfo(duration: CMTime(value: video.frameDurationNs, timescale: 1_000_000_000),
+                                        presentationTimeStamp: CMTime(value: frame.timeNs, timescale: 1_000_000_000),
+                                        decodeTimeStamp: .invalid)
+        var size = payload.count
+        var sample: CMSampleBuffer?
+        let status = CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format,
+                                               sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                                               sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample)
+        guard status == noErr, let sample else { return nil }
+        if !frame.keyframe { Self.mark(sample, kCMSampleAttachmentKey_NotSync) }
+        // Frames before a seek target are decoded (later frames depend on them) but not shown.
+        if hidden { Self.mark(sample, kCMSampleAttachmentKey_DoNotDisplay) }
+        return sample
+    }
+
+    private func makeAudioSample(_ data: Data, atNs start: Int64, samples: Int, audio: EngineAudio) -> CMSampleBuffer? {
+        guard !data.isEmpty, let block = Self.blockBuffer(data) else { return nil }
+        let framesPerPacket = Int(CMAudioFormatDescriptionGetStreamBasicDescription(audio.format)?.pointee.mFramesPerPacket ?? 0)
+        var packet = AudioStreamPacketDescription(mStartOffset: 0,
+                                                  mVariableFramesInPacket: samples == framesPerPacket ? 0 : UInt32(samples),
+                                                  mDataByteSize: UInt32(data.count))
+        var sample: CMSampleBuffer?
+        let status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: audio.format, sampleCount: 1,
+            presentationTimeStamp: CMTime(value: start, timescale: 1_000_000_000),
+            packetDescriptions: &packet, sampleBufferOut: &sample)
+        return status == noErr ? sample : nil
+    }
+
+    private static func blockBuffer(_ data: Data) -> CMBlockBuffer? {
+        let length = data.count
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: length,
+                                                 blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
+                                                 offsetToData: 0, dataLength: length,
+                                                 flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr,
+              let block else { return nil }
+        let status: OSStatus = data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return -1 }
+            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: block, offsetIntoDestination: 0, dataLength: length)
+        }
+        return status == noErr ? block : nil
+    }
+
+    private static func mark(_ sample: CMSampleBuffer, _ key: CFString) {
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
+              CFArrayGetCount(attachments) > 0 else { return }
+        let dictionary = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+        let yes: CFBoolean = kCFBooleanTrue
+        CFDictionarySetValue(dictionary, Unmanaged.passUnretained(key).toOpaque(), Unmanaged.passUnretained(yes).toOpaque())
+    }
+}

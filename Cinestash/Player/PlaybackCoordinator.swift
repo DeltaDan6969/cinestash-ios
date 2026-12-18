@@ -116,6 +116,10 @@ final class PlaybackCoordinator: ObservableObject {
                 let progress = progressRecord(for: item)
                 let resume = fromStart || progress.isWatched ? 0 : (progress.isInProgress ? progress.position : 0)
                 let playerSession = session(for: item)
+                if let engine = await cinestashEngine(for: item, url: url) {
+                    presentEngine(engine, url: url, session: playerSession, resumeAt: resume)
+                    return
+                }
                 let (remux, skipped) = await appleRemux(for: item, sourceURL: url, memoryKey: playerSession.memoryKey)
                 present(url: url, session: playerSession, resumeAt: resume, remux: remux, vlcReason: skipped)
             } catch SourceError.cancelled {
@@ -278,6 +282,49 @@ final class PlaybackCoordinator: ObservableObject {
     /// For MKV files with Dolby Vision, HDR or Dolby Atmos: repackages the file on the fly
     /// so Apple's player (which has Dolby's decoders) can play it. Nil means use VLC.
     /// Returns the repackaged stream, or (for MKVs) why VLC is used instead.
+    /// Opens an MKV in Cinestash's own player; nil when it's off or can't play this file.
+    private func cinestashEngine(for item: PlayableItem, url: URL) async -> CinestashEngine? {
+        guard VideoFormats.ext(item.file.name) == "mkv", enginePreference == .automatic,
+              UserDefaults.standard.object(forKey: SettingsKeys.cinestashPlayer) as? Bool ?? true else { return nil }
+        let key = item.progressKey
+        do {
+            return try await withTimeout(seconds: 25) { try await CinestashEngine.open(url: url, cacheKey: key) }
+        } catch {
+            remuxLog.notice("Cinestash Player skipped: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// Plays with Cinestash's own engine, inside the usual player screen. If the engine stops
+    /// with an error, playback carries on in Apple's player or VLC.
+    private func presentEngine(_ engine: CinestashEngine, url: URL, session: PlayerSession, resumeAt: Double) {
+        let item = session.item
+        let model = VLCPlayerModel(url: url, session: session, resumeAt: resumeAt, engine: engine,
+                                   onProgress: { [weak self] position, duration in
+                                       self?.saveProgress(for: item, position: position, duration: duration)
+                                   },
+                                   onPlayNext: { [weak self] next in self?.playNext(next) })
+        model.loadSidecar = { [weak self] file in await self?.localSubtitle(file, sourceID: item.sourceID) }
+        model.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
+        let host = UIHostingController(rootView: VLCPlayerScreen(model: model, title: item.title))
+        host.view.backgroundColor = .black
+        model.onEngineFailed = { [weak self, weak host, weak model] position, reason in
+            remuxLog.error("Cinestash Player failed: \(reason, privacy: .public)")
+            model?.stop()
+            let resume = position > 1 ? position : resumeAt
+            host?.dismiss(animated: false) {
+                guard let self else { return }
+                Task {
+                    let (remux, skipped) = await self.appleRemux(for: item, sourceURL: url, memoryKey: session.memoryKey)
+                    let note = "Cinestash Player stopped (\(reason))." + (skipped.map { " \($0)" } ?? "")
+                    self.present(url: url, session: session, resumeAt: resume, remux: remux, vlcReason: note)
+                }
+            }
+        }
+        host.modalPresentationStyle = .fullScreen
+        Self.topViewController()?.present(host, animated: true)
+    }
+
     private func appleRemux(for item: PlayableItem, sourceURL: URL, memoryKey: String) async -> (RemuxedStream?, String?) {
         guard VideoFormats.ext(item.file.name) == "mkv" else { return (nil, nil) }
         let enabled = UserDefaults.standard.object(forKey: SettingsKeys.appleRemux) as? Bool ?? true
