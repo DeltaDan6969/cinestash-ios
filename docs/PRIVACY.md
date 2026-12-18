@@ -1,6 +1,8 @@
 # Cinestash Privacy Policy
 
-_Last updated: December 2026_
+_Last updated: 18 December 2026_
+
+The published copy is at https://deltadan6969.github.io/cinestash-site/privacy/ (repo `cinestash-site`): keep them in step.
 
 Cinestash is a video player that plays files from storage **you** connect: iCloud Drive and Files, Google Drive, Dropbox, OneDrive, Box, MEGA, S3-compatible storage and WebDAV servers.
 
@@ -24,8 +26,13 @@ Cinestash is a video player that plays files from storage **you** connect: iClou
 | OpenSubtitles | Only if you search subtitles online | The movie/show identifier, season, episode and languages |
 | Trakt | Only if you connect Trakt | What you watched and how far you got |
 | Apple iCloud | Only if iCloud sync is on | Watch progress, in your private iCloud storage |
+| Google Cast (Chromecast) | Only when you cast to a TV | The video, played to the Cast device on your network. Casting uses Google's Cast library, covered by Google's privacy policy |
 
 Each service's own privacy policy applies to what it receives.
+
+## Subscriptions
+
+Cinestash Pro is bought through Apple. Apple handles the payment; the developer never sees your payment details.
 
 ## Children
 
@@ -33,4 +40,4 @@ Cinestash does not knowingly collect any data from anyone, including children.
 
 ## Contact
 
-Questions? Open an issue on the project's support page.
+Questions about privacy? Email cinestash_support@icloud.com.
