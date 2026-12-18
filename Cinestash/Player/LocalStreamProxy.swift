@@ -145,8 +145,18 @@ final class LocalStreamProxy {
     static let preferredPort: UInt16 = 53682
 
     private func ensureStarted() async throws -> UInt16 {
-        let running: UInt16? = lock.withLock { listener != nil && port != 0 ? port : nil }
-        if let running { return running }
+        let running: (NWListener, UInt16)? = lock.withLock {
+            if let listener, port != 0 { return (listener, port) }
+            return nil
+        }
+        if let running {
+            let (current, runningPort) = running
+            // iOS can quietly close the listening socket while the app is in the background,
+            // leaving a listener that never answers: check it still takes connections.
+            if await Self.answers(port: runningPort) { return runningPort }
+            current.cancel()
+            reset(current)
+        }
 
         let started: (NWListener, UInt16)
         do {
@@ -184,10 +194,10 @@ final class LocalStreamProxy {
                     continuation.resume(returning: listener.port?.rawValue ?? 0)
                 case .failed(let error):
                     listener.cancel()
-                    guard once.claim() else { self?.reset(); return }
+                    guard once.claim() else { if !lan { self?.reset(listener) }; return }
                     continuation.resume(throwing: error)
                 case .cancelled:
-                    if once.isClaimed && !lan { self?.reset() }
+                    if once.isClaimed && !lan { self?.reset(listener) }
                 default:
                     break
                 }
@@ -197,11 +207,38 @@ final class LocalStreamProxy {
         return (listener, port)
     }
 
-    private func reset() {
+    /// Forgets `old` if it's still the current listener (a replacement is left alone).
+    private func reset(_ old: NWListener) {
         lock.lock()
-        listener = nil
-        port = 0
+        if listener === old {
+            listener = nil
+            port = 0
+        }
         lock.unlock()
+    }
+
+    /// True if something accepts a connection on 127.0.0.1:`port` within a second.
+    private static func answers(port: UInt16) async -> Bool {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return false }
+        let connection = NWConnection(host: "127.0.0.1", port: nwPort, using: .tcp)
+        let probeQueue = DispatchQueue(label: "cinestash.proxy.probe")
+        return await withCheckedContinuation { continuation in
+            let once = ResumeOnce()
+            func finish(_ ok: Bool) {
+                guard once.claim() else { return }
+                connection.cancel()
+                continuation.resume(returning: ok)
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready: finish(true)
+                case .failed, .cancelled, .waiting: finish(false)
+                default: break
+                }
+            }
+            connection.start(queue: probeQueue)
+            probeQueue.asyncAfter(deadline: .now() + 1.0) { finish(false) }
+        }
     }
 
     // MARK: Connections

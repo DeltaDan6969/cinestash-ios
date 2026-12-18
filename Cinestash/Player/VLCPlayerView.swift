@@ -754,23 +754,20 @@ struct VLCPlayerScreen: View {
                 if showControls { controls.transition(.opacity) }
 
                 if let note = model.engineNote, showEngineNote {
-                    VStack {
-                        VStack(spacing: 6) {
-                            FormatBadgeRow(features: model.engineFeatures)
-                            Text("Cinestash Player")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.white.opacity(0.7))
-                        }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel(note)
-                            .padding(.horizontal, 14).padding(.vertical, 10)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                            .frame(maxWidth: 520)
-                            .padding(.top, 70)
-                            .padding(.horizontal, 24)
-                            .onTapGesture { withAnimation { showEngineNote = false } }
+                    VStack(alignment: .trailing, spacing: 8) {
+                        FormatBadgeRow(features: model.engineFeatures)
+                        Text("Cinestash Player")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
                         Spacer()
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(note)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.top, 70)
+                    .padding(.trailing, 28)
+                    .onTapGesture { withAnimation { showEngineNote = false } }
                     .transition(.opacity)
                     .task {
                         // Like other players: shown briefly at the start; tap to hide sooner.

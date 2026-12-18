@@ -180,6 +180,17 @@ final class EngineFeeder: @unchecked Sendable {
         var nextAudioNs: Int64 = 0
         var nextDecodedNs: Int64?
         audio?.decoder?.flush()
+        // Decoded sound is sent in blocks of about 40 ms (TrueHD frames are under 1 ms each).
+        var pending = Data()
+        var pendingFrames = 0
+        var pendingStartNs: Int64 = 0
+        var pendingShape: (channels: Int, rate: Int, mask: UInt64) = (0, 0, 0)
+        // Mix surround down to stereo when the output (speakers, headphones) is stereo.
+        let outputChannels = AVAudioSession.sharedInstance().maximumOutputNumberOfChannels
+        let downmix = audio?.decoder != nil && outputChannels < (audio?.channels ?? 0)
+        if downmix, let audio {
+            log.add("Sound: \(audio.channels) ch mixed down to stereo for this output (\(outputChannels) ch)")
+        }
         var lastAudioBlockNs: Int64 = .min
         var newestVideo = Double(target) / 1e9
         var sentVideo = false
@@ -241,17 +252,47 @@ final class EngineFeeder: @unchecked Sendable {
                     if let decoder = audio.decoder {
                         // TrueHD / DTS: decoded here. The sound runs on continuously from where it
                         // started; it's lined up with the file's times again only after a gap.
-                        guard let out = decoder.decode(frame.data) else { continue }
+                        guard var out = decoder.decode(frame.data) else { continue }
+                        if downmix { out = SoftAudioDecoder.downmixToStereo(out) }
                         let lengthNs = Int64(Double(out.frames) * 1e9 / Double(out.sampleRate))
+                        let pieceNs: Int64
                         if let next = nextDecodedNs, abs(frame.timeNs - next) < 500_000_000 {
-                            startNs = next
+                            pieceNs = next
                         } else {
                             // DTS comes out one frame late (the decoder waits for the next frame to start).
-                            startNs = decoder.kind == .dts ? frame.timeNs - lengthNs : frame.timeNs
+                            pieceNs = decoder.kind == .dts ? frame.timeNs - lengthNs : frame.timeNs
                         }
-                        nextDecodedNs = startNs + lengthNs
-                        guard startNs >= target - 20_000_000 else { continue }
-                        made = makePCMSample(out, atNs: startNs, audio: audio)
+                        nextDecodedNs = pieceNs + lengthNs
+                        guard pieceNs >= target - 20_000_000 else { continue }
+
+                        var ready: SoftAudioDecoder.Output?
+                        var readyStart: Int64 = 0
+                        let shape = (channels: out.channels, rate: out.sampleRate, mask: out.mask)
+                        let pendingEnd = pendingStartNs + Int64(Double(pendingFrames) * 1e9 / Double(max(1, pendingShape.rate)))
+                        if pendingFrames > 0 && (shape != pendingShape || abs(pieceNs - pendingEnd) > 2_000_000) {
+                            // A change of layout or a jump in time: send what's held so far first.
+                            ready = SoftAudioDecoder.Output(pcm: pending, frames: pendingFrames, channels: pendingShape.channels,
+                                                            sampleRate: pendingShape.rate, mask: pendingShape.mask)
+                            readyStart = pendingStartNs
+                            pending = Data()
+                            pendingFrames = 0
+                        }
+                        if pendingFrames == 0 {
+                            pendingStartNs = pieceNs
+                            pendingShape = shape
+                        }
+                        pending.append(out.pcm)
+                        pendingFrames += out.frames
+                        if ready == nil && pendingFrames * 25 >= out.sampleRate {
+                            ready = SoftAudioDecoder.Output(pcm: pending, frames: pendingFrames, channels: pendingShape.channels,
+                                                            sampleRate: pendingShape.rate, mask: pendingShape.mask)
+                            readyStart = pendingStartNs
+                            pending = Data()
+                            pendingFrames = 0
+                        }
+                        guard let ready else { continue }
+                        startNs = readyStart
+                        made = makePCMSample(ready, atNs: readyStart, audio: audio)
                     } else if let config = audio.config {
                         // Laced frames share their block's time; space them by their length.
                         startNs = frame.timeNs == lastAudioBlockNs ? nextAudioNs : frame.timeNs

@@ -6,11 +6,13 @@ struct FormatBadgeRow: View {
     let features: [String]
 
     var body: some View {
-        HStack(spacing: 8) {
+        // One under the other, lined up on the right, each on its own.
+        VStack(alignment: .trailing, spacing: 10) {
             ForEach(Array(Self.clean(features).enumerated()), id: \.offset) { _, feature in
                 FormatBadge(feature: feature)
             }
         }
+        .shadow(color: .black.opacity(0.6), radius: 4, y: 1)
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.clean(features).joined(separator: ", "))
@@ -80,7 +82,6 @@ struct FormatBadge: View {
                 .foregroundStyle(.white)
         }
         .padding(.horizontal, 11).frame(height: 32)
-        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Self.dolbyGradient, lineWidth: 1.5))
     }
 
@@ -99,7 +100,6 @@ struct FormatBadge: View {
             }
         }
         .padding(.horizontal, 11).frame(height: 32)
-        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.7), lineWidth: 1.2))
     }
 }

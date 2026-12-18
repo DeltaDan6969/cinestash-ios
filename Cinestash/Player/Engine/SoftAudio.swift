@@ -125,6 +125,56 @@ final class SoftAudioDecoder: @unchecked Sendable {
         return status == noErr ? description : nil
     }
 
+    /// Folds surround sound into stereo (for the built-in speakers and headphones): centre and
+    /// surrounds at -3 dB, LFE left out, as most players do.
+    static func downmixToStereo(_ out: Output) -> Output {
+        let channels = out.channels
+        guard channels > 2 else { return out }
+        // Each input channel's share of left and right, from its WAVE channel bit (or its position).
+        var left = [Float](repeating: 0, count: channels)
+        var right = [Float](repeating: 0, count: channels)
+        let fallback: [UInt64] = [0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x200, 0x400]
+        var bit: UInt64 = 1
+        var index = 0
+        while index < channels {
+            let speaker: UInt64
+            if out.mask != 0 && out.mask.nonzeroBitCount == channels {
+                while out.mask & bit == 0 { bit <<= 1 }
+                speaker = bit
+                bit <<= 1
+            } else {
+                speaker = index < fallback.count ? fallback[index] : 0
+            }
+            switch speaker {
+            case 0x1, 0x40: left[index] = 1                     // front left, front left of centre
+            case 0x2, 0x80: right[index] = 1                    // front right, front right of centre
+            case 0x4: left[index] = 0.7071; right[index] = 0.7071   // centre
+            case 0x8: break                                     // LFE
+            case 0x10, 0x200: left[index] = 0.7071              // back / side left
+            case 0x20, 0x400: right[index] = 0.7071             // back / side right
+            default: left[index] = 0.5; right[index] = 0.5
+            }
+            index += 1
+        }
+        var stereo = [Float](repeating: 0, count: out.frames * 2)
+        out.pcm.withUnsafeBytes { raw in
+            let input = raw.bindMemory(to: Float.self)
+            for frame in 0 ..< out.frames {
+                var l: Float = 0, r: Float = 0
+                let base = frame * channels
+                for c in 0 ..< channels {
+                    let v = input[base + c]
+                    l += v * left[c]
+                    r += v * right[c]
+                }
+                stereo[frame * 2] = max(-1, min(1, l))
+                stereo[frame * 2 + 1] = max(-1, min(1, r))
+            }
+        }
+        let pcm = stereo.withUnsafeBufferPointer { Data(buffer: $0) }
+        return Output(pcm: pcm, frames: out.frames, channels: 2, sampleRate: out.sampleRate, mask: 0x3)
+    }
+
     static func channelName(_ channels: Int) -> String {
         switch channels {
         case 1: return "mono"

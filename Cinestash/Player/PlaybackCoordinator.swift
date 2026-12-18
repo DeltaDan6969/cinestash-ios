@@ -441,12 +441,15 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     static func topViewController() -> UIViewController? {
-        let window = UIApplication.shared.connectedScenes
+        let windows = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
+            .sorted { $0.activationState == .foregroundActive && $1.activationState != .foregroundActive }
             .flatMap { $0.windows }
-            .first { $0.isKeyWindow }
+        // Just after coming back to the app there may briefly be no key window.
+        let window = windows.first { $0.isKeyWindow } ?? windows.first
         var top = window?.rootViewController
-        while let presented = top?.presentedViewController { top = presented }
+        // A player screen still closing can't present anything: stop below it.
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
         return top
     }
 }
@@ -941,37 +944,41 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         header.setContentCompressionResistancePriority(.required, for: .horizontal)
         let stack = UIStackView(arrangedSubviews: [header])
         stack.axis = .vertical
-        stack.alignment = .center
+        stack.alignment = .trailing
         stack.spacing = 8
         if !notes.isEmpty {
             let detail = UILabel()
             detail.text = notes.joined(separator: "\n")
             detail.font = .preferredFont(forTextStyle: .footnote)
             detail.textColor = UIColor.white.withAlphaComponent(0.85)
-            detail.textAlignment = .center
+            detail.textAlignment = .right
+            detail.layer.shadowColor = UIColor.black.cgColor
+            detail.layer.shadowOpacity = 0.7
+            detail.layer.shadowRadius = 3
+            detail.layer.shadowOffset = CGSize(width: 0, height: 1)
             detail.numberOfLines = 0
             stack.addArrangedSubview(detail)
         }
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        let pill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-        pill.layer.cornerRadius = 18
-        pill.clipsToBounds = true
+        // No box behind it: just the badges, top right, like other players.
+        let pill = UIView()
+        pill.backgroundColor = .clear
         pill.isUserInteractionEnabled = false
         pill.translatesAutoresizingMaskIntoConstraints = false
-        pill.contentView.addSubview(stack)
+        pill.addSubview(stack)
         pill.accessibilityLabel = ([title.text ?? ""] + notes).joined(separator: ". ")
         pill.alpha = 0
         pill.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
         view.addSubview(pill)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: pill.contentView.topAnchor, constant: 12),
-            stack.bottomAnchor.constraint(equalTo: pill.contentView.bottomAnchor, constant: -12),
-            stack.leadingAnchor.constraint(equalTo: pill.contentView.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: pill.contentView.trailingAnchor, constant: -20),
-            pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            stack.topAnchor.constraint(equalTo: pill.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: pill.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: pill.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: pill.trailingAnchor),
+            pill.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -28),
             pill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 56),
-            pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -48),
+            pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.5),
         ])
         UIAccessibility.post(notification: .announcement, argument: pill.accessibilityLabel)
         UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0) {
