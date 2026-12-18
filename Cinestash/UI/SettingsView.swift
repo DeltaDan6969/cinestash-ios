@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.autoPlayNext) private var autoPlayNext = true
     @AppStorage(SettingsKeys.appleRemux) private var appleRemux = true
     @AppStorage(SettingsKeys.hdrFullBrightness) private var hdrFullBrightness = true
+    @AppStorage(SettingsKeys.cinestashPlayer) private var cinestashPlayer = true
     @State private var showPlaybackInfo = false
     @AppStorage(SettingsKeys.skipIntroSeconds) private var skipIntro = 85.0
     @AppStorage(SettingsKeys.openSubtitlesKey) private var openSubtitlesKey = ""
@@ -80,6 +81,14 @@ struct SettingsView: View {
                     Picker("Player engine", selection: $engine) {
                         ForEach(EnginePreference.allCases) { Text($0.title).tag($0.rawValue) }
                     }
+                    Toggle(isOn: $cinestashPlayer) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Cinestash Player (Beta)")
+                            Text("Plays MKV files with Cinestash's own player: Dolby Vision, HDR and Atmos, quick to start and seek.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(engine != EnginePreference.automatic.rawValue)
                     Toggle("Dolby Vision & Atmos for MKV", isOn: $appleRemux)
                         .disabled(engine != EnginePreference.automatic.rawValue)
                     Toggle(isOn: $hdrFullBrightness) {

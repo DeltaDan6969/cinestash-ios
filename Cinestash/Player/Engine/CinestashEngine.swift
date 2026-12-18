@@ -1,0 +1,239 @@
+import Foundation
+import AVFoundation
+import CoreMedia
+import UIKit
+
+/// Cinestash's own player engine. It reads MKV files itself and hands the compressed video
+/// and audio straight to the device's hardware decoders, with no repackaging step:
+///
+/// - video: HEVC, H.264 and AV1, in SDR, HDR10, HLG and Dolby Vision (profiles 5 and 8 as
+///   they are; Blu-ray profile 7 converted to 8.1 on the fly);
+/// - audio: Dolby Digital, Dolby Digital Plus (with Atmos) and AAC.
+///
+/// Frames go to an `AVSampleBufferDisplayLayer` and an `AVSampleBufferAudioRenderer`, kept in
+/// step by an `AVSampleBufferRenderSynchronizer`.
+@MainActor
+final class CinestashEngine {
+    enum State: Equatable { case buffering, playing, paused, ended, failed }
+
+    struct AudioChoice: Identifiable, Hashable {
+        let number: UInt64
+        let title: String
+        var id: UInt64 { number }
+    }
+
+    struct TextTrack {
+        let number: UInt64
+        let title: String
+        let codecID: String
+        let defaultDurationNs: Int64
+    }
+
+    let displayLayer = AVSampleBufferDisplayLayer()
+    private let audioRenderer = AVSampleBufferAudioRenderer()
+    private let synchronizer = AVSampleBufferRenderSynchronizer()
+    private var videoRenderer: AVSampleBufferVideoRenderer { displayLayer.sampleBufferRenderer }
+
+    private let setup: EngineSetup
+    private let feeder: EngineFeeder
+    let cueStore: SubtitleCueStore
+
+    /// "Dolby Vision", "Dolby Atmos", "HDR10"…
+    var features: [String] { setup.features + (audioSetup?.isAtmos == true ? ["Dolby Atmos"] : []) }
+    let audioChoices: [AudioChoice]
+    let textTracks: [TextTrack]
+    private(set) var audioSetup: EngineAudio?
+    var currentAudio: UInt64? { audioSetup?.track.number }
+    var duration: Double { Double(setup.header.durationNs) / 1e9 }
+    /// The video's pixel size, for "fill screen".
+    var videoSize: CGSize { CGSize(width: setup.video.width, height: setup.video.height) }
+
+    private(set) var state: State = .buffering
+    private(set) var errorText: String?
+    private var wantsToPlay = true
+    private var rate: Float = 1
+    private var observers: [NSObjectProtocol] = []
+    /// Set once the first picture has been shown, so a later decoder failure can try plain HDR10.
+    private var triedPlainHEVC = false
+    private var startedAt = Date()
+
+    private init(setup: EngineSetup) {
+        self.setup = setup
+        let store = SubtitleCueStore()
+        cueStore = store
+        feeder = EngineFeeder(setup: setup, cueStore: store)
+        audioChoices = setup.playableAudio.map { AudioChoice(number: $0.number, title: RemuxTrackChoice.label($0)) }
+        textTracks = setup.header.tracks
+            .filter { $0.kind == .subtitle && SubtitleParser.textCodecs.contains($0.codecID) && !$0.hasContentEncoding }
+            .map { TextTrack(number: $0.number, title: RemuxTrackChoice.label($0), codecID: $0.codecID,
+                             defaultDurationNs: Int64($0.defaultDurationNs)) }
+        audioSetup = setup.initialAudio
+        displayLayer.videoGravity = .resizeAspect
+        displayLayer.backgroundColor = UIColor.black.cgColor
+        // Ask for HDR output where the SDK offers it (iOS 17+: `wantsExtendedDynamicRangeContent`).
+        let edr = NSSelectorFromString("setWantsExtendedDynamicRangeContent:")
+        if displayLayer.responds(to: edr) { displayLayer.setValue(true, forKey: "wantsExtendedDynamicRangeContent") }
+        // iOS 26: `preferredDynamicRange = .high`.
+        let range = NSSelectorFromString("setPreferredDynamicRange:")
+        if displayLayer.responds(to: range) { displayLayer.setValue("high", forKey: "preferredDynamicRange") }
+        synchronizer.addRenderer(videoRenderer)
+        synchronizer.addRenderer(audioRenderer)
+        feeder.textTracks = textTracks
+        feeder.configure(video: videoRenderer, audio: audioRenderer, audioSetup: audioSetup, synchronizer: synchronizer)
+
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.enteredBackground() }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.becameActive() }
+            },
+        ]
+    }
+
+    /// Reads the file's header and decides how to play it. Throws when this engine can't
+    /// play the file, so the caller can use another player.
+    static func open(url: URL, cacheKey: String) async throws -> CinestashEngine {
+        let source: RemuxByteSource = url.isFileURL ? try FileByteSource(url: url) : try await HTTPByteSource.open(url)
+        let setup = try await EngineSetup.make(source: source, cacheKey: cacheKey)
+        return CinestashEngine(setup: setup)
+    }
+
+    // MARK: Playback
+
+    func start(at seconds: Double) {
+        startedAt = Date()
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        restart(at: max(0, min(seconds, max(0, duration - 5))))
+    }
+
+    var currentTime: Double {
+        let t = synchronizer.currentTime().seconds
+        return t.isFinite ? max(0, t) : 0
+    }
+
+    var isPlaying: Bool { wantsToPlay && state != .ended && state != .failed }
+
+    func play() {
+        wantsToPlay = true
+        if state == .paused { state = .playing; synchronizer.rate = rate }
+        if state == .ended { restart(at: 0) }
+    }
+
+    func pause() {
+        wantsToPlay = false
+        synchronizer.rate = 0
+        if state == .playing { state = .paused }
+    }
+
+    func seek(to seconds: Double) {
+        restart(at: max(0, min(seconds, max(0, duration - 1))))
+    }
+
+    func setRate(_ value: Float) {
+        rate = value
+        if state == .playing { synchronizer.rate = value }
+    }
+
+    func setVolume(_ value: Float) { audioRenderer.volume = value }
+
+    func selectAudio(_ number: UInt64) {
+        guard number != audioSetup?.track.number,
+              let track = setup.playableAudio.first(where: { $0.number == number }) else { return }
+        let time = currentTime
+        Task {
+            guard let audio = await setup.audioSetup(for: track) else { return }
+            self.audioSetup = audio
+            self.feeder.configure(video: self.videoRenderer, audio: self.audioRenderer, audioSetup: audio,
+                                  synchronizer: self.synchronizer)
+            self.restart(at: time)
+        }
+    }
+
+    func stop() {
+        feeder.stop()
+        synchronizer.rate = 0
+        videoRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        audioRenderer.flush()
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
+    }
+
+    /// Called a few times a second by the player model: handles stalls, the end and errors.
+    func update() {
+        guard state != .failed else { return }
+        if videoRenderer.status == .failed {
+            handleDecoderFailure(videoRenderer.error)
+            return
+        }
+        if audioRenderer.status == .failed {
+            // Carry on without sound rather than stop the picture.
+            errorText = "Sound stopped: \(audioRenderer.error?.localizedDescription ?? "unknown error")"
+        }
+        let now = currentTime
+        let status = feeder.status
+        if let readError = status.error {
+            state = .failed
+            errorText = readError
+            synchronizer.rate = 0
+            return
+        }
+        let ahead = status.bufferedUntil - now
+        switch state {
+        case .playing:
+            if status.finished && now >= status.bufferedUntil - 0.05 {
+                state = .ended
+                synchronizer.rate = 0
+            } else if !status.finished && ahead < 0.25 {
+                state = .buffering
+                synchronizer.rate = 0
+            }
+        case .buffering:
+            if status.finished || ahead >= 2.5 {
+                state = wantsToPlay ? .playing : .paused
+                synchronizer.rate = wantsToPlay ? rate : 0
+            }
+        case .paused, .ended, .failed:
+            break
+        }
+    }
+
+    // MARK: Internals
+
+    private func restart(at seconds: Double) {
+        feeder.stop()
+        videoRenderer.flush()
+        audioRenderer.flush()
+        synchronizer.setRate(0, time: CMTime(seconds: seconds, preferredTimescale: 90_000))
+        if state != .failed { state = .buffering }
+        feeder.start(atNs: Int64(seconds * 1e9))
+    }
+
+    private func handleDecoderFailure(_ error: Error?) {
+        let detail = (error as NSError?).map { "\($0.localizedDescription) (\($0.domain) \($0.code))" } ?? "unknown error"
+        // A Dolby Vision stream the decoder won't take: try its HDR10 picture instead.
+        if !triedPlainHEVC, setup.video.isDolbyVision {
+            triedPlainHEVC = true
+            feeder.usePlainHEVC()
+            restart(at: currentTime)
+            errorText = "Dolby Vision wasn't accepted by the decoder (\(detail)); playing its HDR10 picture."
+            return
+        }
+        state = .failed
+        errorText = "The video decoder stopped: \(detail)"
+        synchronizer.rate = 0
+    }
+
+    private func enteredBackground() {
+        if wantsToPlay { synchronizer.rate = 0 }
+    }
+
+    private func becameActive() {
+        // The decoder is torn down while the app is away; start it again where we were.
+        if videoRenderer.requiresFlushToResumeDecoding || state == .playing || state == .buffering {
+            restart(at: currentTime)
+        }
+    }
+}

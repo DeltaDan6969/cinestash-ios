@@ -47,6 +47,8 @@ enum SettingsKeys {
     static let appleRemux = "appleRemux"
     /// Turn the screen up to full brightness while HDR or Dolby Vision video plays.
     static let hdrFullBrightness = "hdrFullBrightness"
+    /// Play MKV files with Cinestash's own engine (hardware decoding, Dolby Vision, Atmos).
+    static let cinestashPlayer = "cinestashPlayer"
     static let homeSort = "homeSort"
     static let openSubtitlesKey = "openSubtitlesKey"
     static let openSubtitlesUser = "openSubtitlesUser"
