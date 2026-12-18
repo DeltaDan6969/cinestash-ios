@@ -32,6 +32,8 @@ final class EngineFeeder: @unchecked Sendable {
     private var audio: EngineAudio?
     private var synchronizer: AVSampleBufferRenderSynchronizer?
     private var plainHEVC = false
+    /// "Renderer full" is normal while playing; log it once per start or seek.
+    private var loggedFull: Set<String> = []
     var textTracks: [CinestashEngine.TextTrack] = []
 
     init(setup: EngineSetup, cueStore: SubtitleCueStore, log: EngineLog) {
@@ -67,6 +69,7 @@ final class EngineFeeder: @unchecked Sendable {
         let gen: Int = lock.withLock {
             generation += 1
             current = Status(bufferedUntil: Double(target) / 1e9)
+            loggedFull = []
             return generation
         }
         let task = Task.detached(priority: .userInitiated) { [self] in await self.run(from: target, generation: gen) }
@@ -263,9 +266,8 @@ final class EngineFeeder: @unchecked Sendable {
             // saying they're full. That's enough to start: say so, or playback never begins.
             if !isReady {
                 let first: Bool = lock.withLock {
-                    let changed = current.rendererFull != name
                     current.rendererFull = name
-                    return changed
+                    return loggedFull.insert(name).inserted
                 }
                 if first { log.add("\(name.capitalized) renderer full") }
             }
