@@ -77,6 +77,29 @@ final class EngineFeeder: @unchecked Sendable {
 
     // MARK: Reading
 
+    /// Cuts an MP4 part's samples out of its joined reads.
+    private static func mp4Frames(_ samples: [MP4Sample], in data: Data, ranges: [Range<Int64>], wanted: Set<UInt64>) -> [MKVFrame] {
+        var bases: [Int64] = []
+        var total: Int64 = 0
+        for r in ranges {
+            bases.append(total)
+            total += r.upperBound - r.lowerBound
+        }
+        var frames: [MKVFrame] = []
+        frames.reserveCapacity(samples.count)
+        var r = 0
+        for s in samples where wanted.contains(s.track) {
+            // Samples are in file order, as are the ranges.
+            while r < ranges.count && s.offset >= ranges[r].upperBound { r += 1 }
+            guard r < ranges.count, s.offset >= ranges[r].lowerBound else { continue }
+            let from = Int(bases[r] + s.offset - ranges[r].lowerBound) + data.startIndex
+            let to = from + Int(s.size)
+            guard s.size > 0, to <= data.endIndex else { continue }
+            frames.append(MKVFrame(track: s.track, timeNs: s.ptsNs, keyframe: s.keyframe, data: data.subdata(in: from ..< to)))
+        }
+        return frames
+    }
+
     private func chunkData(_ index: Int) async throws -> Data {
         let task = prefetch(index)
         do {
@@ -92,12 +115,25 @@ final class EngineFeeder: @unchecked Sendable {
         lock.withLock {
             if let existing = prefetched[index] { return existing }
             let source = setup.source
-            let range = setup.chunks[index].byteRange
+            let ranges = setup.chunks[index].ranges
             let log = self.log
             let task = Task.detached(priority: .userInitiated) { () throws -> Data in
                 let began = Date()
                 do {
-                    let data = try await source.read(range)
+                    // MP4 parts can be a few separate stretches of the file: read them all at once, joined in order.
+                    var data: Data
+                    if ranges.count == 1 {
+                        data = try await source.read(ranges[0])
+                    } else {
+                        let pieces = try await withThrowingTaskGroup(of: (Int, Data).self) { group -> [Data] in
+                            for (i, range) in ranges.enumerated() { group.addTask { (i, try await source.read(range)) } }
+                            var parts = [Data](repeating: Data(), count: ranges.count)
+                            for try await (i, part) in group { parts[i] = part }
+                            return parts
+                        }
+                        data = Data(capacity: pieces.reduce(0) { $0 + $1.count })
+                        for piece in pieces { data.append(piece) }
+                    }
                     let seconds = Date().timeIntervalSince(began)
                     log.add(String(format: "Read part %ld: %.1f MB in %.2f s (%.0f Mbit/s)", index, Double(data.count) / 1e6,
                                    seconds, Double(data.count) * 8 / max(0.001, seconds) / 1e6))
@@ -148,7 +184,8 @@ final class EngineFeeder: @unchecked Sendable {
             }
             for ahead in 1 ... 2 where index + ahead < chunks.count { prefetch(index + ahead) }
 
-            let frames = MatroskaReader.frames(in: data, scale: setup.header.timestampScale, tracks: wanted)
+            let frames = setup.chunks[index].samples.map { Self.mp4Frames($0, in: data, ranges: setup.chunks[index].ranges, wanted: wanted) }
+                ?? MatroskaReader.frames(in: data, scale: setup.header.timestampScale, tracks: wanted)
             if !sentVideo {
                 let videoCount = frames.filter { $0.track == video.trackNumber }.count
                 let keyframes = frames.filter { $0.track == video.trackNumber && $0.keyframe }.count
