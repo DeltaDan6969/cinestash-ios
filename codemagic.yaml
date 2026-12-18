@@ -33,7 +33,8 @@ workflows:
         XCODE_SCHEME: Cinestash
       groups:
         # GOOGLE_CLIENT_ID, DROPBOX_APP_KEY, MICROSOFT_CLIENT_ID, BOX_CLIENT_ID, BOX_CLIENT_SECRET,
-        # TMDB_API_KEY, OPENSUBTITLES_API_KEY, TRAKT_CLIENT_ID, TRAKT_CLIENT_SECRET, CINESTASH_PRIVACY_URL
+        # TMDB_API_KEY, OPENSUBTITLES_API_KEY, TRAKT_CLIENT_ID, TRAKT_CLIENT_SECRET, CINESTASH_PRIVACY_URL,
+        # OMDB_API_KEY (optional: IMDb / Rotten Tomatoes / Metacritic scores)
         - cinestash_secrets
 
     # No `triggering` section: builds start manually only ("Start new build").
@@ -55,7 +56,7 @@ workflows:
           # Same names as Config/Secrets.example.xcconfig. Only bundle ID and team ID are required.
           # CINESTASH_PRIVACY_URL must be written as https:/$()/example.com/... for the same reason.
           VARS=(CINESTASH_BUNDLE_ID CINESTASH_TEAM_ID GOOGLE_CLIENT_ID DROPBOX_APP_KEY
-                MICROSOFT_CLIENT_ID BOX_CLIENT_ID BOX_CLIENT_SECRET TMDB_API_KEY
+                MICROSOFT_CLIENT_ID BOX_CLIENT_ID BOX_CLIENT_SECRET TMDB_API_KEY OMDB_API_KEY
                 OPENSUBTITLES_API_KEY TRAKT_CLIENT_ID TRAKT_CLIENT_SECRET
                 CINESTASH_APP_GROUP CINESTASH_ENTITLEMENTS CINESTASH_PRIVACY_URL)
           for v in "${VARS[@]}"; do
