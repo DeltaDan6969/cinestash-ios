@@ -170,6 +170,9 @@ final class LibraryItem {
     var cast: String?
     /// Age rating with its country ("GB:15", "US:PG-13"), for Kids profiles.
     var certification: String?
+    /// Set when the user merged this file with another film's versions, or split it off
+    /// ("solo:…"). Overrides the automatic grouping by TMDB match.
+    var versionGroup: String?
 
     init(sourceID: UUID, folderID: UUID, file: RemoteItem, parsed: ParsedName) {
         self.key = ProgressKey.make(sourceID: sourceID, fileID: file.id)

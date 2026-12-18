@@ -95,6 +95,7 @@ targets:
         CinestashBoxClientID: $(BOX_CLIENT_ID)
         CinestashBoxClientSecret: $(BOX_CLIENT_SECRET)
         CinestashTMDBKey: $(TMDB_API_KEY)
+        CinestashOMDbKey: $(OMDB_API_KEY)
         CinestashOpenSubtitlesKey: $(OPENSUBTITLES_API_KEY)
         CinestashTraktClientID: $(TRAKT_CLIENT_ID)
         CinestashTraktClientSecret: $(TRAKT_CLIENT_SECRET)

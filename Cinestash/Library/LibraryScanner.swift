@@ -404,6 +404,8 @@ final class LibraryScanner: ObservableObject {
             if let y = u.year { item.year = y }
             item.overview = u.overview
             item.posterPath = ArtworkOverrides.poster(for: item) ?? u.posterPath
+            // Titles, years and descriptions the user typed in win over TMDB's.
+            DetailOverrides.apply(to: item)
             item.backdropPath = u.backdropPath
             item.episodeTitle = u.episodeTitle
             item.stillPath = u.stillPath

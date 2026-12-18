@@ -8,6 +8,9 @@ struct HomeView: View {
     @Query(sort: \LibraryItem.addedAt, order: .reverse) private var allItems: [LibraryItem]
     @ObservedObject private var profiles = ProfileStore.shared
     @State private var showProfiles = false
+    @State private var showEditHome = false
+    @ObservedObject private var layout = HomeLayout.shared
+    @ObservedObject private var savedFilters = SavedFilters.shared
     private var items: [LibraryItem] { allItems.allowedForProfile() }
     @Query private var accounts: [SourceAccount]
     @AppStorage(SettingsKeys.homeSort) private var sortRaw = LibrarySort.dateAdded.rawValue
@@ -230,103 +233,12 @@ struct HomeView: View {
                     if showsStatus {
                         LibraryStatusBanner(hasItems: !items.isEmpty)
                     }
-                    if !continueWatching.isEmpty {
-                        let lookup = byKey
-                        shelf("Continue Watching") {
-                            ForEach(continueWatching) { p in
-                                Button { play(p) } label: {
-                                    ContinueCard(progress: p, item: lookup[p.key])
-                                }
-                                .contextMenu {
-                                    Button("Remove from Continue Watching", systemImage: "xmark") { p.position = 0 }
-                                }
-                            }
-                        }
+                    if items.isEmpty && scanner.isScanning {
+                        // First scan: placeholder shelves instead of a blank page.
+                        ForEach(0..<3, id: \.self) { _ in SkeletonShelf(width: posterWidth) }
                     }
-                    if !upNext.isEmpty {
-                        shelf("Up Next") {
-                            ForEach(upNext) { ep in
-                                Button { playback.play(ep.playable()) } label: {
-                                    EpisodeCard(episode: ep)
-                                }
-                                .contextMenu { WatchedMenu(items: [ep], watched: false) }
-                            }
-                        }
-                    }
-                    if !recentlyWatched.isEmpty {
-                        shelf("Recently Watched") {
-                            ForEach(recentlyWatched) { entry in
-                                watchedCard(entry)
-                            }
-                        }
-                    }
-                    if !watchlist.entries.isEmpty {
-                        shelf("Watchlist") {
-                            ForEach(watchlist.entries) { entry in watchlistCard(entry) }
-                        }
-                    }
-                    if let because = becauseYouWatched {
-                        shelf("Because You Watched \(because.title)") {
-                            ForEach(because.items) { item in
-                                NavigationLink(value: item) {
-                                    PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
-                                        .frame(width: posterWidth)
-                                }
-                            }
-                        }
-                    }
-                    if !newMovies.isEmpty {
-                        shelf(sort == .dateAdded ? "Recently Added Movies" : "Latest Movie Releases") {
-                            ForEach(newMovies) { item in
-                                NavigationLink(value: item) {
-                                    PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
-                                        .frame(width: posterWidth)
-                                }
-                            }
-                        }
-                    }
-                    if !newShows.isEmpty {
-                        shelf(sort == .dateAdded ? "Recently Added TV Shows" : "Latest TV Episodes") {
-                            ForEach(newShows) { show in
-                                NavigationLink(value: show) {
-                                    PosterCard(title: show.title, subtitle: "\(show.episodeCount) episodes", posterPath: show.posterPath)
-                                        .frame(width: posterWidth)
-                                }
-                            }
-                        }
-                    }
-                    if !unwatchedPremium.isEmpty {
-                        shelf("Unwatched in 4K & HDR") {
-                            ForEach(unwatchedPremium) { item in
-                                NavigationLink(value: item) {
-                                    PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
-                                        .frame(width: posterWidth)
-                                }
-                            }
-                        }
-                    }
-                    if !shortOnTime.isEmpty {
-                        shelf("Short on Time") {
-                            ForEach(shortOnTime) { item in
-                                NavigationLink(value: item) {
-                                    PosterCard(title: item.title, subtitle: item.runtime.map { Format.runtime(minutes: $0) },
-                                               posterPath: item.posterPath)
-                                        .frame(width: posterWidth)
-                                }
-                            }
-                        }
-                    }
-                    if !topRated.isEmpty {
-                        shelf("Top Rated in Your Library") {
-                            ForEach(topRated) { item in
-                                NavigationLink(value: item) {
-                                    PosterCard(title: item.title,
-                                               subtitle: item.rating.map { "★ " + Format.rating($0) },
-                                               posterPath: item.posterPath)
-                                        .frame(width: posterWidth)
-                                }
-                            }
-                        }
+                    ForEach(layout.visibleRowIDs, id: \.self) { id in
+                        homeRow(id)
                     }
                 }
                 .padding(.top, hasHero ? 0 : 8)
@@ -377,6 +289,9 @@ struct HomeView: View {
                                 Text(option.title).tag(option.rawValue)
                             }
                         }
+                        if !profiles.current.isKids {
+                            Button("Edit Home…", systemImage: "rectangle.grid.1x2") { showEditHome = true }
+                        }
                     } label: {
                         Label("Sort", systemImage: "arrow.up.arrow.down")
                     }
@@ -385,10 +300,200 @@ struct HomeView: View {
             .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0) }
             .navigationDestination(for: MovieCollection.self) { CollectionDetailView(collection: $0) }
             .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0) }
+            .navigationDestination(for: PersonLink.self) { PersonView(personID: $0.id, name: $0.name, profilePath: $0.profilePath) }
             .refreshable { scanner.scanAll() }
             .sheet(isPresented: $showSettings) { SettingsView(isSheet: true) }
             .sheet(isPresented: $showProfiles) { ProfilePicker() }
+            .sheet(isPresented: $showEditHome) { EditHomeView() }
             .sheet(item: $watchlistEntry) { entry in NavigationStack { TMDBTitleView(entry: entry) } }
+        }
+    }
+
+    /// One Home row by its id (the order and which ones show are set in Edit Home).
+    @ViewBuilder
+    private func homeRow(_ id: String) -> some View {
+        switch id {
+        case "favourites":
+            if !favourites.isEmpty {
+                shelf("Favourites") {
+                    ForEach(favourites, id: \.id) { favourite in favouriteCard(favourite) }
+                }
+            }
+        case "continue":
+            if !continueWatching.isEmpty {
+                let lookup = byKey
+                shelf("Continue Watching") {
+                    ForEach(continueWatching) { p in
+                        Button { play(p) } label: {
+                            ContinueCard(progress: p, item: lookup[p.key])
+                        }
+                        .contextMenu {
+                            Button("Remove from Continue Watching", systemImage: "xmark") { p.position = 0 }
+                        }
+                    }
+                }
+            }
+        case "upNext":
+            if !upNext.isEmpty {
+                shelf("Up Next") {
+                    ForEach(upNext) { ep in
+                        Button { playback.play(ep.playable()) } label: {
+                            EpisodeCard(episode: ep)
+                        }
+                        .contextMenu { WatchedMenu(items: [ep], watched: false) }
+                    }
+                }
+            }
+        case "recent":
+            if !recentlyWatched.isEmpty {
+                shelf("Recently Watched") {
+                    ForEach(recentlyWatched) { entry in
+                        watchedCard(entry)
+                    }
+                }
+            }
+        case "watchlist":
+            if !watchlist.entries.isEmpty {
+                shelf("Watchlist") {
+                    ForEach(watchlist.entries) { entry in watchlistCard(entry) }
+                }
+            }
+        case "because":
+            if let because = becauseYouWatched {
+                shelf("Because You Watched \(because.title)") {
+                    ForEach(because.items) { item in
+                        NavigationLink(value: item) {
+                            PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
+                                .frame(width: posterWidth)
+                        }
+                    }
+                }
+            }
+        case "newMovies":
+            if !newMovies.isEmpty {
+                shelf(sort == .dateAdded ? "Recently Added Movies" : "Latest Movie Releases") {
+                    ForEach(newMovies) { item in
+                        NavigationLink(value: item) {
+                            PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
+                                .frame(width: posterWidth)
+                        }
+                    }
+                }
+            }
+        case "newShows":
+            if !newShows.isEmpty {
+                shelf(sort == .dateAdded ? "Recently Added TV Shows" : "Latest TV Episodes") {
+                    ForEach(newShows) { show in
+                        NavigationLink(value: show) {
+                            PosterCard(title: show.title, subtitle: "\(show.episodeCount) episodes", posterPath: show.posterPath)
+                                .frame(width: posterWidth)
+                        }
+                    }
+                }
+            }
+        case "premium":
+            if !unwatchedPremium.isEmpty {
+                shelf("Unwatched in 4K & HDR") {
+                    ForEach(unwatchedPremium) { item in
+                        NavigationLink(value: item) {
+                            PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
+                                .frame(width: posterWidth)
+                        }
+                    }
+                }
+            }
+        case "short":
+            if !shortOnTime.isEmpty {
+                shelf("Short on Time") {
+                    ForEach(shortOnTime) { item in
+                        NavigationLink(value: item) {
+                            PosterCard(title: item.title, subtitle: item.runtime.map { Format.runtime(minutes: $0) },
+                                       posterPath: item.posterPath)
+                                .frame(width: posterWidth)
+                        }
+                    }
+                }
+            }
+        case "topRated":
+            if !topRated.isEmpty {
+                shelf("Top Rated in Your Library") {
+                    ForEach(topRated) { item in
+                        NavigationLink(value: item) {
+                            PosterCard(title: item.title,
+                                       subtitle: item.rating.map { "★ " + Format.rating($0) },
+                                       posterPath: item.posterPath)
+                                .frame(width: posterWidth)
+                        }
+                    }
+                }
+            }
+        default:
+            if id.hasPrefix("filter:"), let filter = savedFilters.rows.first(where: { "filter:" + $0.id.uuidString == id }) {
+                let list = filteredRow(filter)
+                if !list.isEmpty {
+                    shelf(filter.name) {
+                        ForEach(list) { item in
+                            NavigationLink(value: item) {
+                                PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
+                                    .frame(width: posterWidth)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Films for a saved filter row, newest first.
+    private func filteredRow(_ filter: SmartFilter) -> [LibraryItem] {
+        let watch = WatchIndex(progress)
+        return Array(items.filter { $0.kind == .movie }.oneVersionEach()
+            .filter { filter.matches($0, watched: watch.isWatched($0)) }
+            .sorted { $0.addedAt > $1.addedAt }
+            .prefix(20))
+    }
+
+    private enum Favourite {
+        case movie(LibraryItem)
+        case show(ShowGroup)
+        var id: String {
+            switch self {
+            case .movie(let item): "m:" + item.versionGroupKey
+            case .show(let show): "s:" + show.id
+            }
+        }
+    }
+
+    /// Films and shows pinned to Home, in the order they were pinned.
+    private var favourites: [Favourite] {
+        let pins = layout.pinned
+        guard !pins.isEmpty else { return [] }
+        let movies = Dictionary(items.filter { $0.kind == .movie }.oneVersionEach().map { ("m:" + $0.versionGroupKey, $0) },
+                                uniquingKeysWith: { a, _ in a })
+        let shows = Dictionary(ShowGroup.groups(from: items.filter { $0.kind == .episode }).map { ("s:" + $0.id, $0) },
+                               uniquingKeysWith: { a, _ in a })
+        return pins.compactMap { pin in
+            if let movie = movies[pin] { return .movie(movie) }
+            if let show = shows[pin] { return .show(show) }
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private func favouriteCard(_ favourite: Favourite) -> some View {
+        switch favourite {
+        case .movie(let item):
+            NavigationLink(value: item) {
+                PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
+                    .frame(width: posterWidth)
+            }
+            .contextMenu { Button("Unpin from Home", systemImage: "pin.slash") { layout.togglePin(favourite.id) } }
+        case .show(let show):
+            NavigationLink(value: show) {
+                PosterCard(title: show.title, subtitle: "\(show.episodeCount) episodes", posterPath: show.posterPath)
+                    .frame(width: posterWidth)
+            }
+            .contextMenu { Button("Unpin from Home", systemImage: "pin.slash") { layout.togglePin(favourite.id) } }
         }
     }
 
@@ -564,6 +669,8 @@ struct HeroBanner: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var page = 0
     @State private var tick = 0
+    @State private var drifting = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let height: CGFloat = 580
     /// iPad: a shorter banner, so the shelves below start on the first screen.
@@ -593,13 +700,17 @@ struct HeroBanner: View {
         }
         .frame(height: isRegular ? Self.regularHeight : Self.height)
         .sensoryFeedback(.impact, trigger: tick)
-        .task(id: items.count) {
-            // Auto-advance every 8 seconds.
-            while !Task.isCancelled && items.count > 1 {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
-                if Task.isCancelled { break }
-                withAnimation(.easeInOut) { page = (page + 1) % items.count }
-            }
+        .onChange(of: page) { _, _ in
+            drifting = false
+            withAnimation(.easeInOut(duration: 9)) { drifting = true }
+        }
+        .onAppear { drifting = true }
+        .task(id: "\(items.count):\(page)") {
+            // Auto-advance every 8 seconds; swiping by hand restarts the wait.
+            guard items.count > 1 else { return }
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            if Task.isCancelled { return }
+            withAnimation(.easeInOut(duration: 0.6)) { page = (page + 1) % items.count }
         }
     }
 
@@ -608,6 +719,16 @@ struct HeroBanner: View {
         let resume = progress.inProgress(item)
         ZStack(alignment: .bottomLeading) {
             Artwork(path: item.backdropPath, size: "w1280")
+                // A slow drift on the picture of the slide that's showing.
+                .scaleEffect(drifting && items.indices.contains(page) && items[page].key == item.key && !reduceMotion ? 1.08 : 1)
+                .animation(.easeInOut(duration: 9), value: drifting)
+                // Parallax: the picture moves slower than the page, and stretches when pulled down.
+                .visualEffect { content, proxy in
+                    let y = proxy.frame(in: .global).minY
+                    return content
+                        .scaleEffect(y > 0 ? 1 + y / 500 : 1, anchor: .bottom)
+                        .offset(y: y < 0 ? -y * 0.4 : 0)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
                 .overlay {
@@ -626,10 +747,7 @@ struct HeroBanner: View {
                         .font(.caption.weight(.heavy)).tracking(1.2)
                         .foregroundStyle(.orange)
                 }
-                Text(item.kind == .episode ? (item.showTitle ?? item.title) : item.title)
-                    .font(.system(size: isRegular ? 40 : 36, weight: .heavy))
-                    .lineLimit(2).minimumScaleFactor(0.7)
-                    .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
+                TitleLogo(item: item, isRegular: isRegular)
                 Text(item.kind == .episode ? item.displayTitle : metaLine(item))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white.opacity(0.85))
@@ -687,5 +805,52 @@ struct HeroBanner: View {
         var parts = [item.infoLine]
         if let genre = item.genreList.first { parts.append(genre) }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+
+/// The film's title artwork when TMDB has one, else its name in big type.
+private struct TitleLogo: View {
+    let item: LibraryItem
+    let isRegular: Bool
+    @State private var path: String?
+
+    private var title: String { item.kind == .episode ? (item.showTitle ?? item.title) : item.title }
+    private var cacheID: String? { item.tmdbID.map { (item.kind == .movie ? "m:" : "s:") + String($0) } }
+
+    var body: some View {
+        Group {
+            if let path, let url = TMDBClient.imageURL(path, size: "w500") {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFit()
+                            .shadow(color: .black.opacity(0.6), radius: 10, y: 2)
+                    } else {
+                        text
+                    }
+                }
+                .frame(maxWidth: isRegular ? 380 : 280, maxHeight: isRegular ? 120 : 100, alignment: .leading)
+            } else {
+                text
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(.isHeader)
+        .task(id: item.tmdbID) {
+            if let cacheID, let hit = TitleLogos.cached(cacheID) {
+                path = hit.isEmpty ? nil : hit
+                return
+            }
+            guard let id = item.tmdbID else { return }
+            path = await TitleLogos.path(movie: item.kind == .movie, tmdbID: id)
+        }
+    }
+
+    private var text: some View {
+        Text(title)
+            .font(.system(size: isRegular ? 40 : 36, weight: .heavy))
+            .lineLimit(2).minimumScaleFactor(0.7)
+            .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
     }
 }

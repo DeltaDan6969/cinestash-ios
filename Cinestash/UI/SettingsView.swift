@@ -25,6 +25,9 @@ struct SettingsView: View {
     @EnvironmentObject private var lock: AppLock
     @EnvironmentObject private var store: Store
     @ObservedObject private var profiles = ProfileStore.shared
+    @AppStorage(SettingsKeys.omdbKey) private var omdbKey = ""
+    /// A key built into the app (Codemagic) hides the field.
+    private var hasBundledOMDb: Bool { omdbKey.isEmpty && AppConfig.omdbKey != nil }
     @State private var showProfilePicker = false
     @State private var reports = Diagnostics.reports()
     var isSheet = false
@@ -155,12 +158,17 @@ struct SettingsView: View {
                     }
                     Button("Fetch Missing Artwork") { scanner.refreshMetadata() }
                         .disabled(AppConfig.tmdbKey == nil)
+                    if !hasBundledOMDb {
+                        SecureField("OMDb API key (optional)", text: $omdbKey)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
                 } header: {
                     Text("Artwork & Info")
                 } footer: {
-                    Text(AppConfig.bundledTMDBKey == nil
+                    Text((AppConfig.bundledTMDBKey == nil
                          ? "Posters and descriptions come from themoviedb.org. Get a free API key at themoviedb.org → Settings → API."
                          : "Posters and descriptions come from themoviedb.org.")
+                         + (hasBundledOMDb ? "" : " Add a free key from omdbapi.com to see IMDb, Rotten Tomatoes and Metacritic scores."))
                 }
 
                 Section {
@@ -243,6 +251,7 @@ struct SettingsView: View {
 
                 Section("Storage") {
                     NavigationLink { DownloadsView() } label: { Label("Downloads", systemImage: "arrow.down.circle") }
+                    NavigationLink { DuplicatesView() } label: { Label("Duplicates", systemImage: "square.on.square") }
                 }
 
                 Section {
