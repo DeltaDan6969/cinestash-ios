@@ -121,7 +121,7 @@ struct SettingsView: View {
                         }
                     }
                     Toggle("Play Next Episode Automatically", isOn: $autoPlayNext)
-                    Stepper("Skip Intro jumps \(Int(skipIntro))s", value: $skipIntro, in: 30...180, step: 5)
+                    Stepper("Skip Intro jumps \(Int(skipIntro))s when it can't find the intro", value: $skipIntro, in: 30...180, step: 5)
                 } header: {
                     Text("Playback")
                 } footer: {
@@ -131,6 +131,9 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    NavigationLink { SubtitleStyleSettings() } label: {
+                        Label("Subtitle Style", systemImage: "textformat")
+                    }
                     TextField("Languages, e.g. en,es", text: $subtitleLanguages)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                     SecureField("OpenSubtitles API key", text: $openSubtitlesKey)
