@@ -95,6 +95,10 @@ final class PlaybackCoordinator: ObservableObject {
                     try await cast(item, fromStart: fromStart)
                     return
                 }
+                // An AirPlay TV is picked: send it the video itself (full quality), not a mirror of the screen.
+                if AirPlayRoute.isActive, try await airPlay(item, fromStart: fromStart) {
+                    return
+                }
                 // Everything plays in Cinestash Player: no other player is used.
                 var url: URL
                 if let downloaded = localFile?(item.progressKey) {
@@ -152,6 +156,49 @@ final class PlaybackCoordinator: ObservableObject {
                                               posterPath: library?.posterPath ?? item.artworkPath,
                                               isEpisode: library?.kind == .episode, startAt: resume)
         if !started { throw CastError.notConnected }
+    }
+
+    /// Plays on the AirPlay device that's picked: the TV fetches the stream from this iPhone over
+    /// Wi-Fi and decodes it itself. MKV files are repackaged as HLS on the way (the TV can't open
+    /// MKV over AirPlay). Returns false when the file can't be sent, so it plays here instead
+    /// (the TV then shows a mirror of the screen).
+    private func airPlay(_ item: PlayableItem, fromStart: Bool) async throws -> Bool {
+        var local: URL
+        if let downloaded = localFile?(item.progressKey) {
+            local = downloaded
+        } else {
+            let source = try registry.source(id: item.sourceID)
+            let request = try await source.playbackRequest(for: item.file)
+            local = try await LocalStreamProxy.shared.localURL(for: request)
+        }
+        let progress = progressRecord(for: item)
+        let resume = fromStart || progress.isWatched ? 0 : (progress.isInProgress ? progress.position : 0)
+        let playerSession = session(for: item)
+        let proxy = LocalStreamProxy.shared
+
+        if VideoFormats.isNative(item.file.name) {
+            // MP4/MOV: the TV reads the file as it is (files on the iPhone are sent by iOS itself).
+            let url = local.isFileURL ? local : try await proxy.lanURL(for: local)
+            present(url: url, session: playerSession, resumeAt: resume, forceNative: true, airPlay: true)
+            return true
+        }
+        do {
+            var stream = try await openRemux(sourceURL: local, cacheKey: item.progressKey)
+            // Use the audio track picked last time for this show or movie.
+            if let name = TrackMemory.load(playerSession.memoryKey).audio,
+               let track = stream.session.plan.audioChoices.first(where: { $0.title == name }),
+               track.number != stream.session.plan.audioTrack,
+               let chosen = try? await openRemux(sourceURL: local, cacheKey: item.progressKey, audioTrack: track.number,
+                                                 cueStore: stream.session.plan.cueStore) {
+                stream = chosen
+            }
+            let lan = RemuxedStream(url: try await proxy.lanURL(for: stream.url), session: stream.session)
+            present(url: local, session: playerSession, resumeAt: resume, remux: lan, forceNative: true, airPlay: true)
+            return true
+        } catch {
+            remuxLog.notice("AirPlay repackaging skipped: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     enum CastError: LocalizedError {
@@ -342,6 +389,12 @@ final class PlaybackCoordinator: ObservableObject {
                                    onPlayNext: { [weak self] next in self?.playNext(next) })
         model.loadSidecar = { [weak self] file in await self?.localSubtitle(file, sourceID: item.sourceID) }
         model.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
+        // An AirPlay TV picked during playback: carry on there from the same spot, at full quality.
+        model.onAirPlayChosen = { [weak self] in
+            PlaybackCoordinator.topViewController()?.dismiss(animated: true) {
+                self?.play(item)
+            }
+        }
         let host = UIHostingController(rootView: VLCPlayerScreen(model: model, title: item.title))
         host.view.backgroundColor = .black
         host.modalPresentationStyle = .fullScreen
@@ -411,9 +464,9 @@ final class PlaybackCoordinator: ObservableObject {
     }
 
     private func present(url: URL, session: PlayerSession, resumeAt: Double, remux: RemuxedStream? = nil,
-                         forceVLC: Bool = false, vlcReason: String? = nil) {
+                         forceVLC: Bool = false, vlcReason: String? = nil, forceNative: Bool = false, airPlay: Bool = false) {
         let item = session.item
-        let useNative = !forceVLC && (remux != nil
+        let useNative = !forceVLC && (forceNative || remux != nil
             || (enginePreference == .automatic && VideoFormats.isNative(item.file.name)))
         let onProgress: (Double, Double) -> Void = { [weak self] position, duration in
             self?.saveProgress(for: item, position: position, duration: duration)
@@ -448,8 +501,11 @@ final class PlaybackCoordinator: ObservableObject {
                 audio: audioChoices.count > 1 ? audioChoices : [], currentAudio: remux?.session.plan.audioTrack,
                 switchAudio: { [weak self] track in
                     guard let self else { return nil }
-                    return try? await self.openRemux(sourceURL: url, cacheKey: item.progressKey, audioTrack: track, cueStore: cueStore).url
-                        .deletingLastPathComponent().appendingPathComponent("media.m3u8")
+                    guard var switched = try? await self.openRemux(sourceURL: url, cacheKey: item.progressKey, audioTrack: track, cueStore: cueStore).url
+                    else { return nil }
+                    // On AirPlay the TV fetches the stream, so it needs the Wi-Fi address.
+                    if airPlay, let lan = try? await LocalStreamProxy.shared.lanURL(for: switched) { switched = lan }
+                    return switched.deletingLastPathComponent().appendingPathComponent("media.m3u8")
                 })
             // If Apple's player can't handle the video, carry on in VLC.
             native.onFailed = { [weak self, weak native] position, detail in
@@ -459,6 +515,16 @@ final class PlaybackCoordinator: ObservableObject {
                     ?? "Apple's player stopped with an error, so VLC took over." + (detail.map { " Details: \($0)" } ?? "")
                 native?.dismiss(animated: false) {
                     self?.present(url: url, session: session, resumeAt: resume, forceVLC: true, vlcReason: reason)
+                }
+            }
+            if airPlay {
+                // The TV couldn't play the stream: say so rather than quietly mirroring this screen.
+                native.onFailed = { [weak self, weak native] _, detail in
+                    if let detail { remuxLog.error("AirPlay failed: \(detail, privacy: .public)") }
+                    native?.dismiss(animated: true) {
+                        self?.errorDetails = detail
+                        self?.errorMessage = "The TV couldn't play this video over AirPlay. Turn AirPlay off (Control Center) to play it on this device instead."
+                    }
                 }
             }
             controller = native
@@ -533,6 +599,9 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
 
         let item = makeItem(url)
         let player = AVPlayer(playerItem: item)
+        // AirPlay: let the TV play the stream itself instead of mirroring this screen.
+        player.allowsExternalPlayback = true
+        player.usesExternalPlaybackWhileExternalScreenIsActive = true
         self.player = player
         allowsPictureInPicturePlayback = true
         canStartPictureInPictureAutomaticallyFromInline = true
@@ -866,9 +935,12 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             for _ in 0 ..< 9 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let self, item === self.player?.currentItem, item.status == .readyToPlay else { return }
+                // Playing on an AirPlay TV: the picture is on the TV, not here.
+                if self.player?.isExternalPlaybackActive == true { return }
                 if item.presentationSize != .zero { return }
             }
             guard let self, item === self.player?.currentItem, item.presentationSize == .zero,
+                  self.player?.isExternalPlaybackActive != true,
                   item.tracks.contains(where: { $0.assetTrack?.mediaType == .video }) else { return }
             var facts: [String] = []
             if let profile = format.dolbyVisionProfile { facts.append("Dolby Vision profile \(profile)") }

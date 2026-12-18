@@ -80,6 +80,10 @@ final class VLCPlayerModel: ObservableObject {
     var engineFeatures: [String] = []
     /// Called once when playback stops, with the final position and duration.
     var onEnded: ((Double, Double) -> Void)?
+    /// Called when an AirPlay TV is picked during playback, after this player has stopped
+    /// (and saved its place), so playback can carry on on the TV at full quality.
+    var onAirPlayChosen: (() -> Void)?
+    private var airPlayWatcher: AirPlayWatcher?
 
     // MARK: Cinestash Player engine (used instead of VLC when set)
 
@@ -178,6 +182,7 @@ final class VLCPlayerModel: ObservableObject {
         drawable = view
         if let engine {
             startEngine(engine, in: view)
+            watchForAirPlay()
             return
         }
         let url = self.url
@@ -750,9 +755,20 @@ final class VLCPlayerModel: ObservableObject {
         onPlayNext(next)
     }
 
+    /// Our engine draws on this screen, so AirPlay would only mirror it (no 4K or HDR on the TV).
+    /// When a TV is picked, hand the video over to it instead.
+    private func watchForAirPlay() {
+        airPlayWatcher = AirPlayWatcher { [weak self] active in
+            guard let self, active, !self.stopped, let handOff = self.onAirPlayChosen else { return }
+            self.stop()
+            handOff()
+        }
+    }
+
     func stop() {
         guard !stopped else { return }
         stopped = true
+        airPlayWatcher = nil
         timer?.invalidate()
         timer = nil
         subtitleTimer?.invalidate()
