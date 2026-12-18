@@ -38,7 +38,6 @@ final class EngineFeeder: @unchecked Sendable {
     private var synchronizer: AVSampleBufferRenderSynchronizer?
     private var plainHEVC = false
     private var pcmFormats: [String: CMAudioFormatDescription] = [:]
-    private var pcmBlocks = 0
     /// "Renderer full" is normal while playing; log it once per start or seek.
     private var loggedFull: Set<String> = []
     var textTracks: [CinestashEngine.TextTrack] = []
@@ -79,7 +78,6 @@ final class EngineFeeder: @unchecked Sendable {
             generation += 1
             current = Status(bufferedUntil: Double(target) / 1e9)
             loggedFull = []
-            pcmBlocks = 0
             return generation
         }
         let task = Task.detached(priority: .userInitiated) { [self] in await self.run(from: target, generation: gen) }
@@ -409,23 +407,12 @@ final class EngineFeeder: @unchecked Sendable {
                 return nil
             }
         }
-        let (pcm, peak) = SoftAudioDecoder.int16(out.pcm)
-        let blocks: Int = lock.withLock {
-            pcmBlocks += 1
-            return pcmBlocks
-        }
-        // How loud the decoded sound is: shows whether the decoder gives real sound or silence.
-        if blocks <= 3 || blocks % 250 == 0 {
-            log.add(String(format: "Sound block %ld at %.2f s: %ld frames, level %.0f%%", blocks, Double(start) / 1e9,
-                           out.frames, Double(peak) * 100))
-        }
-        guard let block = Self.blockBuffer(pcm) else { return nil }
+        guard let block = Self.blockBuffer(out.pcm) else { return nil }
         var sample: CMSampleBuffer?
         let status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
             allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format, sampleCount: out.frames,
             presentationTimeStamp: CMTime(value: start, timescale: 1_000_000_000),
             packetDescriptions: nil, sampleBufferOut: &sample)
-        if status != noErr { log.add("Couldn't wrap decoded sound (error \(status))") }
         return status == noErr ? sample : nil
     }
 

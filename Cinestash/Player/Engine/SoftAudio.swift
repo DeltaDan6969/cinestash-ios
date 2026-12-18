@@ -102,45 +102,27 @@ final class SoftAudioDecoder: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// 16-bit PCM in the given channel arrangement (the most widely accepted form).
+    /// Float32 PCM in the given channel arrangement.
     static func pcmFormat(channels: Int, sampleRate: Int, mask: UInt64) -> CMAudioFormatDescription? {
         var asbd = AudioStreamBasicDescription(
             mSampleRate: Float64(sampleRate), mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: UInt32(2 * channels), mFramesPerPacket: 1, mBytesPerFrame: UInt32(2 * channels),
-            mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 16, mReserved: 0)
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: UInt32(4 * channels), mFramesPerPacket: 1, mBytesPerFrame: UInt32(4 * channels),
+            mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 32, mReserved: 0)
         var layout = AudioChannelLayout()
-        switch channels {
-        case 1: layout.mChannelLayoutTag = kAudioChannelLayoutTag_Mono
-        case 2: layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
-        // FFmpeg's order: L R C LFE then surrounds (side or back).
-        case 6: layout.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_A
-        case 8: layout.mChannelLayoutTag = kAudioChannelLayoutTag_WAVE_7_1
-        default: layout.mChannelLayoutTag = kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)
+        // FFmpeg's channel bits and order are the same as CoreAudio's bitmap for the first 18 channels.
+        if mask != 0, mask < (1 << 18), mask.nonzeroBitCount == channels {
+            layout.mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelBitmap
+            layout.mChannelBitmap = AudioChannelBitmap(rawValue: UInt32(mask))
+        } else {
+            layout.mChannelLayoutTag = kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)
         }
-        _ = mask
         var description: CMAudioFormatDescription?
         let status = CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: &asbd,
                                                     layoutSize: MemoryLayout<AudioChannelLayout>.size, layout: &layout,
                                                     magicCookieSize: 0, magicCookie: nil, extensions: nil,
                                                     formatDescriptionOut: &description)
         return status == noErr ? description : nil
-    }
-
-    /// Float samples to 16-bit, and the loudest sample (0…1) for the log.
-    static func int16(_ pcm: Data) -> (data: Data, peak: Float) {
-        let count = pcm.count / 4
-        var out = [Int16](repeating: 0, count: count)
-        var peak: Float = 0
-        pcm.withUnsafeBytes { raw in
-            let input = raw.bindMemory(to: Float.self)
-            for i in 0 ..< count {
-                let v = max(-1, min(1, input[i]))
-                peak = max(peak, abs(v))
-                out[i] = Int16(v * 32767)
-            }
-        }
-        return (out.withUnsafeBufferPointer { Data(buffer: $0) }, peak)
     }
 
     /// Folds surround sound into stereo (for the built-in speakers and headphones): centre and
