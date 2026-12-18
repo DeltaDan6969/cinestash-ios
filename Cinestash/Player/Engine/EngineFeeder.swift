@@ -37,6 +37,7 @@ final class EngineFeeder: @unchecked Sendable {
     private var audio: EngineAudio?
     private var synchronizer: AVSampleBufferRenderSynchronizer?
     private var plainHEVC = false
+    private var pcmFormats: [String: CMAudioFormatDescription] = [:]
     /// "Renderer full" is normal while playing; log it once per start or seek.
     private var loggedFull: Set<String> = []
     var textTracks: [CinestashEngine.TextTrack] = []
@@ -177,6 +178,8 @@ final class EngineFeeder: @unchecked Sendable {
         for t in textTracks { wanted.insert(t.number) }
 
         var nextAudioNs: Int64 = 0
+        var nextDecodedNs: Int64?
+        audio?.decoder?.flush()
         var lastAudioBlockNs: Int64 = .min
         var newestVideo = Double(target) / 1e9
         var sentVideo = false
@@ -233,13 +236,34 @@ final class EngineFeeder: @unchecked Sendable {
                         current.videoFrames += 1
                     }
                 } else if let audio, frame.track == audio.track.number {
-                    // Laced frames share their block's time; space them by their length.
-                    let startNs = frame.timeNs == lastAudioBlockNs ? nextAudioNs : frame.timeNs
-                    lastAudioBlockNs = frame.timeNs
-                    let samples = audio.config.duration(of: frame.data)
-                    nextAudioNs = startNs + Int64(Double(samples) * 1e9 / Double(max(1, audio.config.sampleRate)))
-                    guard startNs >= target - 20_000_000,
-                          let sample = makeAudioSample(frame.data, atNs: startNs, samples: samples, audio: audio) else { continue }
+                    let startNs: Int64
+                    let made: CMSampleBuffer?
+                    if let decoder = audio.decoder {
+                        // TrueHD / DTS: decoded here. The sound runs on continuously from where it
+                        // started; it's lined up with the file's times again only after a gap.
+                        guard let out = decoder.decode(frame.data) else { continue }
+                        let lengthNs = Int64(Double(out.frames) * 1e9 / Double(out.sampleRate))
+                        if let next = nextDecodedNs, abs(frame.timeNs - next) < 500_000_000 {
+                            startNs = next
+                        } else {
+                            // DTS comes out one frame late (the decoder waits for the next frame to start).
+                            startNs = decoder.kind == .dts ? frame.timeNs - lengthNs : frame.timeNs
+                        }
+                        nextDecodedNs = startNs + lengthNs
+                        guard startNs >= target - 20_000_000 else { continue }
+                        made = makePCMSample(out, atNs: startNs, audio: audio)
+                    } else if let config = audio.config {
+                        // Laced frames share their block's time; space them by their length.
+                        startNs = frame.timeNs == lastAudioBlockNs ? nextAudioNs : frame.timeNs
+                        lastAudioBlockNs = frame.timeNs
+                        let samples = config.duration(of: frame.data)
+                        nextAudioNs = startNs + Int64(Double(samples) * 1e9 / Double(max(1, config.sampleRate)))
+                        guard startNs >= target - 20_000_000 else { continue }
+                        made = makeAudioSample(frame.data, atNs: startNs, samples: samples, audio: audio)
+                    } else {
+                        continue
+                    }
+                    guard let sample = made else { continue }
                     guard await waitForRoom(audioRenderer.isReadyForMoreMediaData, pts: Double(startNs) / 1e9,
                                             synchronizer: synchronizer, generation: gen, name: "audio",
                                             ready: { audioRenderer.isReadyForMoreMediaData }) else { return }
@@ -324,6 +348,30 @@ final class EngineFeeder: @unchecked Sendable {
             allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: audio.format, sampleCount: 1,
             presentationTimeStamp: CMTime(value: start, timescale: 1_000_000_000),
             packetDescriptions: &packet, sampleBufferOut: &sample)
+        return status == noErr ? sample : nil
+    }
+
+    /// Decoded PCM, in the track's format unless the stream changed layout part-way.
+    private func makePCMSample(_ out: SoftAudioDecoder.Output, atNs start: Int64, audio: EngineAudio) -> CMSampleBuffer? {
+        var format = audio.format
+        if out.channels != audio.channels || out.sampleRate != audio.sampleRate {
+            let key = "\(out.channels)/\(out.sampleRate)/\(out.mask)"
+            if let cached = lock.withLock({ pcmFormats[key] }) {
+                format = cached
+            } else if let made = SoftAudioDecoder.pcmFormat(channels: out.channels, sampleRate: out.sampleRate, mask: out.mask) {
+                lock.withLock { pcmFormats[key] = made }
+                log.add("Decoded sound is \(out.channels) ch at \(out.sampleRate) Hz")
+                format = made
+            } else {
+                return nil
+            }
+        }
+        guard let block = Self.blockBuffer(out.pcm) else { return nil }
+        var sample: CMSampleBuffer?
+        let status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format, sampleCount: out.frames,
+            presentationTimeStamp: CMTime(value: start, timescale: 1_000_000_000),
+            packetDescriptions: nil, sampleBufferOut: &sample)
         return status == noErr ? sample : nil
     }
 

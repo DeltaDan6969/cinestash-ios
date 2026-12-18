@@ -23,9 +23,25 @@ struct EngineVideo: @unchecked Sendable {
 /// How one audio track is decoded.
 struct EngineAudio: @unchecked Sendable {
     let track: MKVTrack
-    let config: RemuxAudioConfig
+    /// Dolby Digital (Plus) and AAC: passed to Apple's decoder as they are. Nil for decoded audio.
+    let config: RemuxAudioConfig?
     let format: CMAudioFormatDescription
-    var isAtmos: Bool { config.isAtmos }
+    /// TrueHD and DTS: decoded here and sent on as PCM.
+    var decoder: SoftAudioDecoder?
+    let sampleRate: Int
+    let channels: Int
+    var isAtmos: Bool { config?.isAtmos ?? false }
+
+    /// For the badge and details, e.g. "Dolby TrueHD 7.1".
+    var label: String {
+        switch track.codecID {
+        case "A_TRUEHD": return "Dolby TrueHD " + SoftAudioDecoder.channelName(channels)
+        case "A_MLP": return "MLP " + SoftAudioDecoder.channelName(channels)
+        case "A_DTS/LOSSLESS": return "DTS-HD MA " + SoftAudioDecoder.channelName(channels)
+        case let id where id.hasPrefix("A_DTS"): return "DTS " + SoftAudioDecoder.channelName(channels)
+        default: return isAtmos ? "Dolby Atmos" : track.codecID
+        }
+    }
 }
 
 /// Everything decided when a file is opened.
@@ -170,8 +186,9 @@ struct EngineSetup: @unchecked Sendable {
         log.add("Decoding as: " + (features.isEmpty ? "SDR" : features.joined(separator: ", "))
                 + (video.convertDolbyVision ? " · converting 7→8.1" : "") + (video.stripDolbyVision ? " · DV data removed" : ""))
         if let audio = initialAudio {
-            log.add("Audio: \(audio.track.codecID) \(audio.config.sampleRate) Hz, \(audio.config.channels) ch"
-                    + (audio.isAtmos ? ", Atmos" : "") + ", \(audio.config.samplesPerFrame) samples/frame")
+            log.add("Audio: \(audio.track.codecID) \(audio.sampleRate) Hz, \(audio.channels) ch"
+                    + (audio.isAtmos ? ", Atmos" : "")
+                    + (audio.config.map { ", \($0.samplesPerFrame) samples/frame" } ?? ", decoded here (\(audio.label))"))
         } else {
             log.add("Audio: none")
         }
@@ -186,7 +203,7 @@ struct EngineSetup: @unchecked Sendable {
         var firstFrame: Data?
         if let first = firstSamples[track.number] {
             firstFrame = try? await source.read(first.offset ..< first.offset + Int64(first.size))
-        } else if track.codecID == "A_EAC3" || track.codecID == "A_AC3" {
+        } else if track.codecID == "A_EAC3" || track.codecID == "A_AC3" || SoftAudioDecoder.canDecode(track.codecID) {
             for chunk in chunks.prefix(3) where firstFrame == nil {
                 let range = chunk.byteRange.lowerBound ..< min(chunk.byteRange.upperBound, chunk.byteRange.lowerBound + (4 << 20))
                 guard let data = try? await source.read(range) else { return nil }
@@ -307,11 +324,14 @@ struct EngineSetup: @unchecked Sendable {
         case "A_EAC3": return 0
         case "A_AC3": return 1
         case let id where id.hasPrefix("A_AAC"): return 2
+        case "A_TRUEHD", "A_MLP": return SoftAudioDecoder.isAvailable ? 3 : nil
+        case let id where id.hasPrefix("A_DTS"): return SoftAudioDecoder.isAvailable ? 4 : nil
         default: return nil
         }
     }
 
     static func makeAudio(track: MKVTrack, firstFrame: Data?) -> EngineAudio? {
+        if SoftAudioDecoder.canDecode(track.codecID) { return makeDecodedAudio(track: track, firstFrame: firstFrame) }
         guard let config = RemuxAudioConfig.make(track: track, firstFrame: firstFrame) else { return nil }
         var asbd = AudioStreamBasicDescription()
         asbd.mSampleRate = Float64(config.sampleRate)
@@ -337,7 +357,25 @@ struct EngineSetup: @unchecked Sendable {
                                            extensions: nil, formatDescriptionOut: &description)
         }
         guard status == noErr, let description else { return nil }
-        return EngineAudio(track: track, config: config, format: description)
+        return EngineAudio(track: track, config: config, format: description, decoder: nil,
+                           sampleRate: config.sampleRate, channels: config.channels)
+    }
+
+    /// TrueHD / DTS: the first frame is decoded to learn the real channel layout and rate.
+    private static func makeDecodedAudio(track: MKVTrack, firstFrame: Data?) -> EngineAudio? {
+        var channels = max(1, min(8, track.channels))
+        var rate = Int(track.sampleRate > 0 ? track.sampleRate : 48_000)
+        var mask: UInt64 = 0
+        if let firstFrame, let probe = SoftAudioDecoder(codecID: track.codecID, codecPrivate: track.codecPrivate),
+           // DTS frames are only passed on once the next one starts: give it the frame twice.
+           let out = probe.decode(firstFrame) ?? probe.decode(firstFrame) {
+            channels = out.channels
+            rate = out.sampleRate
+            mask = out.mask
+        }
+        guard let decoder = SoftAudioDecoder(codecID: track.codecID, codecPrivate: track.codecPrivate),
+              let format = SoftAudioDecoder.pcmFormat(channels: channels, sampleRate: rate, mask: mask) else { return nil }
+        return EngineAudio(track: track, config: nil, format: format, decoder: decoder, sampleRate: rate, channels: channels)
     }
 
     // MARK: MP4
@@ -385,6 +423,9 @@ struct EngineSetup: @unchecked Sendable {
                 m.sampleRate = t.sampleRate
                 switch t.entryType {
                 case "ec-3": m.codecID = "A_EAC3"
+                case "mlpa": m.codecID = "A_TRUEHD"
+                case "dtsl": m.codecID = "A_DTS/LOSSLESS"
+                case "dtsc", "dtsh", "dtse", "dtsx", "dts-": m.codecID = "A_DTS"
                 case "ac-3": m.codecID = "A_AC3"
                 case "mp4a":
                     m.codecID = "A_AAC"

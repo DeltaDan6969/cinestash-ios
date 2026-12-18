@@ -42,7 +42,11 @@ final class CinestashEngine {
     let cueStore: SubtitleCueStore
 
     /// "Dolby Vision", "Dolby Atmos", "HDR10"…
-    var features: [String] { setup.features + (audioSetup?.isAtmos == true ? ["Dolby Atmos"] : []) }
+    var features: [String] {
+        guard let audio = audioSetup else { return setup.features }
+        if audio.decoder != nil { return setup.features + [audio.label] }
+        return setup.features + (audio.isAtmos ? ["Dolby Atmos"] : [])
+    }
     let audioChoices: [AudioChoice]
     let textTracks: [TextTrack]
     private(set) var audioSetup: EngineAudio?

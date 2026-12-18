@@ -28,6 +28,25 @@ targets:
       - package: VLCKitSPM
       - package: GoogleCast
         product: GoogleCastDynamic
+    postBuildScripts:
+      # TrueHD/DTS decoders for Cinestash Player, built by scripts/build-ffaudio.sh (Codemagic does
+      # this). Without them the app still builds and works; those soundtracks use another player.
+      - name: Embed TrueHD and DTS decoders
+        basedOnDependencyAnalysis: false
+        script: |
+          FW="$SRCROOT/Vendor/FFAudio.framework"
+          if [ "$PLATFORM_NAME" != "iphoneos" ] || [ ! -f "$FW/FFAudio" ]; then
+            echo "FFAudio.framework not built: TrueHD/DTS will not play in Cinestash Player"
+            exit 0
+          fi
+          DEST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          mkdir -p "$DEST"
+          rm -rf "$DEST/FFAudio.framework"
+          cp -R "$FW" "$DEST/"
+          if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ] && [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]; then
+            codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DEST/FFAudio.framework"
+          fi
+          echo "Embedded FFAudio.framework"
     scheme:
       # Lets the subscription be tested in the simulator / from Xcode without App Store Connect.
       storeKitConfiguration: Config/Cinestash.storekit
