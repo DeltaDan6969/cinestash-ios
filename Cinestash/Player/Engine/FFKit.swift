@@ -714,11 +714,11 @@ final class BlockingReader: @unchecked Sendable {
 
     private func block(_ index: Int64) -> Data? {
         if let cached = lock.withLock({ blocks[index] }) {
-            for ahead in 1 ... 2 { _ = fetch(index + ahead) }
+            for ahead: Int64 in 1 ... 2 { _ = fetch(index + ahead) }
             return cached
         }
         guard let task = fetch(index) else { return nil }
-        for ahead in 1 ... 2 { _ = fetch(index + ahead) }
+        for ahead: Int64 in 1 ... 2 { _ = fetch(index + ahead) }
         let done = DispatchSemaphore(value: 0)
         let box = ResultBox()
         Task.detached(priority: .userInitiated) {
