@@ -77,6 +77,8 @@ struct EngineSetup: @unchecked Sendable {
     var demuxer: FFDemuxer? = nil
     /// Other containers: each audio track's first packet.
     var firstFrames: [UInt64: Data] = [:]
+    /// MP4 only: the samples of a QuickTime chapter track (each holds one chapter's name).
+    var chapterSamples: [MP4Sample] = []
 
     static let videoCodecs: Set<String> = ["V_MPEGH/ISO/HEVC", "V_MPEG4/ISO/AVC", "V_AV1"]
 
@@ -101,18 +103,24 @@ struct EngineSetup: @unchecked Sendable {
         let head = try await source.read(0 ..< min(source.size, 16))
         var mp4Tracks: [MP4Track]?
         var mp4Duration: Int64 = 0
+        var mp4Chapters: [MKVChapter] = []
+        var chapterSamples: [MP4Sample] = []
         if MP4Reader.looksLikeMP4(head) {
             let began = Date()
             let movie = try await MP4Reader.read(source)
             mp4Tracks = movie.tracks
             mp4Duration = movie.durationNs
+            mp4Chapters = movie.chapters
+            chapterSamples = movie.chapterSamples
             log.add(String(format: "MP4: read sample tables in %.2f s (%ld samples)", Date().timeIntervalSince(began),
                            movie.tracks.reduce(0) { $0 + $1.samples.count }))
         }
         let cached = mp4Tracks == nil ? RemuxCache.load(cacheKey, size: source.size) : nil
         let header: MKVHeader
         if let mp4Tracks {
-            header = mp4Header(mp4Tracks, durationNs: mp4Duration)
+            var mp4 = mp4Header(mp4Tracks, durationNs: mp4Duration)
+            if !mp4Chapters.isEmpty { mp4.chapters = mp4Chapters }
+            header = mp4
         } else if let cached {
             header = cached.header
             log.add("Track list and index from cache")
@@ -229,8 +237,10 @@ struct EngineSetup: @unchecked Sendable {
         }
         log.add("\(chunks.count) parts of about 4 s; " + String(format: "average %.0f Mbit/s",
                 Double(source.size) * 8 / max(1, Double(header.durationNs) / 1e9) / 1e6))
-        return EngineSetup(source: source, header: header, video: video, playableAudio: playable,
-                           initialAudio: initialAudio, chunks: chunks, features: features, firstSamples: firstSamples)
+        var setup = EngineSetup(source: source, header: header, video: video, playableAudio: playable,
+                                initialAudio: initialAudio, chunks: chunks, features: features, firstSamples: firstSamples)
+        setup.chapterSamples = chapterSamples
+        return setup
     }
 
     /// Sets up another audio track (picked in the player).

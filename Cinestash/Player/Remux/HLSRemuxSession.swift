@@ -195,11 +195,11 @@ enum RemuxCache {
         /// Dolby Vision profile found in the video itself (0: none), for files whose
         /// header doesn't declare it.
         var rpuProfile: Int?
-        /// Entries from older builds (without track compression details) are read again.
+        /// Entries from older builds (without track compression details or chapters) are read again.
         var version: Int?
     }
 
-    private static let currentVersion = 2
+    private static let currentVersion = 3
 
     private static var folder: URL {
         let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Remux", isDirectory: true)

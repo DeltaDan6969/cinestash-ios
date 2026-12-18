@@ -93,6 +93,19 @@ final class VLCPlayerModel: ObservableObject {
     private var engineFailureHandled = false
     private let brightness = HDRBrightness()
 
+    // MARK: Chapters, previews, Picture in Picture, Lock Screen
+
+    /// Chapter marks (Cinestash Player), in time order.
+    @Published var chapters: [MKVChapter] = []
+    /// The preview picture for where the scrub bar is being dragged.
+    @Published var scrubImage: CGImage?
+    @Published var pipPossible = false
+    @Published var pipActive = false
+    private var pip: EnginePiP?
+    private var nowPlaying: NowPlaying?
+    private var thumbnailTask: Task<Void, Never>?
+    private var lastPlayingState: Bool?
+
     private let url: URL
     private var resumeAt: Double
     private let onProgress: (Double, Double) -> Void
@@ -156,8 +169,83 @@ final class VLCPlayerModel: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        setUpNowPlaying()
         loadSidecars()
     }
+
+    /// Lock Screen, Control Center and headphone controls.
+    fileprivate func setUpNowPlaying() {
+        let item = session.item
+        nowPlaying = NowPlaying(title: item.title, subtitle: item.subtitle, artworkPath: item.artworkPath, actions: .init(
+            play: { [weak self] in if self?.isPlaying == false { self?.togglePlay() } },
+            pause: { [weak self] in if self?.isPlaying == true { self?.togglePlay() } },
+            toggle: { [weak self] in self?.togglePlay() },
+            skip: { [weak self] seconds in self?.skip(Int32(seconds)) },
+            seek: { [weak self] seconds in self?.seek(to: seconds); self?.position = seconds },
+            next: session.next == nil ? nil : { [weak self] in self?.playNextNow() }))
+    }
+
+    /// Keeps the Lock Screen and the Picture in Picture window in step.
+    fileprivate func updateSystemPlayback() {
+        nowPlaying?.update(position: position, duration: duration, rate: rate, playing: isPlaying)
+        if lastPlayingState != isPlaying {
+            lastPlayingState = isPlaying
+            pip?.refresh()
+        }
+    }
+
+    // MARK: Chapters
+
+    /// The chapter playing now (index into `chapters`).
+    var currentChapter: Int? {
+        guard !chapters.isEmpty else { return nil }
+        let now = Int64(position * 1e9)
+        return chapters.lastIndex { $0.startNs <= now + 500_000_000 } ?? 0
+    }
+
+    func goToChapter(_ index: Int) {
+        guard chapters.indices.contains(index) else { return }
+        let seconds = Double(chapters[index].startNs) / 1e9
+        seek(to: seconds)
+        position = seconds
+    }
+
+    func nextChapter() {
+        guard let current = currentChapter, current + 1 < chapters.count else { return }
+        goToChapter(current + 1)
+    }
+
+    /// Back to the start of this chapter, or the one before when already near its start.
+    func previousChapter() {
+        guard let current = currentChapter else { return }
+        let start = Double(chapters[current].startNs) / 1e9
+        goToChapter(position - start > 3 || current == 0 ? current : current - 1)
+    }
+
+    // MARK: Scrub previews
+
+    var hasScrubPreviews: Bool { engine?.thumbnails != nil }
+
+    /// Asks for the preview at `seconds` while the scrub bar is dragged.
+    func requestScrubImage(at seconds: Double) {
+        guard let maker = engine?.thumbnails else { return }
+        thumbnailTask?.cancel()
+        thumbnailTask = Task { [weak self] in
+            let image = await maker.image(at: seconds)
+            guard !Task.isCancelled, let self, self.isScrubbing, let image else { return }
+            self.scrubImage = image
+        }
+    }
+
+    func endScrubbing() {
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
+        scrubImage = nil
+    }
+
+    // MARK: Picture in Picture
+
+    func togglePictureInPicture() { pip?.toggle() }
 
     private func loadSidecars() {
         guard let loadSidecar, !session.sidecarSubtitles.isEmpty else { return }
@@ -275,6 +363,7 @@ final class VLCPlayerModel: ObservableObject {
             lastReport = Date()
             onProgress(position, duration)
         }
+        updateSystemPlayback()
 
         // Skip Intro: offered in the first ten minutes of an episode.
         let skip = session.isEpisode && !introSkipped && position > 5 && position < 600
@@ -475,6 +564,11 @@ final class VLCPlayerModel: ObservableObject {
         subtitleTimer = nil
         if position > 0 { onProgress(position, duration) }
         onEnded?(position, duration)
+        nowPlaying?.end()
+        nowPlaying = nil
+        pip?.end()
+        pip = nil
+        endScrubbing()
         if let engine {
             engine.stop()
             brightness.end()
@@ -523,6 +617,24 @@ extension VLCPlayerModel {
         if features.contains(where: { $0.hasPrefix("Dolby Vision") || $0.hasPrefix("HDR") || $0.hasPrefix("HLG") }) {
             brightness.begin()
         }
+
+        chapters = engine.chapters
+        if chapters.isEmpty {
+            Task { [weak self] in
+                let names = await engine.loadChapterNames()
+                if !names.isEmpty { self?.chapters = names }
+            }
+        }
+        let pip = EnginePiP(engine: engine)
+        pip.onSetPlaying = { [weak self] playing in
+            guard let self, playing != self.isPlaying else { return }
+            self.togglePlay()
+        }
+        pip.onSkip = { [weak self] seconds in self?.skip(Int32(seconds.rounded())) }
+        pip.onActiveChanged = { [weak self] active in self?.pipActive = active }
+        pip.onPossibleChanged = { [weak self] possible in self?.pipPossible = possible }
+        self.pip = pip
+        setUpNowPlaying()
 
         engine.start(at: start)
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -948,30 +1060,43 @@ struct VLCPlayerScreen: View {
                     }
                 }
                 Spacer()
+                if model.pipPossible || model.pipActive {
+                    Button { model.togglePictureInPicture() } label: {
+                        Image(systemName: model.pipActive ? "pip.exit" : "pip.enter").font(.title3)
+                    }
+                    .accessibilityLabel("Picture in Picture")
+                }
                 RoutePicker().frame(width: 30, height: 30)
+                if !model.chapters.isEmpty { chapterMenu }
                 trackMenus
                 moreMenu
             }
             .padding()
             Spacer()
             HStack(spacing: 48) {
+                if !model.chapters.isEmpty {
+                    Button { model.previousChapter(); scheduleHide() } label: { Image(systemName: "backward.end.fill").font(.system(size: 22)) }
+                        .accessibilityLabel("Previous Chapter")
+                }
                 Button { model.skip(-10); scheduleHide() } label: { Image(systemName: "gobackward.10") }
                 Button { model.togglePlay(); tapFeedback += 1; scheduleHide() } label: {
                     Image(systemName: model.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 44))
                 }
                 Button { model.skip(30); scheduleHide() } label: { Image(systemName: "goforward.30") }
+                if !model.chapters.isEmpty {
+                    Button { model.nextChapter(); scheduleHide() } label: { Image(systemName: "forward.end.fill").font(.system(size: 22)) }
+                        .accessibilityLabel("Next Chapter")
+                }
             }
             .font(.system(size: 30))
             Spacer()
             VStack(spacing: 4) {
-                Slider(value: Binding(get: { model.position }, set: { model.position = $0 }),
-                       in: 0...max(model.duration, 1)) { editing in
-                    model.isScrubbing = editing
-                    if !editing { model.seek(to: model.position) }
-                    scheduleHide()
-                }
+                scrubBar
                 HStack {
                     Text(Self.format(model.position))
+                    if let index = model.currentChapter {
+                        Text(model.chapters[index].title).lineLimit(1).foregroundStyle(.white.opacity(0.7))
+                    }
                     Spacer()
                     if model.rate != 1 { Text("\(Self.rateText(model.rate))×").foregroundStyle(.orange) }
                     if case .at(let date) = model.sleepTimer {
@@ -991,6 +1116,85 @@ struct VLCPlayerScreen: View {
         .contentShape(Rectangle())
         // Tapping anywhere that isn't a button hides the controls again.
         .onTapGesture { withAnimation { showControls = false } }
+    }
+
+    /// The timeline, with chapter marks and, while dragging, a preview picture of where you'll land.
+    private var scrubBar: some View {
+        let length = max(model.duration, 1)
+        return Slider(value: Binding(get: { model.position }, set: { model.position = $0 }), in: 0...length) { editing in
+            model.isScrubbing = editing
+            if editing {
+                model.requestScrubImage(at: model.position)
+            } else {
+                model.endScrubbing()
+                model.seek(to: model.position)
+            }
+            scheduleHide()
+        }
+        .onChange(of: model.position) { _, value in
+            if model.isScrubbing { model.requestScrubImage(at: value) }
+        }
+        .background {
+            GeometryReader { geo in
+                // The track runs between the thumb's centre at each end.
+                let inset: CGFloat = 14
+                let width = max(1, geo.size.width - inset * 2)
+                ForEach(Array(model.chapters.enumerated()), id: \.offset) { index, chapter in
+                    if index > 0 {
+                        Capsule()
+                            .fill(.white.opacity(0.85))
+                            .frame(width: 2, height: 8)
+                            .position(x: inset + width * CGFloat(Double(chapter.startNs) / 1e9 / length), y: geo.size.height / 2)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .overlay(alignment: .bottomLeading) {
+            if model.isScrubbing {
+                GeometryReader { geo in
+                    let inset: CGFloat = 14
+                    let width = max(1, geo.size.width - inset * 2)
+                    let x = inset + width * CGFloat(min(1, max(0, model.position / length)))
+                    let cardWidth: CGFloat = model.scrubImage == nil ? 120 : 220
+                    let clamped = min(max(x, cardWidth / 2), geo.size.width - cardWidth / 2)
+                    VStack(spacing: 6) {
+                        if let image = model.scrubImage {
+                            Image(decorative: image, scale: 1)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: cardWidth)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.8), lineWidth: 1.5))
+                        }
+                        VStack(spacing: 1) {
+                            Text(Self.format(model.position)).font(.subheadline.monospacedDigit().weight(.semibold))
+                            if let index = model.currentChapter {
+                                Text(model.chapters[index].title).font(.caption2).lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(.black.opacity(0.6), in: Capsule())
+                    }
+                    .frame(width: cardWidth)
+                    .shadow(color: .black.opacity(0.5), radius: 8)
+                    .position(x: clamped, y: -(model.scrubImage == nil ? 24 : 24 + cardWidth * 9 / 32))
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var chapterMenu: some View {
+        Menu {
+            ForEach(Array(model.chapters.enumerated()), id: \.offset) { index, chapter in
+                Button { model.goToChapter(index); scheduleHide() } label: {
+                    let label = "\(chapter.title)  ·  \(Self.format(Double(chapter.startNs) / 1e9))"
+                    if index == model.currentChapter { Label(label, systemImage: "checkmark") } else { Text(label) }
+                }
+            }
+        } label: { Image(systemName: "list.bullet.rectangle").font(.title3) }
+        .accessibilityLabel("Chapters")
     }
 
     private var trackMenus: some View {

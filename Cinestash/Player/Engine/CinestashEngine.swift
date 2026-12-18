@@ -73,10 +73,17 @@ final class CinestashEngine {
     private var lastRecovery: Date?
     private var bufferingSince: Date?
     private var startedAt = Date()
+    /// Chapter marks from the file, in time order (empty when it has none).
+    private(set) var chapters: [MKVChapter]
+    /// Scrub bar previews (nil when the video is decoded by FFmpeg).
+    private(set) lazy var thumbnails: ThumbnailMaker? = ThumbnailMaker(setup: setup)
+    /// Set while Picture in Picture is showing: playback carries on with the app in the background.
+    var keepsPlayingInBackground = false
 
     private init(setup: EngineSetup, log: EngineLog) {
         self.setup = setup
         self.log = log
+        chapters = setup.header.chapters ?? []
         let store = SubtitleCueStore()
         cueStore = store
         let images = ImageCueStore()
@@ -319,6 +326,33 @@ final class CinestashEngine {
         return lines.joined(separator: "\n")
     }
 
+    /// MP4 files with a QuickTime chapter track: reads the chapter names (small samples) once
+    /// playback has started. Returns the chapters, also kept in `chapters`.
+    func loadChapterNames() async -> [MKVChapter] {
+        let samples = Array(setup.chapterSamples.prefix(300))
+        guard chapters.isEmpty, !samples.isEmpty else { return chapters }
+        let source = setup.source
+        var list: [MKVChapter] = []
+        let low = samples.map(\.offset).min() ?? 0
+        let high = samples.map { $0.offset + Int64($0.size) }.max() ?? 0
+        if high - low <= 1 << 20, let data = try? await source.read(low ..< high) {
+            for sample in samples {
+                let from = Int(sample.offset - low) + data.startIndex
+                let to = from + Int(sample.size)
+                guard to <= data.endIndex else { continue }
+                list.append(MKVChapter(startNs: sample.ptsNs, title: MP4Reader.chapterTitle(data.subdata(in: from ..< to))))
+            }
+        } else {
+            for sample in samples {
+                guard let data = try? await source.read(sample.offset ..< sample.offset + Int64(sample.size)) else { continue }
+                list.append(MKVChapter(startNs: sample.ptsNs, title: MP4Reader.chapterTitle(data)))
+            }
+        }
+        chapters = MKVChapter.tidy(list)
+        log.add("Chapters: \(chapters.count)")
+        return chapters
+    }
+
     // MARK: Internals
 
     private func restart(at seconds: Double) {
@@ -347,6 +381,8 @@ final class CinestashEngine {
     }
 
     private func enteredBackground() {
+        // Picture in Picture: keep going.
+        guard !keepsPlayingInBackground else { return }
         inBackground = true
         resumeAt = currentTime
         if wantsToPlay { synchronizer.rate = 0 }
