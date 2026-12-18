@@ -137,9 +137,14 @@ workflows:
       - name: Build signed .ipa
         script: |
           cd "$CM_BUILD_DIR"
-          xcode-project build-ipa \
+          if ! xcode-project build-ipa \
             --project "$XCODE_PROJECT" \
-            --scheme "$XCODE_SCHEME"
+            --scheme "$XCODE_SCHEME"; then
+            # The summary above hides the compiler's messages: print them from the full log.
+            echo "===== Compiler errors ====="
+            grep -h -B2 -A6 -E "error:|Stack dump|Assertion failed|Please submit a bug report" /tmp/xcodebuild_logs/*.log | head -300
+            exit 1
+          fi
 
     artifacts:
       - build/ios/ipa/*.ipa
