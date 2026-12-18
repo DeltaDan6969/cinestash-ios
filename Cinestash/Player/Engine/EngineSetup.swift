@@ -18,6 +18,9 @@ struct EngineVideo: @unchecked Sendable {
     let convertDolbyVision: Bool
     /// Dolby Vision data the decoder can't use, removed from each frame.
     let stripDolbyVision: Bool
+    /// Codecs Apple's decoder doesn't take (MPEG-2, VC-1, VP9, DivX…): decoded by FFmpeg instead,
+    /// and `format` is only a placeholder.
+    var soft: SoftVideoSpec? = nil
 }
 
 /// How one audio track is decoded.
@@ -39,7 +42,11 @@ struct EngineAudio: @unchecked Sendable {
         case "A_MLP": return "MLP " + SoftAudioDecoder.channelName(channels)
         case "A_DTS/LOSSLESS": return "DTS-HD MA " + SoftAudioDecoder.channelName(channels)
         case let id where id.hasPrefix("A_DTS"): return "DTS " + SoftAudioDecoder.channelName(channels)
-        default: return isAtmos ? "Dolby Atmos" : track.codecID
+        case "FF/truehd": return "Dolby TrueHD " + SoftAudioDecoder.channelName(channels)
+        case "FF/dca": return "DTS " + SoftAudioDecoder.channelName(channels)
+        default:
+            if let name = decoder?.codecLabel { return name + " " + SoftAudioDecoder.channelName(channels) }
+            return isAtmos ? "Dolby Atmos" : track.codecID
         }
     }
 }
@@ -66,10 +73,31 @@ struct EngineSetup: @unchecked Sendable {
     let features: [String]
     /// MP4 only: each track's first sample (audio set-up reads the first frame).
     var firstSamples: [UInt64: MP4Sample] = [:]
+    /// Other containers: read through FFmpeg packet by packet (there are no `chunks`).
+    var demuxer: FFDemuxer? = nil
+    /// Other containers: each audio track's first packet.
+    var firstFrames: [UInt64: Data] = [:]
 
     static let videoCodecs: Set<String> = ["V_MPEGH/ISO/HEVC", "V_MPEG4/ISO/AVC", "V_AV1"]
 
     static func make(source: RemuxByteSource, cacheKey: String, log: EngineLog) async throws -> EngineSetup {
+        do {
+            return try await makeNative(source: source, cacheKey: cacheKey, log: log)
+        } catch let error as RemuxError {
+            // Not MKV/MP4, or something the MKV/MP4 reading can't handle: let FFmpeg read it.
+            if case .badResponse = error { throw error }
+            guard FFDemuxer.isAvailable else { throw error }
+            log.add("Reading with FFmpeg instead: \(error.localizedDescription)")
+            do {
+                return try await makeWithFFmpeg(source: source, log: log)
+            } catch {
+                log.add("FFmpeg: \(error.localizedDescription)")
+                throw error
+            }
+        }
+    }
+
+    private static func makeNative(source: RemuxByteSource, cacheKey: String, log: EngineLog) async throws -> EngineSetup {
         let head = try await source.read(0 ..< min(source.size, 16))
         var mp4Tracks: [MP4Track]?
         var mp4Duration: Int64 = 0
@@ -100,10 +128,11 @@ struct EngineSetup: @unchecked Sendable {
         guard let videoTrack = header.tracks.first(where: { $0.kind == .video && $0.isEnabled }) else {
             throw RemuxError.unsupported("no video track")
         }
-        guard videoCodecs.contains(videoTrack.codecID), !videoTrack.codecPrivate.isEmpty else {
+        let nativeVideo = videoCodecs.contains(videoTrack.codecID) && !videoTrack.codecPrivate.isEmpty && !videoTrack.hasContentEncoding
+        guard nativeVideo || (SoftVideoDecoder.isAvailable && SoftVideoSpec.make(for: videoTrack) != nil) else {
             throw RemuxError.unsupported("video codec \(videoTrack.codecID)")
         }
-        guard !videoTrack.hasContentEncoding else { throw RemuxError.unsupported("compressed video track") }
+        guard videoTrack.framesReadable else { throw RemuxError.unsupported("encrypted video track") }
 
         let chunks = mp4Tracks.map { makeMP4Chunks($0, videoTrack: videoTrack.number) } ?? makeChunks(header)
         guard !chunks.isEmpty else { throw RemuxError.unsupported("empty seek index") }
@@ -126,7 +155,7 @@ struct EngineSetup: @unchecked Sendable {
 
         // The first frames: the audio frame describes the Dolby stream (channels, Atmos), and
         // the video frames show whether there's Dolby Vision data in the picture.
-        let isHEVC = videoTrack.codecID == "V_MPEGH/ISO/HEVC"
+        let isHEVC = nativeVideo && videoTrack.codecID == "V_MPEGH/ISO/HEVC"
         let lengthSize: Int
         switch videoTrack.codecID {
         case "V_MPEGH/ISO/HEVC": lengthSize = videoTrack.codecPrivate.count > 21 ? Int(videoTrack.codecPrivate[21] & 3) + 1 : 4
@@ -139,6 +168,7 @@ struct EngineSetup: @unchecked Sendable {
             if let chosen, let first = firstSamples[chosen.number] {
                 firstAudio = try await source.read(first.offset ..< first.offset + Int64(first.size))
             }
+            if !isHEVC { rpuProfile = 0 }
             if isHEVC, let samples = mp4Tracks.first(where: { $0.id == videoTrack.number })?.samples.prefix(8), !samples.isEmpty {
                 let start = samples.map(\.offset).min()!
                 let end = samples.map { $0.offset + Int64($0.size) }.max()!
@@ -160,7 +190,9 @@ struct EngineSetup: @unchecked Sendable {
             var wanted: Set<UInt64> = [videoTrack.number]
             if let chosen { wanted.insert(chosen.number) }
             let frames = MatroskaReader.frames(in: data, scale: header.timestampScale, tracks: wanted)
-            if let chosen, firstAudio == nil { firstAudio = frames.first { $0.track == chosen.number }?.data }
+            if let chosen, firstAudio == nil {
+                firstAudio = frames.first { $0.track == chosen.number }.map { chosen.decodedFrame($0.data) }
+            }
             if rpuProfile == nil {
                 let video = frames.filter { $0.track == videoTrack.number }.prefix(8)
                 if !video.isEmpty {
@@ -179,10 +211,13 @@ struct EngineSetup: @unchecked Sendable {
         if isHEVC { entry.rpuProfile = rpuProfile }
         if mp4Tracks == nil { RemuxCache.save(entry, key: cacheKey, size: source.size) }
 
-        let (video, features) = try makeVideo(videoTrack, lengthSize: lengthSize, rpuProfile: rpuProfile ?? 0)
+        let (video, features) = nativeVideo
+            ? try makeVideo(videoTrack, lengthSize: lengthSize, rpuProfile: rpuProfile ?? 0)
+            : try makeSoftVideo(videoTrack)
         let dv = videoTrack.dolbyVision.flatMap { FragmentedMP4.dolbyVisionInfo($0.record) }
         log.add("Video: \(videoTrack.codecID) \(videoTrack.width)×\(videoTrack.height), transfer \(videoTrack.transfer), "
                 + "header DV profile \(dv.map { String($0.profile) } ?? "none"), stream DV profile \(rpuProfile ?? 0)")
+        if let soft = video.soft { log.add("Video decoded by FFmpeg: \(soft.label) (\(soft.name))") }
         log.add("Decoding as: " + (features.isEmpty ? "SDR" : features.joined(separator: ", "))
                 + (video.convertDolbyVision ? " · converting 7→8.1" : "") + (video.stripDolbyVision ? " · DV data removed" : ""))
         if let audio = initialAudio {
@@ -200,20 +235,38 @@ struct EngineSetup: @unchecked Sendable {
 
     /// Sets up another audio track (picked in the player).
     func audioSetup(for track: MKVTrack) async -> EngineAudio? {
-        var firstFrame: Data?
-        if let first = firstSamples[track.number] {
+        var firstFrame: Data? = firstFrames[track.number]
+        if firstFrame != nil {
+        } else if let first = firstSamples[track.number] {
             firstFrame = try? await source.read(first.offset ..< first.offset + Int64(first.size))
-        } else if track.codecID == "A_EAC3" || track.codecID == "A_AC3" || SoftAudioDecoder.canDecode(track.codecID) {
+        } else if track.codecID == "A_EAC3" || track.codecID == "A_AC3" || SoftAudioDecoder.canDecode(track) {
             for chunk in chunks.prefix(3) where firstFrame == nil {
                 let range = chunk.byteRange.lowerBound ..< min(chunk.byteRange.upperBound, chunk.byteRange.lowerBound + (4 << 20))
                 guard let data = try? await source.read(range) else { return nil }
-                firstFrame = MatroskaReader.frames(in: data, scale: header.timestampScale, tracks: [track.number]).first?.data
+                firstFrame = MatroskaReader.frames(in: data, scale: header.timestampScale, tracks: [track.number]).first
+                    .map { track.decodedFrame($0.data) }
             }
         }
         return Self.makeAudio(track: track, firstFrame: firstFrame)
     }
 
     // MARK: Video
+
+    /// Video decoded by FFmpeg (VideoToolbox where it can, otherwise in software).
+    private static func makeSoftVideo(_ track: MKVTrack) throws -> (EngineVideo, [String]) {
+        guard let spec = SoftVideoSpec.make(for: track) else { throw RemuxError.unsupported("video codec \(track.codecID)") }
+        var placeholder: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault, codecType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                       width: Int32(max(16, track.width)), height: Int32(max(16, track.height)),
+                                       extensions: nil, formatDescriptionOut: &placeholder)
+        guard let placeholder else { throw RemuxError.malformed("video size") }
+        var features: [String] = []
+        if track.transfer == 16 { features.append("HDR10") } else if track.transfer == 18 { features.append("HLG") }
+        let frameDuration = track.defaultDurationNs > 0 ? Int64(track.defaultDurationNs) : 41_708_333
+        return (EngineVideo(trackNumber: track.number, width: track.width, height: track.height, frameDurationNs: frameDuration,
+                            lengthSize: 0, format: placeholder, plainFormat: nil, isDolbyVision: false,
+                            convertDolbyVision: false, stripDolbyVision: false, soft: spec), features)
+    }
 
     private static func makeVideo(_ track: MKVTrack, lengthSize: Int, rpuProfile: Int) throws -> (EngineVideo, [String]) {
         let frameDuration = track.defaultDurationNs > 0 ? Int64(track.defaultDurationNs) : 41_708_333
@@ -319,19 +372,19 @@ struct EngineSetup: @unchecked Sendable {
     // MARK: Audio
 
     static func audioRank(_ t: MKVTrack) -> Int? {
-        guard !t.hasContentEncoding else { return nil }
+        guard t.framesReadable else { return nil }
         switch t.codecID {
         case "A_EAC3": return 0
         case "A_AC3": return 1
         case let id where id.hasPrefix("A_AAC"): return 2
         case "A_TRUEHD", "A_MLP": return SoftAudioDecoder.isAvailable ? 3 : nil
         case let id where id.hasPrefix("A_DTS"): return SoftAudioDecoder.isAvailable ? 4 : nil
-        default: return nil
+        default: return SoftAudioDecoder.canDecode(t) ? 5 : nil
         }
     }
 
     static func makeAudio(track: MKVTrack, firstFrame: Data?) -> EngineAudio? {
-        if SoftAudioDecoder.canDecode(track.codecID) { return makeDecodedAudio(track: track, firstFrame: firstFrame) }
+        if SoftAudioDecoder.canDecode(track) { return makeDecodedAudio(track: track, firstFrame: firstFrame) }
         guard let config = RemuxAudioConfig.make(track: track, firstFrame: firstFrame) else { return nil }
         var asbd = AudioStreamBasicDescription()
         asbd.mSampleRate = Float64(config.sampleRate)
@@ -361,21 +414,141 @@ struct EngineSetup: @unchecked Sendable {
                            sampleRate: config.sampleRate, channels: config.channels)
     }
 
-    /// TrueHD / DTS: the first frame is decoded to learn the real channel layout and rate.
+    /// TrueHD, DTS, FLAC, Opus…: the first frame is decoded to learn the real channel layout and rate.
     private static func makeDecodedAudio(track: MKVTrack, firstFrame: Data?) -> EngineAudio? {
         var channels = max(1, min(8, track.channels))
         var rate = Int(track.sampleRate > 0 ? track.sampleRate : 48_000)
         var mask: UInt64 = 0
-        if let firstFrame, let probe = SoftAudioDecoder(codecID: track.codecID, codecPrivate: track.codecPrivate),
+        if let firstFrame, let probe = SoftAudioDecoder.make(for: track),
            // DTS frames are only passed on once the next one starts: give it the frame twice.
            let out = probe.decode(firstFrame) ?? probe.decode(firstFrame) {
             channels = out.channels
             rate = out.sampleRate
             mask = out.mask
         }
-        guard let decoder = SoftAudioDecoder(codecID: track.codecID, codecPrivate: track.codecPrivate),
+        guard let decoder = SoftAudioDecoder.make(for: track),
               let format = SoftAudioDecoder.pcmFormat(channels: channels, sampleRate: rate, mask: mask) else { return nil }
         return EngineAudio(track: track, config: nil, format: format, decoder: decoder, sampleRate: rate, channels: channels)
+    }
+
+    // MARK: Other containers
+
+    /// FFmpeg's codec names that aren't also its decoders' names.
+    private static func decoderName(_ codec: String) -> String {
+        switch codec {
+        case "dts": return "dca"
+        case "flv1": return "flv"
+        case "mp3": return "mp3float"
+        case "mp2": return "mp2float"
+        default: return codec
+        }
+    }
+
+    /// AVI, MPEG-TS/M2TS, MPEG-PS/VOB, WMV/ASF, FLV, Ogg, WebM… read through FFmpeg.
+    private static func makeWithFFmpeg(source: RemuxByteSource, log: EngineLog) async throws -> EngineSetup {
+        let began = Date()
+        let demuxer = try await FFDemuxer.open(source)
+        log.add(String(format: "FFmpeg opened it as %@ in %.2f s (%ld streams)", demuxer.format,
+                       Date().timeIntervalSince(began), demuxer.streams.count))
+        var header = MKVHeader()
+        header.timestampScale = 1
+        header.durationNs = demuxer.durationUs * 1000
+        for s in demuxer.streams where s.kind >= 0 {
+            var m = MKVTrack()
+            m.number = UInt64(s.index + 1)
+            m.language = s.language
+            m.isDefault = s.isDefault
+            m.codecPrivate = s.extra
+            switch s.kind {
+            case 0:
+                m.kind = .video
+                m.codecID = "FF/" + decoderName(s.codec)
+                m.width = s.width
+                m.height = s.height
+                m.transfer = UInt64(max(0, s.transfer))
+                m.defaultDurationNs = UInt64(max(0, s.frameUs) * 1000)
+            case 1:
+                m.kind = .audio
+                // Dolby Digital (Plus) goes to Apple's decoder, so Atmos still works; the rest is decoded here.
+                switch s.codec {
+                case "eac3": m.codecID = "A_EAC3"
+                case "ac3": m.codecID = "A_AC3"
+                default: m.codecID = "FF/" + decoderName(s.codec)
+                }
+                m.channels = s.channels
+                m.sampleRate = Double(s.sampleRate)
+                m.bitDepth = s.bits > 0 ? s.bits : nil
+                m.blockAlign = s.blockAlign > 0 ? s.blockAlign : nil
+            default:
+                m.kind = .subtitle
+                switch s.codec {
+                case "subrip", "text": m.codecID = "S_TEXT/UTF8"
+                case "ass", "ssa": m.codecID = "S_TEXT/ASS"
+                case "webvtt": m.codecID = "S_TEXT/WEBVTT"
+                case "hdmv_pgs_subtitle": m.codecID = "S_HDMV/PGS"
+                case "dvd_subtitle": m.codecID = "S_VOBSUB"
+                case "dvb_subtitle": m.codecID = "S_DVBSUB"
+                default: continue
+                }
+            }
+            header.tracks.append(m)
+        }
+        guard let videoTrack = header.tracks.first(where: { $0.kind == .video }) else {
+            throw RemuxError.unsupported("no video track")
+        }
+        guard SoftVideoSpec.make(for: videoTrack) != nil, SoftVideoDecoder.isAvailable else {
+            throw RemuxError.unsupported("video codec \(videoTrack.codecID)")
+        }
+
+        // Each audio track's first packet (to learn its layout), then back to the start.
+        let audioNumbers = Set(header.tracks.filter { $0.kind == .audio }.map(\.number))
+        var firstFrames: [UInt64: Data] = [:]
+        var looked = 0
+        var bytes = 0
+        while firstFrames.count < audioNumbers.count && looked < 4000 && bytes < 48 << 20 {
+            let (packets, ended, _) = await demuxer.read(200)
+            for p in packets {
+                looked += 1
+                bytes += p.data.count
+                let number = UInt64(p.stream + 1)
+                if audioNumbers.contains(number) && firstFrames[number] == nil { firstFrames[number] = p.data }
+            }
+            if ended || packets.isEmpty { break }
+        }
+        await demuxer.seek(toNs: 0)
+
+        var allAudio = header.tracks.filter { $0.kind == .audio }
+        // Dolby Digital that Apple's decoder won't take is decoded by FFmpeg instead.
+        for i in allAudio.indices where allAudio[i].codecID == "A_EAC3" || allAudio[i].codecID == "A_AC3" {
+            if makeAudio(track: allAudio[i], firstFrame: firstFrames[allAudio[i].number]) == nil {
+                allAudio[i].codecID = allAudio[i].codecID == "A_EAC3" ? "FF/eac3" : "FF/ac3"
+                if let j = header.tracks.firstIndex(where: { $0.number == allAudio[i].number }) {
+                    header.tracks[j].codecID = allAudio[i].codecID
+                }
+            }
+        }
+        let playable = allAudio.filter { audioRank($0) != nil }
+        let chosen = playable.first { $0.isDefault } ?? playable.first
+        var initialAudio: EngineAudio?
+        if let chosen {
+            initialAudio = makeAudio(track: chosen, firstFrame: firstFrames[chosen.number])
+        }
+        if !allAudio.isEmpty && initialAudio == nil {
+            throw RemuxError.unsupported("audio format \(allAudio.first?.codecID ?? "")")
+        }
+        let (video, features) = try makeSoftVideo(videoTrack)
+        log.add("Video: \(video.soft?.label ?? videoTrack.codecID) \(videoTrack.width)×\(videoTrack.height), transfer \(videoTrack.transfer)")
+        if let audio = initialAudio {
+            log.add("Audio: \(audio.track.codecID) \(audio.sampleRate) Hz, \(audio.channels) ch"
+                    + (audio.decoder != nil ? ", decoded here (\(audio.label))" : ""))
+        } else {
+            log.add("Audio: none")
+        }
+        var setup = EngineSetup(source: source, header: header, video: video, playableAudio: playable,
+                                initialAudio: initialAudio, chunks: [], features: features)
+        setup.demuxer = demuxer
+        setup.firstFrames = firstFrames
+        return setup
     }
 
     // MARK: MP4
@@ -405,6 +578,19 @@ struct EngineSetup: @unchecked Sendable {
                 case "av01":
                     m.codecID = "V_AV1"
                     m.codecPrivate = t.entryBoxes["av1C"] ?? []
+                case "mp4v":
+                    let esds = t.entryBoxes["esds"] ?? []
+                    switch MP4Reader.objectType(esds: esds) ?? 0x20 {
+                    case 0x60 ... 0x65: m.codecID = "V_MPEG2"
+                    case 0x6A: m.codecID = "V_MPEG1"
+                    default: m.codecID = "V_MPEG4/ISO/ASP"
+                    }
+                    m.codecPrivate = MP4Reader.audioSpecificConfig(esds: esds) ?? []
+                case "vp09": m.codecID = "V_VP9"
+                case "vp08": m.codecID = "V_VP8"
+                case "jpeg", "mjpa", "mjpb": m.codecID = "V_MJPEG"
+                case "mp2v", "m2v1", "xdv2", "xdvc", "xd54", "xd55", "xd5a", "xd5b", "xd5c", "xd5d", "xd5e", "xd5f":
+                    m.codecID = "V_MPEG2"
                 default:
                     m.codecID = "V_MP4/" + t.entryType
                 }
@@ -428,14 +614,57 @@ struct EngineSetup: @unchecked Sendable {
                 case "dtsc", "dtsh", "dtse", "dtsx", "dts-": m.codecID = "A_DTS"
                 case "ac-3": m.codecID = "A_AC3"
                 case "mp4a":
-                    m.codecID = "A_AAC"
-                    m.codecPrivate = t.entryBoxes["esds"].flatMap { MP4Reader.audioSpecificConfig(esds: $0) } ?? []
+                    let type = t.entryBoxes["esds"].flatMap { MP4Reader.objectType(esds: $0) }
+                    if type == 0x6B || type == 0x69 {
+                        m.codecID = "A_MPEG/L3"
+                    } else {
+                        m.codecID = "A_AAC"
+                        m.codecPrivate = t.entryBoxes["esds"].flatMap { MP4Reader.audioSpecificConfig(esds: $0) } ?? []
+                    }
+                case ".mp3": m.codecID = "A_MPEG/L3"
+                case "fLaC":
+                    // dfLa: version and flags, then FLAC metadata blocks; FFmpeg takes "fLaC" + blocks.
+                    m.codecID = "A_FLAC"
+                    m.codecPrivate = Array("fLaC".utf8) + Array((t.entryBoxes["dfLa"] ?? []).dropFirst(4))
+                case "Opus":
+                    m.codecID = "A_OPUS"
+                    m.codecPrivate = t.entryBoxes["dOps"].map { opusHead(dOps: $0) } ?? []
+                case "alac":
+                    m.codecID = "A_ALAC"
+                    m.codecPrivate = Array((t.entryBoxes["alac"] ?? []).dropFirst(4))
+                case "sowt", "twos", "in24", "in32", "fl32", "fl64", "raw ", "NONE":
+                    // QuickTime PCM: big-endian unless "sowt" or an enda box says little.
+                    let little = t.entryType == "sowt" || t.entryType == "raw " || (t.entryBoxes["enda"]?.last ?? 0) != 0
+                    switch t.entryType {
+                    case "in24": m.bitDepth = 24
+                    case "in32", "fl32": m.bitDepth = 32
+                    case "fl64": m.bitDepth = 64
+                    case "raw ": m.bitDepth = 8
+                    default: m.bitDepth = t.bits > 0 ? t.bits : 16
+                    }
+                    let float = t.entryType.hasPrefix("fl")
+                    m.codecID = float ? (little ? "A_PCM/FLOAT/IEEE" : "A_PCM/FLOAT/IEEE/BIG")
+                                      : (little ? "A_PCM/INT/LIT" : "A_PCM/INT/BIG")
                 default: m.codecID = "A_MP4/" + t.entryType
                 }
             }
             header.tracks.append(m)
         }
         return header
+    }
+
+    /// MP4's dOps box as the OpusHead packet FFmpeg's decoder takes (little-endian fields).
+    static func opusHead(dOps d: [UInt8]) -> [UInt8] {
+        guard d.count >= 11 else { return [] }
+        var head = Array("OpusHead".utf8)
+        head.append(1)                          // version
+        head.append(d[1])                       // channels
+        head += [d[3], d[2]]                    // pre-skip
+        head += [d[7], d[6], d[5], d[4]]        // input sample rate
+        head += [d[9], d[8]]                    // output gain
+        head.append(d[10])                      // mapping family
+        if d[10] != 0 { head += d.dropFirst(11) }
+        return head
     }
 
     /// Splits an MP4 into reads of about four seconds, each starting at a video keyframe.

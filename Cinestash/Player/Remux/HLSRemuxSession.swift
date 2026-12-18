@@ -152,7 +152,16 @@ struct RemuxTrackChoice: Identifiable, Hashable {
         case "A_EAC3": parts.append("Dolby Digital Plus")
         case "A_AC3": parts.append("Dolby Digital")
         case let id where id.hasPrefix("A_AAC"): parts.append("AAC")
-        default: break
+        case "A_TRUEHD": parts.append("Dolby TrueHD")
+        case "A_DTS/LOSSLESS": parts.append("DTS-HD MA")
+        case let id where id.hasPrefix("A_DTS"): parts.append("DTS")
+        case "S_HDMV/PGS": parts.append("PGS")
+        case "S_VOBSUB": parts.append("VobSub")
+        case "S_DVBSUB": parts.append("DVB")
+        case let id where id.hasPrefix("FF/") && t.kind == .audio:
+            parts.append(SoftAudioDecoder.label(forFFmpeg: String(id.dropFirst(3))))
+        default:
+            if t.kind == .audio, let codec = SoftAudioDecoder.codec(for: t) { parts.append(codec.label) }
         }
         if t.kind == .audio {
             parts.append([1: "Mono", 2: "Stereo", 6: "5.1", 8: "7.1"][t.channels] ?? "\(t.channels) ch")
@@ -186,7 +195,11 @@ enum RemuxCache {
         /// Dolby Vision profile found in the video itself (0: none), for files whose
         /// header doesn't declare it.
         var rpuProfile: Int?
+        /// Entries from older builds (without track compression details) are read again.
+        var version: Int?
     }
+
+    private static let currentVersion = 2
 
     private static var folder: URL {
         let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Remux", isDirectory: true)
@@ -201,10 +214,13 @@ enum RemuxCache {
 
     static func load(_ key: String, size: Int64) -> Entry? {
         guard let data = try? Data(contentsOf: file(key, size: size)) else { return nil }
-        return try? JSONDecoder().decode(Entry.self, from: data)
+        guard let entry = try? JSONDecoder().decode(Entry.self, from: data), entry.version == currentVersion else { return nil }
+        return entry
     }
 
     static func save(_ entry: Entry, key: String, size: Int64) {
+        var entry = entry
+        entry.version = currentVersion
         if let data = try? JSONEncoder().encode(entry) { try? data.write(to: file(key, size: size), options: .atomic) }
     }
 }

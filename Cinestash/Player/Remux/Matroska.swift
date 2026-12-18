@@ -48,6 +48,7 @@ enum MKVID {
     static let audio: UInt32 = 0xE1
     static let samplingFrequency: UInt32 = 0xB5
     static let channels: UInt32 = 0x9F
+    static let bitDepth: UInt32 = 0x6264
     static let blockAdditionMapping: UInt32 = 0x41E4
     static let blockAddIDType: UInt32 = 0x41E7
     static let blockAddIDExtraData: UInt32 = 0x41ED
@@ -191,6 +192,26 @@ struct MKVTrack: Codable {
     var channels = 0
     var dolbyVision: DolbyVisionConfig?
     var hasContentEncoding = false
+    /// PCM sample size in bits (optional so older cached headers still load).
+    var bitDepth: Int?
+    /// Bytes per audio block (WMA and PCM read by FFmpeg).
+    var blockAlign: Int?
+    /// ContentCompression: 0 zlib, 3 header stripping (with `strippedHeader`); nil when none or unknown.
+    var compression: Int?
+    var strippedHeader: [UInt8]?
+
+    /// False when frames are encoded in a way Cinestash Player can't undo (encryption, bzlib…).
+    var framesReadable: Bool { !hasContentEncoding || compression != nil }
+
+    /// Undoes the track's content compression on one frame.
+    func decodedFrame(_ data: Data) -> Data {
+        guard hasContentEncoding, let compression else { return data }
+        if compression == 3 { return Data(strippedHeader ?? []) + data }
+        // zlib: Apple's decoder takes raw deflate, so the two-byte zlib header is skipped.
+        guard data.count > 2, let out = try? NSData(data: Data(data.dropFirst(2))).decompressed(using: .zlib)
+        else { return Data() }
+        return out as Data
+    }
 }
 
 struct MKVCue: Codable {
@@ -206,6 +227,10 @@ struct MKVFrame {
     let data: Data
     /// From BlockDuration (subtitles), in nanoseconds; 0 when not given.
     var durationNs: Int64 = 0
+    /// Decode time, where the container gives one (FFmpeg-read files).
+    var dtsNs: Int64? = nil
+    /// False when the container gave only a decode time (`timeNs` is then that).
+    var ptsKnown = true
 }
 
 /// Everything needed to cut the file into segments.
@@ -341,7 +366,29 @@ enum MatroskaReader {
                 case MKVID.flagEnabled: t.isEnabled = b.uint(c) != 0
                 case MKVID.language: t.language = b.string(c)
                 case MKVID.name: t.name = b.string(c)
-                case MKVID.contentEncodings: t.hasContentEncoding = true
+                case MKVID.contentEncodings:
+                    t.hasContentEncoding = true
+                    // Compression we can undo: zlib (0) or header stripping (3). Encryption can't be played.
+                    var encodings = 0
+                    var algorithm: UInt64?
+                    var settings: [UInt8] = []
+                    var encrypted = false
+                    for e in b.children(from: c.dataStart, to: c.dataEnd ?? b.count) where e.id == 0x6240 {
+                        encodings += 1
+                        for f in b.children(from: e.dataStart, to: e.dataEnd ?? b.count) {
+                            if f.id == 0x5035 { encrypted = true }
+                            guard f.id == 0x5034 else { continue }
+                            algorithm = 0
+                            for g in b.children(from: f.dataStart, to: f.dataEnd ?? b.count) {
+                                if g.id == 0x4254 { algorithm = b.uint(g) }
+                                if g.id == 0x4255 { settings = b.data(g) }
+                            }
+                        }
+                    }
+                    if encodings == 1, !encrypted, let algorithm, algorithm == 0 || algorithm == 3 {
+                        t.compression = Int(algorithm)
+                        t.strippedHeader = algorithm == 3 ? settings : nil
+                    }
                 case MKVID.video:
                     for v in b.children(from: c.dataStart, to: c.dataEnd ?? b.count) {
                         switch v.id {
@@ -359,6 +406,7 @@ enum MatroskaReader {
                     for a in b.children(from: c.dataStart, to: c.dataEnd ?? b.count) {
                         if a.id == MKVID.samplingFrequency { t.sampleRate = b.float(a) }
                         if a.id == MKVID.channels { t.channels = Int(b.uint(a)) }
+                        if a.id == MKVID.bitDepth { t.bitDepth = Int(b.uint(a)) }
                     }
                 case MKVID.blockAdditionMapping:
                     var type: UInt64 = 0
