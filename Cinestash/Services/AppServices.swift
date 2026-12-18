@@ -49,6 +49,8 @@ final class AppServices {
         playback.onPlaybackEnded = { [trakt, downloads] item, position, duration in
             trakt.scrobbleStop(key: item.progressKey, position: position, duration: duration)
             downloads.removeIfWatched(item.progressKey)
+            // Finished an episode: fetch the next ones while on Wi-Fi.
+            SmartDownloads.run()
         }
         Self.shared = self
     }
@@ -67,10 +69,28 @@ final class AppServices {
     // MARK: Entry points for widgets, Siri and Shortcuts
 
     func handle(url: URL) {
-        guard url.scheme == "cinestash", url.host == "play",
-              let key = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "key" })?.value else { return }
+        guard url.scheme == "cinestash",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return }
+        switch url.host {
+        case "play":
+            guard let key = items.first(where: { $0.name == "key" })?.value else { return }
+            whenReady { self.playback.play(libraryKey: key) }
+        case "open":
+            // cinestash://open?id=m:<key> or s:<show>
+            guard let id = items.first(where: { $0.name == "id" })?.value else { return }
+            whenReady { OpenRequest.shared.open(id, context: self.container.mainContext) }
+        default:
+            break
+        }
+    }
+
+    func play(libraryKey key: String) {
         whenReady { self.playback.play(libraryKey: key) }
+    }
+
+    /// Opens a film's ("m:<key>") or show's ("s:<group>") page.
+    func open(id: String) {
+        whenReady { OpenRequest.shared.open(id, context: self.container.mainContext) }
     }
 
     func continueWatching() -> Bool {

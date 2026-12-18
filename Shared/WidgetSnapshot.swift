@@ -12,6 +12,8 @@ struct WidgetSnapshot: Codable {
 
     var entries: [Entry]
     var updated: Date
+    /// Newest additions to the library (the Recently Added widget).
+    var recent: [Entry]? = nil
 
     static let fileName = "widget.json"
 

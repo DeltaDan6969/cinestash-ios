@@ -49,6 +49,9 @@ enum Format {
     }
 
     static func rating(_ value: Double) -> String { String(format: "%.1f", value) }
+
+    /// "2h 10m" from seconds.
+    static func duration(_ seconds: Double) -> String { runtime(minutes: Int((seconds / 60).rounded())) }
 }
 
 extension LibraryItem {

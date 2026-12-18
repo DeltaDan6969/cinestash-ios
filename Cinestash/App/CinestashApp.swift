@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import AVFoundation
+import CoreSpotlight
 
 @main
 struct CinestashApp: App {
@@ -25,6 +26,7 @@ struct CinestashApp: App {
 
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         BackgroundRefresh.register()
+        SmartDownloads.register()
     }
 
     var body: some Scene {
@@ -54,6 +56,7 @@ struct RootView: View {
     @AppStorage("hasOnboarded") private var hasOnboarded = false
     @Query private var sources: [SourceAccount]
     @State private var showOnboarding = false
+    @ObservedObject private var openRequest = OpenRequest.shared
 
     var body: some View {
         tabs
@@ -69,13 +72,24 @@ struct RootView: View {
             case .background:
                 lock.lockIfEnabled()
                 BackgroundRefresh.schedule()
+                SmartDownloads.run()
+                SmartDownloads.schedule()
             default: break
             }
         }
         .onChange(of: scanner.isScanning) { _, scanning in
-            // Let Siri learn the names of new shows.
-            if !scanning { CinestashShortcuts.updateAppShortcutParameters() }
+            // Let Siri learn the names of new films and shows, and Spotlight find them.
+            if !scanning {
+                CinestashShortcuts.updateAppShortcutParameters()
+                Spotlight.update(context: AppServices.shared.container.mainContext)
+                AppServices.shared.widget.scheduleUpdate()
+            }
         }
+        .onContinueUserActivity(CSSearchableItemActionType) { activity in
+            guard let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String else { return }
+            openRequest.open(id, context: AppServices.shared.container.mainContext)
+        }
+        .sheet(item: $openRequest.target) { OpenedTitleView(target: $0) }
         .overlay {
             if playback.isPreparing {
                 ZStack {

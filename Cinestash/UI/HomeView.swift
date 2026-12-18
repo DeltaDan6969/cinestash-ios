@@ -9,6 +9,7 @@ struct HomeView: View {
     @ObservedObject private var profiles = ProfileStore.shared
     @State private var showProfiles = false
     @State private var showEditHome = false
+    @Query(filter: #Predicate<DownloadRecord> { $0.stateRaw == "done" }) private var savedDownloads: [DownloadRecord]
     @ObservedObject private var layout = HomeLayout.shared
     @ObservedObject private var savedFilters = SavedFilters.shared
     private var items: [LibraryItem] { allItems.allowedForProfile() }
@@ -292,6 +293,7 @@ struct HomeView: View {
                         if !profiles.current.isKids {
                             Button("Edit Home…", systemImage: "rectangle.grid.1x2") { showEditHome = true }
                         }
+                        NavigationLink { StatsView() } label: { Label("Your Stats", systemImage: "chart.bar.xaxis") }
                     } label: {
                         Label("Sort", systemImage: "arrow.up.arrow.down")
                     }
@@ -427,6 +429,19 @@ struct HomeView: View {
                     }
                 }
             }
+        case "downloaded":
+            if !downloaded.isEmpty {
+                shelf("Downloaded") {
+                    ForEach(downloaded) { item in
+                        Button { playback.play(item.playable()) } label: {
+                            PosterCard(title: item.kind == .episode ? (item.showTitle ?? item.title) : item.title,
+                                       subtitle: item.kind == .episode ? item.displayTitle : movieSubtitle(item),
+                                       posterPath: item.posterPath, offline: true)
+                                .frame(width: posterWidth)
+                        }
+                    }
+                }
+            }
         default:
             if id.hasPrefix("filter:"), let filter = savedFilters.rows.first(where: { "filter:" + $0.id.uuidString == id }) {
                 let list = filteredRow(filter)
@@ -441,6 +456,17 @@ struct HomeView: View {
                     }
                 }
             }
+        }
+    }
+
+    /// Saved on the device and not watched yet: what plays on a plane.
+    private var downloaded: [LibraryItem] {
+        let keys = Set(savedDownloads.map(\.key))
+        guard !keys.isEmpty else { return [] }
+        let watch = WatchIndex(progress)
+        return items.filter { keys.contains($0.key) && !watch.isWatched($0) }.sorted { a, b in
+            a.kind == b.kind ? (a.showTitle ?? a.title, a.season ?? 0, a.episode ?? 0) < (b.showTitle ?? b.title, b.season ?? 0, b.episode ?? 0)
+                : a.kind == .movie
         }
     }
 

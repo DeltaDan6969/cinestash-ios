@@ -23,6 +23,7 @@ final class HomeLayout: ObservableObject {
         ("premium", "Unwatched in 4K & HDR"),
         ("short", "Short on Time"),
         ("topRated", "Top Rated in Your Library"),
+        ("downloaded", "Downloaded"),
     ]
 
     @Published private(set) var rows: [Row] = []

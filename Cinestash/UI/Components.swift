@@ -48,6 +48,8 @@ struct PosterCard: View {
     var watched = false
     /// Unwatched-episode count shown in the corner (TV shows).
     var badge: Int? = nil
+    /// Saved on the device: plays without a connection.
+    var offline = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -57,6 +59,15 @@ struct PosterCard: View {
                 .overlay(alignment: .bottom) {
                     if let progress, progress > 0, !watched {
                         ProgressView(value: progress).tint(.orange).padding(6)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if offline {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.caption.weight(.bold))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.black, .orange)
+                            .padding(6)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
@@ -83,6 +94,7 @@ struct PosterCard: View {
     private var accessibilityStatus: String {
         var parts: [String] = []
         if let subtitle { parts.append(subtitle) }
+        if offline { parts.append("Downloaded") }
         if watched {
             parts.append("Watched")
         } else if let progress, progress > 0 {

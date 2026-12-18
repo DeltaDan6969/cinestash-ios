@@ -15,6 +15,7 @@ struct MoviesView: View {
     @ObservedObject private var profiles = ProfileStore.shared
     private var movies: [LibraryItem] { allMovieItems.allowedForProfile() }
     @Query private var progress: [PlaybackProgress]
+    @Query(filter: #Predicate<DownloadRecord> { $0.stateRaw == "done" }) private var saved: [DownloadRecord]
     @AppStorage("moviesSort") private var sortRaw = GridSort.title.rawValue
     @AppStorage("moviesUnwatchedOnly") private var unwatchedOnly = false
     @AppStorage("moviesGroupCollections") private var groupCollections = true
@@ -26,6 +27,7 @@ struct MoviesView: View {
 
     private var sort: GridSort { GridSort(rawValue: sortRaw) ?? .title }
     private var watch: WatchIndex { WatchIndex(progress) }
+    private var offlineKeys: Set<String> { Set(saved.map(\.key)) }
     private var genres: [String] { Array(Set(movies.flatMap(\.genreList))).sorted() }
 
     private var filtered: [LibraryItem] {
@@ -103,7 +105,8 @@ struct MoviesView: View {
                     ForEach(shown) { item in
                         NavigationLink(value: item) {
                             PosterCard(title: item.title, subtitle: subtitle(item), posterPath: item.posterPath,
-                                       progress: watch.inProgress(item)?.fraction, watched: watch.isWatched(item))
+                                       progress: watch.inProgress(item)?.fraction, watched: watch.isWatched(item),
+                                       offline: offlineKeys.contains(item.key))
                                 .zoomSource("m:" + item.key, in: zoom)
                         }
                         .buttonStyle(.plain)
