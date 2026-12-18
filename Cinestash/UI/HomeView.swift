@@ -283,7 +283,7 @@ struct HomeView: View {
                             .accessibilityLabel("Profile: \(profiles.current.name)")
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) { HStack(spacing: 14) { AirPlayButton(); CastButton() } }
+                TVToolbarItem()
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Picker("Sort New Movies & Shows By", selection: $sortRaw) {

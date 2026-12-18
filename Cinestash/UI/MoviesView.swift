@@ -451,7 +451,7 @@ struct MovieDetailView: View {
         }
         .ignoresSafeArea(edges: .top)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { HStack(spacing: 14) { AirPlayButton(); CastButton() } }
+            TVToolbarItem()
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     WatchedMenu(items: versions, watched: watched)
