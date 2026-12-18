@@ -295,8 +295,8 @@ final class PlaybackCoordinator: ObservableObject {
         }
     }
 
-    /// Plays with Cinestash's own engine, inside the usual player screen. If the engine stops
-    /// with an error, playback carries on in Apple's player or VLC.
+    /// Plays with Cinestash's own engine, inside the usual player screen. Problems are shown
+    /// on screen (with playback details) rather than handed to another player.
     private func presentEngine(_ engine: CinestashEngine, url: URL, session: PlayerSession, resumeAt: Double) {
         let item = session.item
         let model = VLCPlayerModel(url: url, session: session, resumeAt: resumeAt, engine: engine,
@@ -308,19 +308,6 @@ final class PlaybackCoordinator: ObservableObject {
         model.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
         let host = UIHostingController(rootView: VLCPlayerScreen(model: model, title: item.title))
         host.view.backgroundColor = .black
-        model.onEngineFailed = { [weak self, weak host, weak model] position, reason in
-            remuxLog.error("Cinestash Player failed: \(reason, privacy: .public)")
-            model?.stop()
-            let resume = position > 1 ? position : resumeAt
-            host?.dismiss(animated: false) {
-                guard let self else { return }
-                Task {
-                    let (remux, skipped) = await self.appleRemux(for: item, sourceURL: url, memoryKey: session.memoryKey)
-                    let note = "Cinestash Player stopped (\(reason))." + (skipped.map { " \($0)" } ?? "")
-                    self.present(url: url, session: session, resumeAt: resume, remux: remux, vlcReason: note)
-                }
-            }
-        }
         host.modalPresentationStyle = .fullScreen
         Self.topViewController()?.present(host, animated: true)
     }

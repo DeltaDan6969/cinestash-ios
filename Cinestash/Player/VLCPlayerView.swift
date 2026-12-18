@@ -74,6 +74,11 @@ final class VLCPlayerModel: ObservableObject {
     let engine: CinestashEngine?
     /// The subtitle line to show over the picture (the engine doesn't draw subtitles itself).
     @Published var subtitleText: String?
+    /// Live playback details from the engine, shown when asked for or when something's wrong.
+    @Published var engineInfo: String?
+    @Published var showEngineInfo = false
+    /// Why the engine stopped, shown under "This file couldn't be played."
+    @Published var failureDetail: String?
     /// Called when the engine can't go on, with the position and the reason, so another player can take over.
     var onEngineFailed: ((Double, String) -> Void)?
     /// Subtitle menu id → cue list id ("mkv:3", "file:0") for the engine.
@@ -559,16 +564,19 @@ extension VLCPlayerModel {
     fileprivate func engineTick() {
         guard let engine else { return }
         engine.update()
+        // Details show by themselves when it's stuck or broken, or when asked for in the menu.
+        let info = showEngineInfo || engine.state == .failed || engine.bufferingSeconds > 5 ? engine.diagnostics : nil
+        if info != engineInfo { engineInfo = info }
         if engine.state == .failed {
             guard !engineFailureHandled else { return }
             engineFailureHandled = true
             let reason = engine.errorText ?? "unknown error"
             if let onEngineFailed {
-                timer?.invalidate()
-                subtitleTimer?.invalidate()
                 onEngineFailed(engine.currentTime, reason)
             } else {
+                failureDetail = reason
                 failed = true
+                isBuffering = false
             }
             return
         }
@@ -708,8 +716,29 @@ struct VLCPlayerScreen: View {
                 if model.failed {
                     VStack(spacing: 16) {
                         Text("This file couldn't be played.").foregroundStyle(.white)
+                        if let detail = model.failureDetail {
+                            Text(detail).font(.footnote).foregroundStyle(.white.opacity(0.8))
+                                .multilineTextAlignment(.center).frame(maxWidth: 520)
+                        }
                         Button("Close") { close() }.buttonStyle(.borderedProminent)
                     }
+                }
+                if let info = model.engineInfo {
+                    VStack {
+                        HStack {
+                            Text(info)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .padding(10)
+                                .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+                                .textSelection(.enabled)
+                            Spacer()
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, 110)
+                    .padding(.leading, 20)
+                    .allowsHitTesting(false)
                 }
                 if let hud {
                     Label(hud.text, systemImage: hud.symbol)
@@ -933,6 +962,11 @@ struct VLCPlayerScreen: View {
                 }
                 if model.session.isEpisode {
                     Button("End of Episode") { model.sleepTimer = .endOfEpisode }
+                }
+            }
+            if model.engine != nil {
+                Button(model.showEngineInfo ? "Hide Playback Info" : "Show Playback Info", systemImage: "info.circle") {
+                    model.showEngineInfo.toggle()
                 }
             }
             Button(model.fillScreen ? "Fit to Screen" : "Fill Screen",

@@ -200,17 +200,44 @@ final class CinestashEngine {
             if status.finished || ahead >= 2.5 || (status.rendererFull != nil && ahead > 0.2) {
                 state = wantsToPlay ? .playing : .paused
                 synchronizer.rate = wantsToPlay ? rate : 0
-            } else if let since = bufferingSince, Date().timeIntervalSince(since) > 20 {
-                // Never sit on a spinner: hand over to another player, saying what was wrong.
-                state = .failed
-                synchronizer.rate = 0
-                errorText = String(format: "waited 20 s for data: %.1f s ahead, %ld video and %ld audio frames queued, %@",
-                                   ahead, status.videoFrames, status.audioFrames,
-                                   status.rendererFull.map { "\($0) renderer full" } ?? "renderers taking more")
             }
         case .paused, .ended, .failed:
             break
         }
+    }
+
+    /// Seconds spent waiting for data so far (0 when not waiting).
+    var bufferingSeconds: Double { bufferingSince.map { Date().timeIntervalSince($0) } ?? 0 }
+
+    /// What the engine is doing, for the on-screen playback info.
+    var diagnostics: String {
+        let status = feeder.status
+        let now = currentTime
+        func describe(_ s: AVQueuedSampleBufferRenderingStatus) -> String {
+            switch s {
+            case .rendering: return "rendering"
+            case .failed: return "FAILED"
+            default: return "idle"
+            }
+        }
+        let codec = CMFormatDescriptionGetMediaSubType(setup.video.format)
+        let fourCC = String(bytes: (0 ..< 4).map { UInt8(truncatingIfNeeded: codec >> (24 - 8 * $0)) }, encoding: .ascii) ?? "?"
+        var lines = [
+            "State: \(state)  ·  wants to play: \(wantsToPlay)  ·  clock rate: \(synchronizer.rate)",
+            String(format: "Time %.2f s  ·  queued up to %.2f s (%.2f s ahead)", now, status.bufferedUntil, status.bufferedUntil - now),
+            "Frames sent: \(status.videoFrames) video, \(status.audioFrames) audio  ·  reading finished: \(status.finished)",
+            "Video \(fourCC) \(setup.video.width)×\(setup.video.height): \(describe(videoRenderer.status)), "
+                + "takes more: \(videoRenderer.isReadyForMoreMediaData)",
+            "Audio \(audioSetup?.track.codecID ?? "none"): \(describe(audioRenderer.status)), "
+                + "takes more: \(audioRenderer.isReadyForMoreMediaData)",
+        ]
+        if let full = status.rendererFull { lines.append("Waiting: \(full) renderer is full") }
+        if bufferingSeconds > 0 { lines.append(String(format: "Waiting for data for %.0f s", bufferingSeconds)) }
+        if let error = videoRenderer.error { lines.append("Video error: \((error as NSError).domain) \((error as NSError).code) \(error.localizedDescription)") }
+        if let error = audioRenderer.error { lines.append("Audio error: \((error as NSError).domain) \((error as NSError).code) \(error.localizedDescription)") }
+        if let errorText { lines.append("Note: \(errorText)") }
+        if let error = status.error { lines.append("Read error: \(error)") }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: Internals
