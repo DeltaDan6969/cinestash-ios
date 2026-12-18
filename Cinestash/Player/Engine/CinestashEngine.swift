@@ -27,6 +27,8 @@ final class CinestashEngine {
         let title: String
         let codecID: String
         let defaultDurationNs: Int64
+        /// Blu-ray (PGS), DVD (VobSub) or DVB picture subtitles, drawn from `imageCues`.
+        var isImage = false
     }
 
     let displayLayer = AVSampleBufferDisplayLayer()
@@ -40,6 +42,9 @@ final class CinestashEngine {
     private var lastLoggedState: State?
     private var lastVideoStatus: AVQueuedSampleBufferRenderingStatus = .unknown
     let cueStore: SubtitleCueStore
+    let imageCues: ImageCueStore
+    /// The picture subtitle track being shown, if any.
+    private(set) var imageTrack: UInt64?
 
     /// "Dolby Vision", "Dolby Atmos", "HDR10"…
     var features: [String] {
@@ -49,6 +54,7 @@ final class CinestashEngine {
     }
     let audioChoices: [AudioChoice]
     let textTracks: [TextTrack]
+    let imageTracks: [TextTrack]
     private(set) var audioSetup: EngineAudio?
     var currentAudio: UInt64? { audioSetup?.track.number }
     var duration: Double { Double(setup.header.durationNs) / 1e9 }
@@ -73,12 +79,18 @@ final class CinestashEngine {
         self.log = log
         let store = SubtitleCueStore()
         cueStore = store
-        feeder = EngineFeeder(setup: setup, cueStore: store, log: log)
+        let images = ImageCueStore()
+        imageCues = images
+        feeder = EngineFeeder(setup: setup, cueStore: store, imageCues: images, log: log)
         audioChoices = setup.playableAudio.map { AudioChoice(number: $0.number, title: RemuxTrackChoice.label($0)) }
         textTracks = setup.header.tracks
-            .filter { $0.kind == .subtitle && SubtitleParser.textCodecs.contains($0.codecID) && !$0.hasContentEncoding }
+            .filter { $0.kind == .subtitle && SubtitleParser.textCodecs.contains($0.codecID) && $0.framesReadable }
             .map { TextTrack(number: $0.number, title: RemuxTrackChoice.label($0), codecID: $0.codecID,
                              defaultDurationNs: Int64($0.defaultDurationNs)) }
+        imageTracks = setup.header.tracks
+            .filter { $0.kind == .subtitle && SoftSubtitleDecoder.canDecode($0.codecID) && $0.framesReadable }
+            .map { TextTrack(number: $0.number, title: RemuxTrackChoice.label($0), codecID: $0.codecID,
+                             defaultDurationNs: Int64($0.defaultDurationNs), isImage: true) }
         audioSetup = setup.initialAudio
         displayLayer.videoGravity = .resizeAspect
         displayLayer.backgroundColor = UIColor.black.cgColor
@@ -166,6 +178,23 @@ final class CinestashEngine {
                                   synchronizer: self.synchronizer)
             self.restart(at: time)
         }
+    }
+
+    /// Shows a picture subtitle track (nil: none). Only the chosen one is decoded, so reading
+    /// starts again from the current time to pick up its pictures.
+    func selectImageSubtitle(_ number: UInt64?) {
+        guard number != imageTrack else { return }
+        imageTrack = number
+        feeder.setImageTrack(number)
+        if let number { imageCues.clear(number) }
+        guard number != nil else { return }
+        restart(at: currentTime)
+    }
+
+    /// The picture subtitle showing now, if any.
+    func imageCue(at seconds: Double) -> ImageCue? {
+        guard let imageTrack else { return nil }
+        return imageCues.cue(imageTrack, atNs: Int64(seconds * 1e9))
     }
 
     func stop() {
@@ -272,7 +301,7 @@ final class CinestashEngine {
             "State: \(state)  ·  wants to play: \(wantsToPlay)  ·  clock rate: \(synchronizer.rate)",
             String(format: "Time %.2f s  ·  queued up to %.2f s (%.2f s ahead)", now, status.bufferedUntil, status.bufferedUntil - now),
             "Frames sent: \(status.videoFrames) video, \(status.audioFrames) audio  ·  reading finished: \(status.finished)",
-            "Video \(fourCC) \(setup.video.width)×\(setup.video.height): \(describe(videoRenderer.status)), "
+            "Video \(setup.video.soft.map { "\($0.label) (FFmpeg)" } ?? fourCC) \(setup.video.width)×\(setup.video.height): \(describe(videoRenderer.status)), "
                 + "takes more: \(videoRenderer.isReadyForMoreMediaData)",
             "Audio \(audioSetup?.track.codecID ?? "none"): \(describe(audioRenderer.status)), "
                 + "takes more: \(audioRenderer.isReadyForMoreMediaData)",

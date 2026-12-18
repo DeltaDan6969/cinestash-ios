@@ -26,6 +26,9 @@ final class EngineFeeder: @unchecked Sendable {
 
     private let setup: EngineSetup
     private let cueStore: SubtitleCueStore
+    private let imageCues: ImageCueStore
+    /// The picture subtitle track being shown (PGS, VobSub, DVB); only that one is decoded.
+    private var imageTrack: UInt64?
     private let log: EngineLog
     private let lock = NSLock()
     private var current = Status()
@@ -42,9 +45,10 @@ final class EngineFeeder: @unchecked Sendable {
     private var loggedFull: Set<String> = []
     var textTracks: [CinestashEngine.TextTrack] = []
 
-    init(setup: EngineSetup, cueStore: SubtitleCueStore, log: EngineLog) {
+    init(setup: EngineSetup, cueStore: SubtitleCueStore, imageCues: ImageCueStore, log: EngineLog) {
         self.setup = setup
         self.cueStore = cueStore
+        self.imageCues = imageCues
         self.log = log
         let average = Double(setup.chunks.reduce(0) { $0 + $1.byteCount }) / Double(max(1, setup.chunks.count))
         readAhead = max(2, min(4, Int(280e6 / max(1, average))))
@@ -61,6 +65,9 @@ final class EngineFeeder: @unchecked Sendable {
             self.synchronizer = synchronizer
         }
     }
+
+    /// Decode this picture subtitle track from the next start on (nil: none).
+    func setImageTrack(_ number: UInt64?) { lock.withLock { imageTrack = number } }
 
     /// Play the HDR10 picture of a Dolby Vision stream from now on.
     func usePlainHEVC() { lock.withLock { plainHEVC = true } }
@@ -165,163 +172,366 @@ final class EngineFeeder: @unchecked Sendable {
         }
     }
 
+    /// One start or seek's reading state.
+    private final class Pass {
+        let gen: Int
+        let target: Int64
+        let videoRenderer: AVSampleBufferVideoRenderer
+        let audioRenderer: AVSampleBufferAudioRenderer
+        let synchronizer: AVSampleBufferRenderSynchronizer
+        let audio: EngineAudio?
+        let plain: Bool
+        /// Mix surround down to stereo when the output (speakers, headphones) is stereo.
+        let downmix: Bool
+        let softVideo: SoftVideoDecoder?
+        let imageTrack: MKVTrack?
+        let imageDecoder: SoftSubtitleDecoder?
+        let tracks: [UInt64: MKVTrack]
+        let wanted: Set<UInt64>
+        var nextAudioNs: Int64 = 0
+        var nextDecodedNs: Int64?
+        // Decoded sound is sent in blocks of about 40 ms (TrueHD frames are under 1 ms each).
+        var pending = Data()
+        var pendingFrames = 0
+        var pendingStartNs: Int64 = 0
+        var pendingShape: (channels: Int, rate: Int, mask: UInt64) = (0, 0, 0)
+        var lastAudioBlockNs: Int64 = .min
+        var newestVideo: Double
+        var sentVideo = false
+        var sentAudio = false
+        var lastPictureFormat: CMVideoFormatDescription?
+
+        init(gen: Int, target: Int64, videoRenderer: AVSampleBufferVideoRenderer, audioRenderer: AVSampleBufferAudioRenderer,
+             synchronizer: AVSampleBufferRenderSynchronizer, audio: EngineAudio?, plain: Bool, downmix: Bool,
+             softVideo: SoftVideoDecoder?, imageTrack: MKVTrack?, imageDecoder: SoftSubtitleDecoder?,
+             tracks: [UInt64: MKVTrack], wanted: Set<UInt64>) {
+            self.gen = gen
+            self.target = target
+            self.videoRenderer = videoRenderer
+            self.audioRenderer = audioRenderer
+            self.synchronizer = synchronizer
+            self.audio = audio
+            self.plain = plain
+            self.downmix = downmix
+            self.softVideo = softVideo
+            self.imageTrack = imageTrack
+            self.imageDecoder = imageDecoder
+            self.tracks = tracks
+            self.wanted = wanted
+            newestVideo = Double(target) / 1e9
+        }
+    }
+
     private func run(from target: Int64, generation gen: Int) async {
-        let chunks = setup.chunks
-        var index = chunks.lastIndex { $0.startNs <= target } ?? 0
-        let (videoRenderer, audioRenderer, audio, synchronizer, plain) = lock.withLock {
-            (self.videoRenderer, self.audioRenderer, self.audio, self.synchronizer, self.plainHEVC)
+        let (videoRenderer, audioRenderer, audio, synchronizer, plain, imageNumber) = lock.withLock {
+            (self.videoRenderer, self.audioRenderer, self.audio, self.synchronizer, self.plainHEVC, self.imageTrack)
         }
         guard let videoRenderer, let audioRenderer, let synchronizer else { return }
         let video = setup.video
         var wanted: Set<UInt64> = [video.trackNumber]
         if let audio { wanted.insert(audio.track.number) }
         for t in textTracks { wanted.insert(t.number) }
+        var tracks: [UInt64: MKVTrack] = [:]
+        for t in setup.header.tracks { tracks[t.number] = t }
 
-        var nextAudioNs: Int64 = 0
-        var nextDecodedNs: Int64?
         audio?.decoder?.flush()
-        // Decoded sound is sent in blocks of about 40 ms (TrueHD frames are under 1 ms each).
-        var pending = Data()
-        var pendingFrames = 0
-        var pendingStartNs: Int64 = 0
-        var pendingShape: (channels: Int, rate: Int, mask: UInt64) = (0, 0, 0)
-        // Mix surround down to stereo when the output (speakers, headphones) is stereo.
         let outputChannels = AVAudioSession.sharedInstance().maximumOutputNumberOfChannels
         let downmix = audio?.decoder != nil && outputChannels < (audio?.channels ?? 0)
         if downmix, let audio {
             log.add("Sound: \(audio.channels) ch mixed down to stereo for this output (\(outputChannels) ch)")
         }
-        var lastAudioBlockNs: Int64 = .min
-        var newestVideo = Double(target) / 1e9
-        var sentVideo = false
-        var sentAudio = false
-        log.add("Reading from part \(index) of \(chunks.count), \(readAhead) parts ahead")
 
+        var softVideo: SoftVideoDecoder?
+        if let spec = video.soft {
+            softVideo = SoftVideoDecoder(spec: spec, width: video.width, height: video.height, frameDurationNs: video.frameDurationNs)
+            guard let softVideo else {
+                lock.withLock { current.error = "Couldn't start the \(spec.label) decoder" }
+                return
+            }
+            log.add("\(spec.label) decoder: " + (softVideo.usesHardware ? "VideoToolbox (hardware) if supported" : "software"))
+        }
+
+        var imageTrack: MKVTrack?
+        var imageDecoder: SoftSubtitleDecoder?
+        if let imageNumber, let track = tracks[imageNumber] {
+            imageDecoder = SoftSubtitleDecoder(codecID: track.codecID, codecPrivate: track.codecPrivate,
+                                               videoWidth: video.width, videoHeight: video.height)
+            if imageDecoder != nil {
+                imageTrack = track
+                wanted.insert(imageNumber)
+            } else {
+                log.add("Couldn't start the picture subtitle decoder for \(track.codecID)")
+            }
+        }
+
+        let pass = Pass(gen: gen, target: target, videoRenderer: videoRenderer, audioRenderer: audioRenderer,
+                        synchronizer: synchronizer, audio: audio, plain: plain, downmix: downmix, softVideo: softVideo,
+                        imageTrack: imageTrack, imageDecoder: imageDecoder, tracks: tracks, wanted: wanted)
+        if let demuxer = setup.demuxer {
+            await runDemux(demuxer, pass)
+        } else {
+            await runChunks(pass)
+        }
+    }
+
+    /// MKV and MP4: parts of about 4 s read straight from the file.
+    private func runChunks(_ p: Pass) async {
+        let chunks = setup.chunks
+        var index = chunks.lastIndex { $0.startNs <= p.target } ?? 0
+        log.add("Reading from part \(index) of \(chunks.count), \(readAhead) parts ahead")
         while index < chunks.count {
-            guard isCurrent(gen) else { return }
+            guard isCurrent(p.gen) else { return }
             let data: Data
             lock.withLock { readIndex = index }
             do {
                 data = try await chunkData(index)
             } catch {
-                guard isCurrent(gen) else { return }
+                guard isCurrent(p.gen) else { return }
                 lock.withLock { current.error = "Couldn't read the file: \(error.localizedDescription)" }
                 return
             }
             for ahead in 1 ... readAhead where index + ahead < chunks.count { prefetch(index + ahead) }
 
-            let frames = setup.chunks[index].samples.map { Self.mp4Frames($0, in: data, ranges: setup.chunks[index].ranges, wanted: wanted) }
-                ?? MatroskaReader.frames(in: data, scale: setup.header.timestampScale, tracks: wanted)
-            if !sentVideo {
-                let videoCount = frames.filter { $0.track == video.trackNumber }.count
-                let keyframes = frames.filter { $0.track == video.trackNumber && $0.keyframe }.count
+            let frames = setup.chunks[index].samples.map { Self.mp4Frames($0, in: data, ranges: setup.chunks[index].ranges, wanted: p.wanted) }
+                ?? MatroskaReader.frames(in: data, scale: setup.header.timestampScale, tracks: p.wanted)
+            if !p.sentVideo {
+                let videoCount = frames.filter { $0.track == setup.video.trackNumber }.count
+                let keyframes = frames.filter { $0.track == setup.video.trackNumber && $0.keyframe }.count
                 log.add("Part \(index): \(frames.count) frames (\(videoCount) video, \(keyframes) keyframes)")
             }
-            for t in textTracks {
-                let cues = frames.filter { $0.track == t.number }.compactMap {
-                    SubtitleParser.cue(fromMKV: $0, codecID: t.codecID, defaultDurationNs: t.defaultDurationNs)
-                }
-                if !cues.isEmpty { cueStore.add("mkv:\(t.number)", cues) }
-            }
-
             for frame in frames {
-                if frame.track == video.trackNumber {
-                    guard let sample = makeVideoSample(frame, video: video, plain: plain, hidden: frame.timeNs < target - 1_000_000)
-                    else {
-                        if !sentVideo { log.add("Couldn't wrap a video frame (\(frame.data.count) bytes)") }
-                        continue
-                    }
-                    let pts = Double(frame.timeNs) / 1e9
-                    guard await waitForRoom(videoRenderer.isReadyForMoreMediaData, pts: pts, synchronizer: synchronizer,
-                                            generation: gen, name: "video", ready: { videoRenderer.isReadyForMoreMediaData }) else { return }
-                    videoRenderer.enqueue(sample)
-                    if !sentVideo {
-                        sentVideo = true
-                        log.add(String(format: "First video frame sent (%.2f s, keyframe: %@)", pts, frame.keyframe ? "yes" : "no"))
-                    }
-                    let end = pts + Double(video.frameDurationNs) / 1e9
-                    newestVideo = max(newestVideo, end)
-                    let newest = newestVideo
-                    lock.withLock {
-                        current.bufferedUntil = newest
-                        current.videoFrames += 1
-                    }
-                } else if let audio, frame.track == audio.track.number {
-                    let startNs: Int64
-                    let made: CMSampleBuffer?
-                    if let decoder = audio.decoder {
-                        // TrueHD / DTS: decoded here. The sound runs on continuously from where it
-                        // started; it's lined up with the file's times again only after a gap.
-                        guard var out = decoder.decode(frame.data) else { continue }
-                        if downmix { out = SoftAudioDecoder.downmixToStereo(out) }
-                        let lengthNs = Int64(Double(out.frames) * 1e9 / Double(out.sampleRate))
-                        let pieceNs: Int64
-                        if let next = nextDecodedNs, abs(frame.timeNs - next) < 500_000_000 {
-                            pieceNs = next
-                        } else {
-                            // DTS comes out one frame late (the decoder waits for the next frame to start).
-                            pieceNs = decoder.kind == .dts ? frame.timeNs - lengthNs : frame.timeNs
-                        }
-                        nextDecodedNs = pieceNs + lengthNs
-                        guard pieceNs >= target - 20_000_000 else { continue }
-
-                        var ready: SoftAudioDecoder.Output?
-                        var readyStart: Int64 = 0
-                        let shape = (channels: out.channels, rate: out.sampleRate, mask: out.mask)
-                        let pendingEnd = pendingStartNs + Int64(Double(pendingFrames) * 1e9 / Double(max(1, pendingShape.rate)))
-                        if pendingFrames > 0 && (shape != pendingShape || abs(pieceNs - pendingEnd) > 2_000_000) {
-                            // A change of layout or a jump in time: send what's held so far first.
-                            ready = SoftAudioDecoder.Output(pcm: pending, frames: pendingFrames, channels: pendingShape.channels,
-                                                            sampleRate: pendingShape.rate, mask: pendingShape.mask)
-                            readyStart = pendingStartNs
-                            pending = Data()
-                            pendingFrames = 0
-                        }
-                        if pendingFrames == 0 {
-                            pendingStartNs = pieceNs
-                            pendingShape = shape
-                        }
-                        pending.append(out.pcm)
-                        pendingFrames += out.frames
-                        if ready == nil && pendingFrames * 25 >= out.sampleRate {
-                            ready = SoftAudioDecoder.Output(pcm: pending, frames: pendingFrames, channels: pendingShape.channels,
-                                                            sampleRate: pendingShape.rate, mask: pendingShape.mask)
-                            readyStart = pendingStartNs
-                            pending = Data()
-                            pendingFrames = 0
-                        }
-                        guard let ready else { continue }
-                        startNs = readyStart
-                        made = makePCMSample(ready, atNs: readyStart, audio: audio)
-                    } else if let config = audio.config {
-                        // Laced frames share their block's time; space them by their length.
-                        startNs = frame.timeNs == lastAudioBlockNs ? nextAudioNs : frame.timeNs
-                        lastAudioBlockNs = frame.timeNs
-                        let samples = config.duration(of: frame.data)
-                        nextAudioNs = startNs + Int64(Double(samples) * 1e9 / Double(max(1, config.sampleRate)))
-                        guard startNs >= target - 20_000_000 else { continue }
-                        made = makeAudioSample(frame.data, atNs: startNs, samples: samples, audio: audio)
-                    } else {
-                        continue
-                    }
-                    guard let sample = made else { continue }
-                    guard await waitForRoom(audioRenderer.isReadyForMoreMediaData, pts: Double(startNs) / 1e9,
-                                            synchronizer: synchronizer, generation: gen, name: "audio",
-                                            ready: { audioRenderer.isReadyForMoreMediaData }) else { return }
-                    audioRenderer.enqueue(sample)
-                    lock.withLock { current.audioFrames += 1 }
-                    if !sentAudio {
-                        sentAudio = true
-                        log.add(String(format: "First audio frame sent (%.2f s, %ld bytes)", Double(startNs) / 1e9, frame.data.count))
-                    }
-                }
+                guard await feed(frame, p) else { return }
             }
             index += 1
         }
-        if isCurrent(gen) {
+        await finish(p)
+    }
+
+    /// Other containers, read by FFmpeg packet by packet.
+    private func runDemux(_ demuxer: FFDemuxer, _ p: Pass) async {
+        await demuxer.seek(toNs: p.target)
+        log.add(String(format: "Reading with FFmpeg from %.1f s", Double(p.target) / 1e9))
+        var lastTimes: [Int: Int64] = [:]
+        var count = 0
+        while true {
+            guard isCurrent(p.gen) else { return }
+            let gen = p.gen
+            let (packets, ended, error) = await demuxer.read(48, isCurrent: { [weak self] in self?.isCurrent(gen) ?? false })
+            guard isCurrent(p.gen) else { return }
+            if let error {
+                lock.withLock { current.error = "Couldn't read the file: \(error)" }
+                return
+            }
+            for packet in packets {
+                let number = UInt64(packet.stream + 1)
+                guard p.wanted.contains(number) else { continue }
+                let time = (packet.ptsUs ?? packet.dtsUs).map { $0 * 1000 } ?? lastTimes[packet.stream] ?? 0
+                lastTimes[packet.stream] = time
+                var frame = MKVFrame(track: number, timeNs: time, keyframe: packet.keyframe, data: packet.data,
+                                     durationNs: packet.durationUs * 1000)
+                frame.dtsNs = packet.dtsUs.map { $0 * 1000 }
+                frame.ptsKnown = packet.ptsUs != nil
+                if count < 3 && number == setup.video.trackNumber {
+                    count += 1
+                    log.add(String(format: "Video packet at %.2f s (%ld bytes, keyframe: %@)", Double(time) / 1e9,
+                                   packet.data.count, packet.keyframe ? "yes" : "no"))
+                }
+                guard await feed(frame, p) else { return }
+            }
+            if ended { break }
+        }
+        await finish(p)
+    }
+
+    /// The end of the file: the last pictures and sound held in the decoders.
+    private func finish(_ p: Pass) async {
+        guard isCurrent(p.gen) else { return }
+        if let soft = p.softVideo {
+            for picture in soft.decode(nil, ptsNs: nil, dtsNs: nil, keyframe: false) {
+                guard await enqueuePicture(picture, p) else { return }
+            }
+        }
+        if p.pendingFrames > 0, let audio = p.audio {
+            let out = SoftAudioDecoder.Output(pcm: p.pending, frames: p.pendingFrames, channels: p.pendingShape.channels,
+                                              sampleRate: p.pendingShape.rate, mask: p.pendingShape.mask)
+            if let sample = makePCMSample(out, atNs: p.pendingStartNs, audio: audio) {
+                guard await waitForRoom(p.audioRenderer.isReadyForMoreMediaData, pts: Double(p.pendingStartNs) / 1e9,
+                                        synchronizer: p.synchronizer, generation: p.gen, name: "audio",
+                                        ready: { p.audioRenderer.isReadyForMoreMediaData }) else { return }
+                p.audioRenderer.enqueue(sample)
+            }
+            p.pending = Data()
+            p.pendingFrames = 0
+        }
+        if isCurrent(p.gen) {
             lock.withLock { current.finished = true }
             log.add("Reached the end of the file")
         }
+    }
+
+    /// Hands one frame to its decoder or renderer. Returns false if this read was cancelled.
+    private func feed(_ input: MKVFrame, _ p: Pass) async -> Bool {
+        var frame = input
+        if let track = p.tracks[input.track], track.hasContentEncoding {
+            frame = MKVFrame(track: input.track, timeNs: input.timeNs, keyframe: input.keyframe,
+                             data: track.decodedFrame(input.data), durationNs: input.durationNs,
+                             dtsNs: input.dtsNs, ptsKnown: input.ptsKnown)
+            guard !frame.data.isEmpty else { return true }
+        }
+        let video = setup.video
+        if frame.track == video.trackNumber {
+            if let soft = p.softVideo {
+                let pictures = soft.decode(frame.data, ptsNs: frame.ptsKnown ? frame.timeNs : nil, dtsNs: frame.dtsNs,
+                                           keyframe: frame.keyframe)
+                for picture in pictures {
+                    guard await enqueuePicture(picture, p) else { return false }
+                }
+                return true
+            }
+            guard let sample = makeVideoSample(frame, video: video, plain: p.plain, hidden: frame.timeNs < p.target - 1_000_000)
+            else {
+                if !p.sentVideo { log.add("Couldn't wrap a video frame (\(frame.data.count) bytes)") }
+                return true
+            }
+            let pts = Double(frame.timeNs) / 1e9
+            let renderer = p.videoRenderer
+            guard await waitForRoom(renderer.isReadyForMoreMediaData, pts: pts, synchronizer: p.synchronizer,
+                                    generation: p.gen, name: "video", ready: { renderer.isReadyForMoreMediaData }) else { return false }
+            renderer.enqueue(sample)
+            if !p.sentVideo {
+                p.sentVideo = true
+                log.add(String(format: "First video frame sent (%.2f s, keyframe: %@)", pts, frame.keyframe ? "yes" : "no"))
+            }
+            noteVideo(until: pts + Double(video.frameDurationNs) / 1e9, p)
+            return true
+        }
+        if let audio = p.audio, frame.track == audio.track.number {
+            return await feedAudio(frame, audio: audio, p)
+        }
+        if let imageTrack = p.imageTrack, frame.track == imageTrack.number {
+            if let cue = p.imageDecoder?.decode(frame.data, ptsNs: frame.timeNs, durationNs: frame.durationNs) {
+                imageCues.add(imageTrack.number, cue)
+            }
+            return true
+        }
+        if let t = textTracks.first(where: { $0.number == frame.track }),
+           let cue = SubtitleParser.cue(fromMKV: frame, codecID: t.codecID, defaultDurationNs: t.defaultDurationNs) {
+            cueStore.add("mkv:\(t.number)", [cue])
+        }
+        return true
+    }
+
+    private func noteVideo(until end: Double, _ p: Pass) {
+        p.newestVideo = max(p.newestVideo, end)
+        let newest = p.newestVideo
+        lock.withLock {
+            current.bufferedUntil = newest
+            current.videoFrames += 1
+        }
+    }
+
+    /// A picture from FFmpeg's decoder: shown unless it's before the seek target.
+    private func enqueuePicture(_ picture: SoftVideoDecoder.Picture, _ p: Pass) async -> Bool {
+        guard picture.ptsNs >= p.target - 1_000_000 else { return true }
+        let video = setup.video
+        if p.lastPictureFormat == nil || !CMVideoFormatDescriptionMatchesImageBuffer(p.lastPictureFormat!, imageBuffer: picture.buffer) {
+            var made: CMVideoFormatDescription?
+            CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: picture.buffer,
+                                                         formatDescriptionOut: &made)
+            p.lastPictureFormat = made
+        }
+        guard let format = p.lastPictureFormat else { return true }
+        var timing = CMSampleTimingInfo(duration: CMTime(value: video.frameDurationNs, timescale: 1_000_000_000),
+                                        presentationTimeStamp: CMTime(value: picture.ptsNs, timescale: 1_000_000_000),
+                                        decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: picture.buffer,
+                                                       formatDescription: format, sampleTiming: &timing,
+                                                       sampleBufferOut: &sample) == noErr, let sample else { return true }
+        let pts = Double(picture.ptsNs) / 1e9
+        let renderer = p.videoRenderer
+        guard await waitForRoom(renderer.isReadyForMoreMediaData, pts: pts, synchronizer: p.synchronizer,
+                                generation: p.gen, name: "video", ready: { renderer.isReadyForMoreMediaData }) else { return false }
+        renderer.enqueue(sample)
+        if !p.sentVideo {
+            p.sentVideo = true
+            log.add(String(format: "First decoded picture sent (%.2f s, %ld×%ld)", pts,
+                           CVPixelBufferGetWidth(picture.buffer), CVPixelBufferGetHeight(picture.buffer)))
+        }
+        noteVideo(until: pts + Double(video.frameDurationNs) / 1e9, p)
+        return true
+    }
+
+    private func feedAudio(_ frame: MKVFrame, audio: EngineAudio, _ p: Pass) async -> Bool {
+        let startNs: Int64
+        let made: CMSampleBuffer?
+        if let decoder = audio.decoder {
+            // Decoded here. The sound runs on continuously from where it started; it's lined up
+            // with the file's times again only after a gap.
+            guard var out = decoder.decode(frame.data) else { return true }
+            if p.downmix { out = SoftAudioDecoder.downmixToStereo(out) }
+            let lengthNs = Int64(Double(out.frames) * 1e9 / Double(out.sampleRate))
+            let pieceNs: Int64
+            if let next = p.nextDecodedNs, abs(frame.timeNs - next) < 500_000_000 {
+                pieceNs = next
+            } else {
+                // DTS comes out one frame late (the parser waits for the next frame to start).
+                pieceNs = decoder.kind == .dts ? frame.timeNs - lengthNs : frame.timeNs
+            }
+            p.nextDecodedNs = pieceNs + lengthNs
+            guard pieceNs >= p.target - 20_000_000 else { return true }
+
+            var ready: SoftAudioDecoder.Output?
+            var readyStart: Int64 = 0
+            let shape = (channels: out.channels, rate: out.sampleRate, mask: out.mask)
+            let pendingEnd = p.pendingStartNs + Int64(Double(p.pendingFrames) * 1e9 / Double(max(1, p.pendingShape.rate)))
+            if p.pendingFrames > 0 && (shape != p.pendingShape || abs(pieceNs - pendingEnd) > 2_000_000) {
+                // A change of layout or a jump in time: send what's held so far first.
+                ready = SoftAudioDecoder.Output(pcm: p.pending, frames: p.pendingFrames, channels: p.pendingShape.channels,
+                                                sampleRate: p.pendingShape.rate, mask: p.pendingShape.mask)
+                readyStart = p.pendingStartNs
+                p.pending = Data()
+                p.pendingFrames = 0
+            }
+            if p.pendingFrames == 0 {
+                p.pendingStartNs = pieceNs
+                p.pendingShape = shape
+            }
+            p.pending.append(out.pcm)
+            p.pendingFrames += out.frames
+            if ready == nil && p.pendingFrames * 25 >= out.sampleRate {
+                ready = SoftAudioDecoder.Output(pcm: p.pending, frames: p.pendingFrames, channels: p.pendingShape.channels,
+                                                sampleRate: p.pendingShape.rate, mask: p.pendingShape.mask)
+                readyStart = p.pendingStartNs
+                p.pending = Data()
+                p.pendingFrames = 0
+            }
+            guard let ready else { return true }
+            startNs = readyStart
+            made = makePCMSample(ready, atNs: readyStart, audio: audio)
+        } else if let config = audio.config {
+            // Laced frames share their block's time; space them by their length.
+            startNs = frame.timeNs == p.lastAudioBlockNs ? p.nextAudioNs : frame.timeNs
+            p.lastAudioBlockNs = frame.timeNs
+            let samples = config.duration(of: frame.data)
+            p.nextAudioNs = startNs + Int64(Double(samples) * 1e9 / Double(max(1, config.sampleRate)))
+            guard startNs >= p.target - 20_000_000 else { return true }
+            made = makeAudioSample(frame.data, atNs: startNs, samples: samples, audio: audio)
+        } else {
+            return true
+        }
+        guard let sample = made else { return true }
+        let renderer = p.audioRenderer
+        guard await waitForRoom(renderer.isReadyForMoreMediaData, pts: Double(startNs) / 1e9,
+                                synchronizer: p.synchronizer, generation: p.gen, name: "audio",
+                                ready: { renderer.isReadyForMoreMediaData }) else { return false }
+        renderer.enqueue(sample)
+        lock.withLock { current.audioFrames += 1 }
+        if !p.sentAudio {
+            p.sentAudio = true
+            log.add(String(format: "First audio frame sent (%.2f s, %ld bytes)", Double(startNs) / 1e9, frame.data.count))
+        }
+        return true
     }
 
     /// Waits until the renderer takes more and the frame is within `queueAhead` of the playhead.

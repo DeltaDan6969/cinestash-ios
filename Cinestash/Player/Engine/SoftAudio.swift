@@ -2,11 +2,14 @@ import Foundation
 import AudioToolbox
 import CoreMedia
 
-/// TrueHD and DTS decoding in software, through FFAudio.framework (FFmpeg's decoders, built by
-/// scripts/build-ffaudio.sh). The framework is loaded at runtime: builds without it simply
+/// Sound decoded in software through FFAudio.framework (FFmpeg's decoders, built by
+/// scripts/build-ffaudio.sh): TrueHD and DTS (with FFmpeg's parsers), and by name FLAC, Opus,
+/// Vorbis, MP3, PCM, ALAC, WMA… The framework is loaded at runtime: builds without it simply
 /// can't play those soundtracks in Cinestash Player.
 final class SoftAudioDecoder: @unchecked Sendable {
     enum Kind: Int32 {
+        /// Any other codec, decoded by FFmpeg name (FLAC, Opus, Vorbis, MP3, PCM, ALAC, WMA…).
+        case other = 0
         case trueHD = 1, dts = 2, mlp = 3
 
         init?(codecID: String) {
@@ -28,7 +31,21 @@ final class SoftAudioDecoder: @unchecked Sendable {
         let mask: UInt64
     }
 
+    /// A codec opened by FFmpeg name.
+    struct Codec {
+        let name: String
+        let extra: [UInt8]
+        let sampleRate: Int
+        let channels: Int
+        let bits: Int
+        let blockAlign: Int
+        /// For the badge and details, e.g. "FLAC".
+        let label: String
+    }
+
     private typealias OpenFn = @convention(c) (Int32, UnsafePointer<UInt8>?, Int32) -> UnsafeMutableRawPointer?
+    private typealias OpenCodecFn = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<UInt8>?, Int32, Int32, Int32,
+                                                    Int32, Int32) -> UnsafeMutableRawPointer?
     private typealias DecodeFn = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>?, Int32,
                                                  UnsafeMutablePointer<Float>?, Int32, UnsafeMutablePointer<Int32>?,
                                                  UnsafeMutablePointer<Int32>?, UnsafeMutablePointer<UInt64>?) -> Int32
@@ -41,28 +58,149 @@ final class SoftAudioDecoder: @unchecked Sendable {
         let close: HandleFn
     }
 
+    private struct CodecLibrary {
+        let open: OpenCodecFn
+        let decode: DecodeFn
+        let flush: HandleFn
+        let close: HandleFn
+    }
+
     private static let library: Library? = {
-        guard let folder = Bundle.main.privateFrameworksPath else { return nil }
-        let path = folder + "/FFAudio.framework/FFAudio"
-        guard FileManager.default.fileExists(atPath: path), let handle = dlopen(path, RTLD_NOW | RTLD_LOCAL) else { return nil }
-        guard let open = dlsym(handle, "ffa_open"), let decode = dlsym(handle, "ffa_decode"),
-              let flush = dlsym(handle, "ffa_flush"), let close = dlsym(handle, "ffa_close") else { return nil }
-        return Library(open: unsafeBitCast(open, to: OpenFn.self), decode: unsafeBitCast(decode, to: DecodeFn.self),
-                       flush: unsafeBitCast(flush, to: HandleFn.self), close: unsafeBitCast(close, to: HandleFn.self))
+        guard let open = FFKit.symbol("ffa_open", OpenFn.self), let decode = FFKit.symbol("ffa_decode", DecodeFn.self),
+              let flush = FFKit.symbol("ffa_flush", HandleFn.self), let close = FFKit.symbol("ffa_close", HandleFn.self)
+        else { return nil }
+        return Library(open: open, decode: decode, flush: flush, close: close)
+    }()
+
+    private static let codecLibrary: CodecLibrary? = {
+        guard let open = FFKit.symbol("ffa_open_codec", OpenCodecFn.self),
+              let decode = FFKit.symbol("ffa_decode_codec", DecodeFn.self),
+              let flush = FFKit.symbol("ffa_flush_codec", HandleFn.self),
+              let close = FFKit.symbol("ffa_close_codec", HandleFn.self) else { return nil }
+        return CodecLibrary(open: open, decode: decode, flush: flush, close: close)
     }()
 
     /// True when this build includes the TrueHD/DTS decoders.
     static var isAvailable: Bool { library != nil }
 
-    static func canDecode(_ codecID: String) -> Bool { isAvailable && Kind(codecID: codecID) != nil }
+    /// True when this track's sound is decoded here (rather than by Apple's decoder).
+    static func canDecode(_ track: MKVTrack) -> Bool {
+        if Kind(codecID: track.codecID) != nil { return isAvailable }
+        return codecLibrary != nil && codec(for: track) != nil
+    }
+
+    /// FFmpeg's decoder for codecs Apple can't play from an MKV/MP4 sample.
+    static func codec(for t: MKVTrack) -> Codec? {
+        let rate = Int(t.sampleRate > 0 ? t.sampleRate : 48_000)
+        let channels = max(1, t.channels)
+        let bits = t.bitDepth ?? 0
+        func make(_ name: String, _ label: String, extra: [UInt8]? = nil, bits size: Int? = nil, align: Int? = nil) -> Codec {
+            Codec(name: name, extra: extra ?? t.codecPrivate, sampleRate: rate, channels: channels, bits: size ?? bits,
+                  blockAlign: align ?? t.blockAlign ?? 0, label: label)
+        }
+        func pcm(_ littleEndian: Bool, float: Bool) -> Codec? {
+            let size = bits > 0 ? bits : (float ? 32 : 16)
+            let order = littleEndian ? "le" : "be"
+            if float { return make(size == 64 ? "pcm_f64" + order : "pcm_f32" + order, "PCM", bits: size) }
+            switch size {
+            case 8: return make("pcm_u8", "PCM", bits: 8)
+            case 16: return make("pcm_s16" + order, "PCM", bits: 16)
+            case 24: return make("pcm_s24" + order, "PCM", bits: 24)
+            case 32: return make("pcm_s32" + order, "PCM", bits: 32)
+            default: return nil
+            }
+        }
+        switch t.codecID {
+        case let id where id.hasPrefix("FF/"):
+            let name = String(id.dropFirst(3))
+            return make(name, label(forFFmpeg: name))
+        case "A_FLAC": return make("flac", "FLAC")
+        case "A_OPUS": return make("opus", "Opus")
+        case "A_VORBIS": return make("vorbis", "Vorbis")
+        case "A_MPEG/L3": return make("mp3float", "MP3")
+        case "A_MPEG/L2": return make("mp2float", "MP2")
+        case "A_MPEG/L1": return make("mp1", "MP1")
+        case "A_PCM/INT/LIT": return pcm(true, float: false)
+        case "A_PCM/INT/BIG": return pcm(false, float: false)
+        case "A_PCM/FLOAT/IEEE": return pcm(true, float: true)
+        case "A_PCM/FLOAT/IEEE/BIG": return pcm(false, float: true)
+        case "A_ALAC":
+            // FFmpeg wants the 'alac' atom: size, "alac", version and flags, then the config.
+            var extra: [UInt8] = t.codecPrivate
+            if !(extra.count >= 8 && extra[4] == 0x61 && extra[5] == 0x6C && extra[6] == 0x61 && extra[7] == 0x63) {
+                let size = UInt32(12 + extra.count)
+                extra = [UInt8(size >> 24), UInt8(size >> 16 & 0xFF), UInt8(size >> 8 & 0xFF), UInt8(size & 0xFF),
+                         0x61, 0x6C, 0x61, 0x63, 0, 0, 0, 0] + extra
+            }
+            return make("alac", "ALAC", extra: extra)
+        case "A_MS/ACM":
+            // A WAVEFORMATEX: format tag, channels, rate, …, block align at 12, bits at 14, extra after 18.
+            let w = t.codecPrivate
+            guard w.count >= 16 else { return nil }
+            let tag = Int(w[0]) | Int(w[1]) << 8
+            let align = Int(w[12]) | Int(w[13]) << 8
+            let size = Int(w[14]) | Int(w[15]) << 8
+            var extra: [UInt8] = []
+            if w.count >= 18 {
+                let extraSize = Int(w[16]) | Int(w[17]) << 8
+                extra = Array(w[18 ..< min(w.count, 18 + extraSize)])
+            }
+            let name: String
+            switch tag {
+            case 0x0001, 0xFFFE:
+                var copy = t
+                copy.bitDepth = size
+                copy.codecID = "A_PCM/INT/LIT"
+                return codec(for: copy)
+            case 0x0003: name = size == 64 ? "pcm_f64le" : "pcm_f32le"
+            case 0x0050: name = "mp2float"
+            case 0x0055: name = "mp3float"
+            case 0x0160: name = "wmav1"
+            case 0x0161: name = "wmav2"
+            case 0x0162: name = "wmapro"
+            case 0x2000: name = "ac3"
+            case 0x00FF, 0x1610: name = "aac"
+            default: return nil
+            }
+            return make(name, label(forFFmpeg: name), extra: extra, bits: size, align: align)
+        default:
+            return nil
+        }
+    }
+
+    static func label(forFFmpeg name: String) -> String {
+        switch name {
+        case "flac": return "FLAC"
+        case "opus": return "Opus"
+        case "vorbis": return "Vorbis"
+        case "mp3", "mp3float": return "MP3"
+        case "mp2", "mp2float": return "MP2"
+        case "mp1": return "MP1"
+        case "alac": return "ALAC"
+        case "aac", "aac_latm": return "AAC"
+        case "ac3": return "Dolby Digital"
+        case "eac3": return "Dolby Digital Plus"
+        case "truehd": return "Dolby TrueHD"
+        case "mlp": return "MLP"
+        case "dca": return "DTS"
+        case "wmav1", "wmav2": return "WMA"
+        case "wmapro": return "WMA Pro"
+        case let n where n.hasPrefix("pcm_"): return "PCM"
+        default: return name.uppercased()
+        }
+    }
 
     /// Up to a second of 8-channel 192 kHz audio per call.
     private static let capacity = 192_000
-    private let lib: Library
+    private let decodeFn: DecodeFn
+    private let flushFn: HandleFn
+    private let closeFn: HandleFn
     private let handle: UnsafeMutableRawPointer
     private let buffer: UnsafeMutablePointer<Float>
     private let lock = NSLock()
     let kind: Kind
+    /// For decoders opened by name: "FLAC", "Opus"…
+    let codecLabel: String?
 
     init?(codecID: String, codecPrivate: [UInt8]) {
         guard let lib = Self.library, let kind = Kind(codecID: codecID) else { return nil }
@@ -70,14 +208,41 @@ final class SoftAudioDecoder: @unchecked Sendable {
             lib.open(kind.rawValue, $0.baseAddress, Int32($0.count))
         }
         guard let handle else { return nil }
-        self.lib = lib
         self.handle = handle
+        decodeFn = lib.decode
+        flushFn = lib.flush
+        closeFn = lib.close
         self.kind = kind
+        codecLabel = nil
         buffer = .allocate(capacity: Self.capacity * 8)
     }
 
+    init?(codec: Codec) {
+        guard let lib = Self.codecLibrary else { return nil }
+        let handle: UnsafeMutableRawPointer? = codec.extra.withUnsafeBufferPointer { extra in
+            codec.name.withCString {
+                lib.open($0, extra.baseAddress, Int32(extra.count), Int32(codec.sampleRate), Int32(codec.channels),
+                         Int32(codec.bits), Int32(codec.blockAlign))
+            }
+        }
+        guard let handle else { return nil }
+        self.handle = handle
+        decodeFn = lib.decode
+        flushFn = lib.flush
+        closeFn = lib.close
+        kind = .other
+        codecLabel = codec.label
+        buffer = .allocate(capacity: Self.capacity * 8)
+    }
+
+    /// The right decoder for a track, if it's one decoded here.
+    static func make(for track: MKVTrack) -> SoftAudioDecoder? {
+        if Kind(codecID: track.codecID) != nil { return SoftAudioDecoder(codecID: track.codecID, codecPrivate: track.codecPrivate) }
+        return codec(for: track).flatMap { SoftAudioDecoder(codec: $0) }
+    }
+
     deinit {
-        lib.close(handle)
+        closeFn(handle)
         buffer.deallocate()
     }
 
@@ -87,7 +252,7 @@ final class SoftAudioDecoder: @unchecked Sendable {
         defer { lock.unlock() }
         var channels: Int32 = 0, rate: Int32 = 0, mask: UInt64 = 0
         let frames: Int32 = data.withUnsafeBytes { raw in
-            lib.decode(handle, raw.bindMemory(to: UInt8.self).baseAddress, Int32(raw.count),
+            decodeFn(handle, raw.bindMemory(to: UInt8.self).baseAddress, Int32(raw.count),
                        buffer, Int32(Self.capacity), &channels, &rate, &mask)
         }
         guard frames > 0, channels > 0, channels <= 8, rate > 0 else { return nil }
@@ -98,7 +263,7 @@ final class SoftAudioDecoder: @unchecked Sendable {
     /// Forgets buffered data (after a seek).
     func flush() {
         lock.lock()
-        lib.flush(handle)
+        flushFn(handle)
         lock.unlock()
     }
 

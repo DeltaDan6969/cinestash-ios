@@ -26,6 +26,8 @@ struct MP4Track {
     var height = 0
     var channels = 0
     var sampleRate: Double = 0
+    /// Audio sample size in bits (from the sample entry).
+    var bits = 0
     var defaultDurationNs: Int64 = 0
     /// Samples in decode order.
     var samples: [MP4Sample] = []
@@ -238,6 +240,7 @@ enum MP4Reader {
             guard p + 28 <= entry.end else { return }
             let version = be16(b, p + 8)
             track.channels = Int(be16(b, p + 16))
+            track.bits = Int(be16(b, p + 18))
             track.sampleRate = Double(be32(b, p + 24) >> 16)
             childrenStart = p + (version == 1 ? 44 : version == 2 ? 64 : 28)
         }
@@ -311,6 +314,30 @@ enum MP4Reader {
     static func fourCC(_ b: [UInt8], _ i: Int) -> String {
         guard i + 4 <= b.count else { return "" }
         return String(decoding: b[i ..< i + 4], as: UTF8.self)
+    }
+
+    /// The esds's objectTypeIndication (0x40 AAC, 0x6B MP3, 0x20 MPEG-4 video, 0x60–0x65 MPEG-2 video…).
+    static func objectType(esds: [UInt8]) -> UInt8? {
+        // ES_Descriptor (tag 3) → DecoderConfigDescriptor (tag 4), whose first byte is the type.
+        var p = 4
+        func skipHeader() -> Bool {
+            guard p < esds.count else { return false }
+            p += 1
+            for _ in 0 ..< 4 {
+                guard p < esds.count else { return false }
+                let byte = esds[p]; p += 1
+                if byte & 0x80 == 0 { break }
+            }
+            return true
+        }
+        guard p < esds.count, esds[p] == 3, skipHeader(), p + 3 <= esds.count else { return nil }
+        let flags = esds[p + 2]
+        p += 3
+        if flags & 0x80 != 0 { p += 2 }
+        if flags & 0x40 != 0, p < esds.count { p += 1 + Int(esds[p]) }
+        if flags & 0x20 != 0 { p += 2 }
+        guard p < esds.count, esds[p] == 4, skipHeader(), p < esds.count else { return nil }
+        return esds[p]
     }
 
     /// The AudioSpecificConfig inside an esds payload (version/flags, then ES_Descriptor).
