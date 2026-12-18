@@ -19,8 +19,15 @@ struct HomeView: View {
     @ObservedObject private var watchlist = Watchlist.shared
     @Environment(\.horizontalSizeClass) private var sizeClass
 
+    /// One card per movie, even when there are several copies of it (4K and HD, or the same
+    /// file in two folders): the most recently played one.
     private var continueWatching: [PlaybackProgress] {
-        Array(progress.filter { $0.isInProgress && !$0.isWatched }.prefix(20))
+        let byKey = Dictionary(allItems.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        var seen = Set<String>()
+        return Array(progress.filter { p in
+            guard p.isInProgress && !p.isWatched else { return false }
+            return seen.insert(byKey[p.key]?.versionGroupKey ?? p.key).inserted
+        }.prefix(20))
     }
 
     /// Next episode of each show the user has been watching (finished the last one).
@@ -87,14 +94,14 @@ struct HomeView: View {
     /// Movies and shows watched lately, newest first, one entry per movie or show.
     private var recentlyWatched: [WatchedEntry] {
         let byKey = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-        let inProgress = Set(continueWatching.map(\.key))
+        let inProgress = Set(continueWatching.map { byKey[$0.key]?.versionGroupKey ?? $0.key })
         var seen = Set<String>()
         var result: [WatchedEntry] = []
-        for p in progress where p.position > 0 && !inProgress.contains(p.key) {
+        for p in progress where p.position > 0 && !inProgress.contains(byKey[p.key]?.versionGroupKey ?? p.key) {
             let entry: WatchedEntry
             if let item = byKey[p.key] {
                 if item.kind == .movie {
-                    entry = WatchedEntry(id: "movie:" + item.key, progress: p, destination: .movie(item))
+                    entry = WatchedEntry(id: "movie:" + item.versionGroupKey, progress: p, destination: .movie(item))
                 } else {
                     let episodes = items.filter { $0.showGroupKey == item.showGroupKey }
                     guard let show = ShowGroup.groups(from: episodes).first else { continue }
