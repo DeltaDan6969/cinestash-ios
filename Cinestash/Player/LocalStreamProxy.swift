@@ -280,6 +280,14 @@ final class LocalStreamProxy {
                     guard method == "GET", let request = plan.request else {
                         return self.send(connection, plan.responseHead ?? ProxyResponse.head(status: 200, contentLength: 0))
                     }
+                    // Big reads go out over several connections at once: MEGA and other clouds
+                    // limit each connection, which made high-bitrate 4K MP4s stutter.
+                    if let head = plan.responseHead, let span = ParallelForwarder.span(of: head),
+                       span.upperBound - span.lowerBound >= ParallelForwarder.minimumLength {
+                        ParallelForwarder(connection: connection, head: head, span: span,
+                                          planner: planner, patches: route.patches).start()
+                        return
+                    }
                     StreamForwarder(connection: connection, contentType: route.contentType,
                                     fixedHead: plan.responseHead, transform: plan.transform,
                                     patches: route.patches).start(request)
@@ -496,5 +504,165 @@ private final class StreamForwarder: NSObject, URLSessionDataDelegate {
         })
         session.finishTasksAndInvalidate()
         self.session = nil
+    }
+}
+
+/// Streams one big byte range to the player by fetching it in parts over several
+/// connections at once, then sending the parts in order.
+private final class ParallelForwarder: @unchecked Sendable {
+    static let minimumLength: Int64 = 8 << 20
+    private static let firstPart: Int64 = 1 << 20
+    private static let partSize: Int64 = 4 << 20
+    private static let parallel = 4
+
+    private struct UpstreamRefused: Error { let status: Int }
+
+    private let connection: NWConnection
+    private let head: String
+    private let span: ClosedRange<Int64>
+    private let planner: (String?) async throws -> ProxyPlan
+    private let patches: [MP4SampleEntryFix.Patch]
+    private let session: URLSession
+    private let lock = NSLock()
+    private var closed = false
+    private var runner: Task<Void, Never>?
+
+    init(connection: NWConnection, head: String, span: ClosedRange<Int64>,
+         planner: @escaping (String?) async throws -> ProxyPlan, patches: [MP4SampleEntryFix.Patch]) {
+        self.connection = connection
+        self.head = head
+        self.span = span
+        self.planner = planner
+        self.patches = patches
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 60
+        config.httpMaximumConnectionsPerHost = Self.parallel + 2
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        session = URLSession(configuration: config)
+    }
+
+    /// The bytes a response head promises: its Content-Range, or the whole Content-Length.
+    static func span(of head: String) -> ClosedRange<Int64>? {
+        let lines = head.components(separatedBy: "\r\n")
+        func value(_ name: String) -> String? {
+            lines.first { $0.lowercased().hasPrefix(name + ":") }
+                .map { String($0.dropFirst(name.count + 1)).trimmingCharacters(in: .whitespaces) }
+        }
+        if lines.first?.contains(" 206 ") == true, let range = value("content-range"),
+           let bytes = range.split(separator: " ").last?.split(separator: "/").first {
+            let ends = bytes.split(separator: "-").compactMap { Int64($0) }
+            guard ends.count == 2, ends[1] >= ends[0] else { return nil }
+            return ends[0] ... ends[1]
+        }
+        if lines.first?.contains(" 200 ") == true, let length = value("content-length").flatMap({ Int64($0) }), length > 0 {
+            return 0 ... length - 1
+        }
+        return nil
+    }
+
+    func start() {
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled: self?.close()
+            default: break
+            }
+        }
+        runner = Task { await self.run() }
+    }
+
+    private var isClosed: Bool { lock.withLock { closed } }
+
+    private func close() {
+        let task: Task<Void, Never>? = lock.withLock {
+            guard !closed else { return nil }
+            closed = true
+            return runner
+        }
+        task?.cancel()
+    }
+
+    private func run() async {
+        var next = span.lowerBound
+        var size = Self.firstPart
+        var pending: [(start: Int64, task: Task<Data, Error>)] = []
+        func launch() {
+            let start = next, end = min(next + size - 1, span.upperBound)
+            next = end + 1
+            size = Self.partSize
+            pending.append((start, Task { try await self.fetch(start ... end) }))
+        }
+        defer {
+            for part in pending { part.task.cancel() }
+            session.invalidateAndCancel()
+        }
+        while pending.count < Self.parallel && next <= span.upperBound { launch() }
+
+        var sentHead = false
+        while !pending.isEmpty, !isClosed {
+            let part = pending.removeFirst()
+            if next <= span.upperBound { launch() }
+            let data: Data
+            do {
+                data = try await part.task.value
+            } catch {
+                if !sentHead {
+                    // Nothing sent yet: tell the player the cloud refused (expired link, quota…).
+                    var refusal = ProxyResponse.head(status: 502, contentLength: 0)
+                    if let refused = error as? UpstreamRefused {
+                        refusal = refusal.replacingOccurrences(of: "\r\n\r\n", with: "\r\nX-Upstream-Status: \(refused.status)\r\n\r\n")
+                    } else if let mega = error as? MegaError, mega.code == -17 {
+                        refusal = refusal.replacingOccurrences(of: "\r\n\r\n", with: "\r\nX-Upstream-Status: 509\r\n\r\n")
+                    }
+                    _ = await send(Data(refusal.utf8))
+                }
+                connection.cancel()
+                return
+            }
+            if !sentHead {
+                guard await send(Data(head.utf8)) else { connection.cancel(); return }
+                sentHead = true
+            }
+            let out = patches.isEmpty ? data : MP4SampleEntryFix.apply(patches, to: data, at: part.start)
+            guard await send(out) else { connection.cancel(); return }
+        }
+        guard !isClosed else { return }
+        let connection = self.connection
+        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private func fetch(_ range: ClosedRange<Int64>) async throws -> Data {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                let plan = try await planner("bytes=\(range.lowerBound)-\(range.upperBound)")
+                guard let request = plan.request else { throw UpstreamRefused(status: 0) }
+                let (data, response) = try await session.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200..<300).contains(status) else { throw UpstreamRefused(status: status) }
+                let out = plan.transform?.process(data) ?? data
+                guard Int64(out.count) == range.upperBound - range.lowerBound + 1 else {
+                    throw UpstreamRefused(status: status)
+                }
+                return out
+            } catch {
+                attempt += 1
+                // Quota and permission refusals won't go away by asking again.
+                if let refused = error as? UpstreamRefused, [401, 403, 404, 509].contains(refused.status) { throw error }
+                if error is CancellationError || attempt >= 3 { throw error }
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 500_000_000)
+            }
+        }
+    }
+
+    private func send(_ data: Data) async -> Bool {
+        guard !isClosed else { return false }
+        return await withCheckedContinuation { continuation in
+            connection.send(content: data, completion: .contentProcessed { error in
+                continuation.resume(returning: error == nil)
+            })
+        }
     }
 }

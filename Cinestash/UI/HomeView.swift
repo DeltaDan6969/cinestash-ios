@@ -43,7 +43,7 @@ struct HomeView: View {
         var result: [LibraryItem] = []
         var seen = Set<String>()
         func add(_ item: LibraryItem) {
-            guard item.backdropPath != nil, seen.insert(item.kind == .movie ? item.key : item.showGroupKey).inserted else { return }
+            guard item.backdropPath != nil, seen.insert(item.kind == .movie ? item.versionGroupKey : item.showGroupKey).inserted else { return }
             result.append(item)
         }
         for p in continueWatching { if let item = byKey[p.key] { add(item) } }
@@ -66,7 +66,7 @@ struct HomeView: View {
 
     /// The best-rated movies in the library (needs TMDB ratings).
     private var topRated: [LibraryItem] {
-        let rated = items.filter { $0.kind == .movie && ($0.rating ?? 0) >= 7 }
+        let rated = items.filter { $0.kind == .movie && ($0.rating ?? 0) >= 7 }.oneVersionEach()
             .sorted { ($0.rating ?? 0) > ($1.rating ?? 0) }
         return rated.count >= 4 ? Array(rated.prefix(20)) : []
     }
@@ -105,7 +105,7 @@ struct HomeView: View {
     }
 
     private var newMovies: [LibraryItem] {
-        let movies = items.filter { $0.kind == .movie }
+        let movies = items.filter { $0.kind == .movie }.oneVersionEach()
         let sorted = sort == .dateAdded ? movies
             : movies.sorted { $0.releaseSortDate > $1.releaseSortDate }
         return Array(sorted.prefix(20))

@@ -54,7 +54,7 @@ struct SearchView: View {
     var body: some View {
         let q = query.trimmingCharacters(in: .whitespaces)
         let watch = WatchIndex(progress)
-        let movies = q.isEmpty ? [] : items.filter { $0.kind == .movie && matchesItem($0, title: $0.title) }
+        let movies = q.isEmpty ? [] : items.filter { $0.kind == .movie && matchesItem($0, title: $0.title) }.oneVersionEach()
             .sorted(by: yearRange == nil ? GridSort.title : GridSort.releaseDate)
         let episodes = q.isEmpty ? [] : items.filter { $0.kind == .episode }
         let showHits = episodes.filter { matchesItem($0, title: $0.showTitle ?? $0.title) }
