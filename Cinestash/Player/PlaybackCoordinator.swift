@@ -904,12 +904,6 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         if features.isEmpty, let seen, seen != "SDR" { features = [seen] }
         guard !features.isEmpty else { return }
         let video = features.first { $0.hasPrefix("Dolby Vision") || $0.hasPrefix("HDR") || $0 == "HLG" }
-        let icon: String
-        switch video {
-        case let v? where v.hasPrefix("Dolby Vision"): icon = "sparkles.tv"
-        case _?: icon = "sun.max.fill"
-        default: icon = "hifispeaker.2.fill"
-        }
 
         var notes: [String] = []
         for feature in formatBadge {
@@ -938,21 +932,17 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
 
         let title = UILabel()
         title.text = features.joined(separator: "  ·  ")
-        title.font = .preferredFont(forTextStyle: .title3).withWeight(.bold)
-        title.textColor = .white
-        title.textAlignment = .center
-        title.numberOfLines = 0
-        let symbol = UIImageView(image: UIImage(systemName: icon))
-        symbol.tintColor = video == nil ? .white : .systemYellow
-        symbol.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .title3, scale: .large)
-        symbol.setContentHuggingPriority(.required, for: .horizontal)
-        let header = UIStackView(arrangedSubviews: [symbol, title])
-        header.spacing = 10
-        header.alignment = .center
+        // The badges (Dolby Vision, HDR10…), drawn in SwiftUI.
+        let badges = UIHostingController(rootView: FormatBadgeRow(features: features))
+        badges.view.backgroundColor = .clear
+        badges.sizingOptions = .intrinsicContentSize
+        let header = badges.view!
+        header.setContentHuggingPriority(.required, for: .horizontal)
+        header.setContentCompressionResistancePriority(.required, for: .horizontal)
         let stack = UIStackView(arrangedSubviews: [header])
         stack.axis = .vertical
         stack.alignment = .center
-        stack.spacing = 4
+        stack.spacing = 8
         if !notes.isEmpty {
             let detail = UILabel()
             detail.text = notes.joined(separator: "\n")
