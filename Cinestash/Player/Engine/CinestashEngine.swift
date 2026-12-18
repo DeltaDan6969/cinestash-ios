@@ -58,6 +58,9 @@ final class CinestashEngine {
     private var observers: [NSObjectProtocol] = []
     /// Set once the first picture has been shown, so a later decoder failure can try plain HDR10.
     private var triedPlainHEVC = false
+    private var inBackground = false
+    private var resumeAt: Double?
+    private var lastRecovery: Date?
     private var bufferingSince: Date?
     private var startedAt = Date()
 
@@ -175,10 +178,24 @@ final class CinestashEngine {
     func update() {
         guard state != .failed else { return }
         if videoRenderer.status == .failed {
+            // iOS stops the decoder when the app is in the background or another app takes
+            // the video hardware: not a real failure, so pick up where we were once back.
+            let code = (videoRenderer.error as NSError?)?.code
+            if inBackground { return }
+            if code == AVError.Code.operationInterrupted.rawValue || code == AVError.Code.mediaServicesWereReset.rawValue {
+                recoverFromInterruption()
+                return
+            }
             handleDecoderFailure(videoRenderer.error)
             return
         }
         if audioRenderer.status == .failed {
+            let code = (audioRenderer.error as NSError?)?.code
+            if inBackground { return }
+            if code == AVError.Code.operationInterrupted.rawValue || code == AVError.Code.mediaServicesWereReset.rawValue {
+                recoverFromInterruption()
+                return
+            }
             // Carry on without sound rather than stop the picture.
             errorText = "Sound stopped: \(audioRenderer.error?.localizedDescription ?? "unknown error")"
         }
@@ -296,13 +313,32 @@ final class CinestashEngine {
     }
 
     private func enteredBackground() {
+        inBackground = true
+        resumeAt = currentTime
         if wantsToPlay { synchronizer.rate = 0 }
+        log.add(String(format: "App in background at %.1f s", resumeAt ?? 0))
     }
 
     private func becameActive() {
+        guard inBackground else { return }
+        inBackground = false
         // The decoder is torn down while the app is away; start it again where we were.
-        if videoRenderer.requiresFlushToResumeDecoding || state == .playing || state == .buffering {
-            restart(at: currentTime)
+        if videoRenderer.status == .failed || videoRenderer.requiresFlushToResumeDecoding
+            || state == .playing || state == .buffering {
+            recoverFromInterruption()
         }
+    }
+
+    /// Restarts the decoders at the last good position after iOS interrupted them.
+    private func recoverFromInterruption() {
+        guard state != .failed && state != .ended else { return }
+        if let last = lastRecovery, Date().timeIntervalSince(last) < 2 { return }
+        lastRecovery = Date()
+        let at = resumeAt ?? currentTime
+        resumeAt = nil
+        let detail = (videoRenderer.error as NSError?).map { "\($0.localizedDescription) (\($0.code))" } ?? "app back on screen"
+        log.add(String(format: "Restarting decoders at %.1f s: %@", at, detail))
+        errorText = nil
+        restart(at: at)
     }
 }
