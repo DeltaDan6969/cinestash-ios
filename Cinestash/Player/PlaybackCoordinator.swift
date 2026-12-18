@@ -282,9 +282,9 @@ final class PlaybackCoordinator: ObservableObject {
     /// For MKV files with Dolby Vision, HDR or Dolby Atmos: repackages the file on the fly
     /// so Apple's player (which has Dolby's decoders) can play it. Nil means use VLC.
     /// Returns the repackaged stream, or (for MKVs) why VLC is used instead.
-    /// Opens an MKV in Cinestash's own player; nil when it's off or can't play this file.
+    /// Opens an MKV, MP4 or MOV in Cinestash's own player; nil when it's off or can't play this file.
     private func cinestashEngine(for item: PlayableItem, url: URL) async -> CinestashEngine? {
-        guard VideoFormats.ext(item.file.name) == "mkv", enginePreference == .automatic,
+        guard ["mkv", "mp4", "m4v", "mov"].contains(VideoFormats.ext(item.file.name)), enginePreference == .automatic,
               UserDefaults.standard.object(forKey: SettingsKeys.cinestashPlayer) as? Bool ?? true else { return nil }
         let key = item.progressKey
         do {

@@ -31,8 +31,14 @@ struct EngineAudio: @unchecked Sendable {
 /// Everything decided when a file is opened.
 struct EngineSetup: @unchecked Sendable {
     struct Chunk {
-        let byteRange: Range<Int64>
+        /// Byte ranges to read: one for MKV; one or more for MP4 (where tracks may be apart).
+        let ranges: [Range<Int64>]
         let startNs: Int64
+        /// MP4 only: the samples inside `ranges`, in file order.
+        var samples: [MP4Sample]? = nil
+
+        var byteRange: Range<Int64> { ranges[0] }
+        var byteCount: Int64 { ranges.reduce(0) { $0 + $1.upperBound - $1.lowerBound } }
     }
 
     let source: RemuxByteSource
@@ -42,13 +48,28 @@ struct EngineSetup: @unchecked Sendable {
     let initialAudio: EngineAudio?
     let chunks: [Chunk]
     let features: [String]
+    /// MP4 only: each track's first sample (audio set-up reads the first frame).
+    var firstSamples: [UInt64: MP4Sample] = [:]
 
     static let videoCodecs: Set<String> = ["V_MPEGH/ISO/HEVC", "V_MPEG4/ISO/AVC", "V_AV1"]
 
     static func make(source: RemuxByteSource, cacheKey: String, log: EngineLog) async throws -> EngineSetup {
-        let cached = RemuxCache.load(cacheKey, size: source.size)
+        let head = try await source.read(0 ..< min(source.size, 16))
+        var mp4Tracks: [MP4Track]?
+        var mp4Duration: Int64 = 0
+        if MP4Reader.looksLikeMP4(head) {
+            let began = Date()
+            let movie = try await MP4Reader.read(source)
+            mp4Tracks = movie.tracks
+            mp4Duration = movie.durationNs
+            log.add(String(format: "MP4: read sample tables in %.2f s (%ld samples)", Date().timeIntervalSince(began),
+                           movie.tracks.reduce(0) { $0 + $1.samples.count }))
+        }
+        let cached = mp4Tracks == nil ? RemuxCache.load(cacheKey, size: source.size) : nil
         let header: MKVHeader
-        if let cached {
+        if let mp4Tracks {
+            header = mp4Header(mp4Tracks, durationNs: mp4Duration)
+        } else if let cached {
             header = cached.header
             log.add("Track list and index from cache")
         } else {
@@ -68,8 +89,10 @@ struct EngineSetup: @unchecked Sendable {
         }
         guard !videoTrack.hasContentEncoding else { throw RemuxError.unsupported("compressed video track") }
 
-        let chunks = makeChunks(header)
+        let chunks = mp4Tracks.map { makeMP4Chunks($0, videoTrack: videoTrack.number) } ?? makeChunks(header)
         guard !chunks.isEmpty else { throw RemuxError.unsupported("empty seek index") }
+        var firstSamples: [UInt64: MP4Sample] = [:]
+        for t in mp4Tracks ?? [] { if let first = t.samples.first { firstSamples[t.id] = first } }
 
         let allAudio = header.tracks.filter { $0.kind == .audio && $0.isEnabled }
         let playable = allAudio.filter { audioRank($0) != nil }
@@ -96,7 +119,24 @@ struct EngineSetup: @unchecked Sendable {
         }
         var firstAudio = chosen.flatMap { entry.firstAudio[String($0.number)] }
         var rpuProfile = isHEVC ? entry.rpuProfile : 0
-        for chunk in chunks.prefix(3) where (chosen != nil && firstAudio == nil) || rpuProfile == nil {
+        if let mp4Tracks {
+            if let chosen, let first = firstSamples[chosen.number] {
+                firstAudio = try await source.read(first.offset ..< first.offset + Int64(first.size))
+            }
+            if isHEVC, let samples = mp4Tracks.first(where: { $0.id == videoTrack.number })?.samples.prefix(8), !samples.isEmpty {
+                let start = samples.map(\.offset).min()!
+                let end = samples.map { $0.offset + Int64($0.size) }.max()!
+                if end - start < 64 << 20 {
+                    let data = try await source.read(start ..< end)
+                    rpuProfile = samples.lazy.compactMap { s -> Int? in
+                        let from = Int(s.offset - start)
+                        return DolbyVisionRPU.profile(inSample: data.subdata(in: from ..< from + Int(s.size)), lengthSize: lengthSize)
+                    }.first ?? 0
+                }
+            }
+            rpuProfile = rpuProfile ?? 0
+        }
+        for chunk in chunks.prefix(3) where mp4Tracks == nil && ((chosen != nil && firstAudio == nil) || rpuProfile == nil) {
             let range = chunk.byteRange.lowerBound ..< min(chunk.byteRange.upperBound, chunk.byteRange.lowerBound + (4 << 20))
             let began = Date()
             let data = try await source.read(range)
@@ -121,7 +161,7 @@ struct EngineSetup: @unchecked Sendable {
             if let firstAudio { entry.firstAudio[String(chosen.number)] = firstAudio }
         }
         if isHEVC { entry.rpuProfile = rpuProfile }
-        RemuxCache.save(entry, key: cacheKey, size: source.size)
+        if mp4Tracks == nil { RemuxCache.save(entry, key: cacheKey, size: source.size) }
 
         let (video, features) = try makeVideo(videoTrack, lengthSize: lengthSize, rpuProfile: rpuProfile ?? 0)
         let dv = videoTrack.dolbyVision.flatMap { FragmentedMP4.dolbyVisionInfo($0.record) }
@@ -138,13 +178,15 @@ struct EngineSetup: @unchecked Sendable {
         log.add("\(chunks.count) parts of about 4 s; " + String(format: "average %.0f Mbit/s",
                 Double(source.size) * 8 / max(1, Double(header.durationNs) / 1e9) / 1e6))
         return EngineSetup(source: source, header: header, video: video, playableAudio: playable,
-                           initialAudio: initialAudio, chunks: chunks, features: features)
+                           initialAudio: initialAudio, chunks: chunks, features: features, firstSamples: firstSamples)
     }
 
     /// Sets up another audio track (picked in the player).
     func audioSetup(for track: MKVTrack) async -> EngineAudio? {
         var firstFrame: Data?
-        if track.codecID == "A_EAC3" || track.codecID == "A_AC3" {
+        if let first = firstSamples[track.number] {
+            firstFrame = try? await source.read(first.offset ..< first.offset + Int64(first.size))
+        } else if track.codecID == "A_EAC3" || track.codecID == "A_AC3" {
             for chunk in chunks.prefix(3) where firstFrame == nil {
                 let range = chunk.byteRange.lowerBound ..< min(chunk.byteRange.upperBound, chunk.byteRange.lowerBound + (4 << 20))
                 guard let data = try? await source.read(range) else { return nil }
@@ -298,6 +340,104 @@ struct EngineSetup: @unchecked Sendable {
         return EngineAudio(track: track, config: config, format: description)
     }
 
+    // MARK: MP4
+
+    /// The MP4's tracks described the way the MKV reader describes them.
+    private static func mp4Header(_ tracks: [MP4Track], durationNs: Int64) -> MKVHeader {
+        var header = MKVHeader()
+        header.timestampScale = 1
+        header.durationNs = durationNs
+        for t in tracks where !t.samples.isEmpty && (t.handler == "vide" || t.handler == "soun") {
+            var m = MKVTrack()
+            m.number = t.id
+            m.language = t.language
+            m.name = t.name
+            m.defaultDurationNs = UInt64(max(0, t.defaultDurationNs))
+            if t.handler == "vide" {
+                m.kind = .video
+                m.width = t.width
+                m.height = t.height
+                switch t.entryType {
+                case "hvc1", "hev1", "dvh1", "dvhe":
+                    m.codecID = "V_MPEGH/ISO/HEVC"
+                    m.codecPrivate = t.entryBoxes["hvcC"] ?? []
+                case "avc1", "avc3":
+                    m.codecID = "V_MPEG4/ISO/AVC"
+                    m.codecPrivate = t.entryBoxes["avcC"] ?? []
+                case "av01":
+                    m.codecID = "V_AV1"
+                    m.codecPrivate = t.entryBoxes["av1C"] ?? []
+                default:
+                    m.codecID = "V_MP4/" + t.entryType
+                }
+                if let record = t.entryBoxes["dvvC"] ?? t.entryBoxes["dvcC"] ?? t.entryBoxes["dvwC"], record.count >= 5 {
+                    let type = t.entryBoxes["dvvC"] != nil ? "dvvC" : t.entryBoxes["dvcC"] != nil ? "dvcC" : "dvwC"
+                    m.dolbyVision = DolbyVisionConfig(boxType: type, record: record)
+                }
+                // colr "nclx"/"nclc": primaries, transfer, matrix.
+                if let colr = t.entryBoxes["colr"], colr.count >= 10 {
+                    let kind = String(decoding: colr[0 ..< 4], as: UTF8.self)
+                    if kind == "nclx" || kind == "nclc" { m.transfer = UInt64(MP4Reader.be16(colr, 6)) }
+                }
+            } else {
+                m.kind = .audio
+                m.channels = max(1, t.channels)
+                m.sampleRate = t.sampleRate
+                switch t.entryType {
+                case "ec-3": m.codecID = "A_EAC3"
+                case "ac-3": m.codecID = "A_AC3"
+                case "mp4a":
+                    m.codecID = "A_AAC"
+                    m.codecPrivate = t.entryBoxes["esds"].flatMap { MP4Reader.audioSpecificConfig(esds: $0) } ?? []
+                default: m.codecID = "A_MP4/" + t.entryType
+                }
+            }
+            header.tracks.append(m)
+        }
+        return header
+    }
+
+    /// Splits an MP4 into reads of about four seconds, each starting at a video keyframe.
+    private static func makeMP4Chunks(_ tracks: [MP4Track], videoTrack: UInt64) -> [Chunk] {
+        guard let video = tracks.first(where: { $0.id == videoTrack })?.samples, !video.isEmpty else { return [] }
+        var starts = [0]
+        var chunkStart = video[0].ptsNs
+        for i in 1 ..< max(1, video.count) where video[i].keyframe && video[i].ptsNs - chunkStart >= 4_000_000_000 {
+            starts.append(i)
+            chunkStart = video[i].ptsNs
+        }
+        let boundaries = starts.map { video[$0].ptsNs }
+        var buckets = [[MP4Sample]](repeating: [], count: starts.count)
+        for (c, start) in starts.enumerated() {
+            let end = c + 1 < starts.count ? starts[c + 1] : video.count
+            buckets[c].append(contentsOf: video[start ..< end])
+        }
+        for track in tracks where track.id != videoTrack && track.handler == "soun" {
+            var c = 0
+            for sample in track.samples {
+                while c + 1 < boundaries.count && sample.ptsNs >= boundaries[c + 1] { c += 1 }
+                buckets[c].append(sample)
+            }
+        }
+        var chunks: [Chunk] = []
+        for (c, bucket) in buckets.enumerated() {
+            let sorted = bucket.sorted { $0.offset < $1.offset }
+            // Neighbouring samples are read together; tracks stored far apart get their own reads.
+            var ranges: [Range<Int64>] = []
+            for s in sorted {
+                let end = s.offset + Int64(s.size)
+                if let last = ranges.last, s.offset >= last.lowerBound, s.offset - last.upperBound < 1 << 20 {
+                    ranges[ranges.count - 1] = last.lowerBound ..< max(last.upperBound, end)
+                } else {
+                    ranges.append(s.offset ..< end)
+                }
+            }
+            guard !ranges.isEmpty else { continue }
+            chunks.append(Chunk(ranges: ranges, startNs: c == 0 ? min(0, boundaries[0]) : boundaries[c], samples: sorted))
+        }
+        return chunks
+    }
+
     // MARK: Chunks
 
     /// Groups the seek index into reads of about four seconds.
@@ -310,7 +450,7 @@ struct EngineSetup: @unchecked Sendable {
             while j < cues.count && Double(cues[j].timeNs - cues[i].timeNs) / 1e9 < 4 { j += 1 }
             let end = j < cues.count ? cues[j].clusterPosition : header.clustersEnd
             if end > cues[i].clusterPosition {
-                chunks.append(Chunk(byteRange: cues[i].clusterPosition ..< end, startNs: cues[i].timeNs))
+                chunks.append(Chunk(ranges: [cues[i].clusterPosition ..< end], startNs: cues[i].timeNs))
             }
             i = j
         }
