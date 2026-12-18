@@ -79,6 +79,15 @@ final class CinestashEngine {
     private(set) lazy var thumbnails: ThumbnailMaker? = ThumbnailMaker(setup: setup)
     /// Set while Picture in Picture is showing: playback carries on with the app in the background.
     var keepsPlayingInBackground = false
+    /// Night mode: the sound is decoded here so it can be evened out (Atmos plays as its 5.1/7.1 mix).
+    private(set) var nightMode = false
+    /// Sound shifted against the picture, in seconds (positive: later).
+    private(set) var audioDelay: Double = 0
+    /// Seconds of video queued before playing starts: short after a start or seek, longer after
+    /// running out mid-film (so a slow connection doesn't stop and start every few seconds).
+    private var neededAhead = 1.2
+    private var stalls = 0
+    private var didStart = false
 
     private init(setup: EngineSetup, log: EngineLog) {
         self.setup = setup
@@ -137,10 +146,65 @@ final class CinestashEngine {
 
     func start(at seconds: Double) {
         startedAt = Date()
+        didStart = true
         log.add(String(format: "Start at %.1f s", seconds))
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        restart(at: max(0, min(seconds, max(0, duration - 5))))
+        let at = max(0, min(seconds, max(0, duration - 5)))
+        guard nightMode, let track = audioSetup?.track else {
+            restart(at: at)
+            return
+        }
+        // Night mode was on from the start: switch to decoded sound first.
+        synchronizer.setRate(0, time: CMTime(seconds: at, preferredTimescale: 90_000))
+        Task {
+            await useAudio(track)
+            restart(at: at)
+        }
+    }
+
+    /// Turns night mode on or off (before or during playback).
+    func setNightMode(_ on: Bool) {
+        guard on != nightMode else { return }
+        nightMode = on
+        feeder.setNightMode(on)
+        log.add("Night mode " + (on ? "on" : "off"))
+        guard didStart, let track = audioSetup?.track else { return }
+        let time = currentTime
+        Task {
+            await useAudio(track)
+            restart(at: time)
+        }
+    }
+
+    /// Moves the sound later (positive) or earlier than the picture.
+    func setAudioDelay(_ seconds: Double) {
+        guard seconds != audioDelay else { return }
+        audioDelay = seconds
+        feeder.setAudioOffset(ns: Int64(seconds * 1e9))
+        log.add(String(format: "Audio delay %+.2f s", seconds))
+        if didStart { restart(at: currentTime) }
+    }
+
+    /// Sets up `track`'s sound, decoded here when night mode needs it.
+    private func useAudio(_ track: MKVTrack) async {
+        guard let original = setup.playableAudio.first(where: { $0.number == track.number }) else { return }
+        var chosen = original
+        if nightMode, !SoftAudioDecoder.canDecode(original) {
+            var decoded = original
+            switch original.codecID {
+            case "A_EAC3": decoded.codecID = "FF/eac3"
+            case "A_AC3": decoded.codecID = "FF/ac3"
+            case let id where id.hasPrefix("A_AAC"): decoded.codecID = "FF/aac"
+            default: break
+            }
+            if SoftAudioDecoder.canDecode(decoded) { chosen = decoded }
+        }
+        var made = await setup.audioSetup(for: chosen)
+        if made == nil, chosen.codecID != original.codecID { made = await setup.audioSetup(for: original) }
+        guard let audio = made else { return }
+        audioSetup = audio
+        feeder.configure(video: videoRenderer, audio: audioRenderer, audioSetup: audio, synchronizer: synchronizer)
     }
 
     var currentTime: Double {
@@ -179,10 +243,8 @@ final class CinestashEngine {
               let track = setup.playableAudio.first(where: { $0.number == number }) else { return }
         let time = currentTime
         Task {
-            guard let audio = await setup.audioSetup(for: track) else { return }
-            self.audioSetup = audio
-            self.feeder.configure(video: self.videoRenderer, audio: self.audioRenderer, audioSetup: audio,
-                                  synchronizer: self.synchronizer)
+            await self.useAudio(track)
+            guard self.audioSetup?.track.number == number else { return }
             self.restart(at: time)
         }
     }
@@ -271,9 +333,13 @@ final class CinestashEngine {
             } else if !status.finished && ahead < 0.25 {
                 state = .buffering
                 synchronizer.rate = 0
+                // Ran dry mid-film: wait for a bigger cushion next time, more after each stall.
+                stalls += 1
+                neededAhead = min(8, 2.5 + 1.5 * Double(stalls - 1))
+                log.add(String(format: "Ran out of data (stall %ld); waiting for %.1f s", stalls, neededAhead))
             }
         case .buffering:
-            if status.finished || ahead >= 2.5 || (status.rendererFull != nil && ahead > 0.2) {
+            if status.finished || ahead >= neededAhead || (status.rendererFull != nil && ahead > 0.2) {
                 state = wantsToPlay ? .playing : .paused
                 synchronizer.rate = wantsToPlay ? rate : 0
             }
@@ -356,6 +422,8 @@ final class CinestashEngine {
     // MARK: Internals
 
     private func restart(at seconds: Double) {
+        // A start or a seek only needs a short cushion (the read-ahead carries on meanwhile).
+        neededAhead = stalls > 2 ? 2.5 : 1.2
         feeder.stop()
         videoRenderer.flush()
         audioRenderer.flush()

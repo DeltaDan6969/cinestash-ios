@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.hdrFullBrightness) private var hdrFullBrightness = true
     @AppStorage(SettingsKeys.cinestashPlayer) private var cinestashPlayer = true
     @AppStorage(SettingsKeys.playerDebugInfo) private var playerDebugInfo = false
+    @AppStorage(SettingsKeys.nightMode) private var nightMode = false
     @State private var showPlaybackInfo = false
     @AppStorage(SettingsKeys.skipIntroSeconds) private var skipIntro = 85.0
     @AppStorage(SettingsKeys.openSubtitlesKey) private var openSubtitlesKey = ""
@@ -84,6 +85,13 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Show Playback Details")
                             Text("Shows what Cinestash Player is doing while it loads and plays, to help fix problems.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    Toggle(isOn: $nightMode) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Night Mode")
+                            Text("Quiet parts louder, loud parts quieter and dialogue clearer, for watching at low volume. Atmos plays as its surround mix while it's on.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }

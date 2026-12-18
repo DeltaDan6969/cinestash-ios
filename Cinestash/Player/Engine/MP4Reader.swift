@@ -45,11 +45,19 @@ enum MP4Reader {
         return ["ftyp", "moov", "free", "wide", "mdat", "skip"].contains(type)
     }
 
-    static func read(_ source: RemuxByteSource) async throws
+    static func read(_ source: RemuxByteSource, cacheKey: String? = nil) async throws
         -> (durationNs: Int64, tracks: [MP4Track], chapters: [MKVChapter], chapterSamples: [MP4Sample]) {
-        guard let (start, size) = try await findMoov(source) else { throw RemuxError.malformed("no movie header (moov)") }
-        guard size <= 96 << 20 else { throw RemuxError.unsupported("movie header too big") }
-        let moov = [UInt8](try await source.read(start ..< start + size))
+        let moov: [UInt8]
+        if let cacheKey, let cached = MoovCache.load(cacheKey, size: source.size) {
+            moov = [UInt8](cached)
+        } else {
+            guard let (start, size) = try await findMoov(source) else { throw RemuxError.malformed("no movie header (moov)") }
+            guard size <= 96 << 20 else { throw RemuxError.unsupported("movie header too big") }
+            let data = try await source.read(start ..< start + size)
+            // Big files have big headers (tens of MB for a long 4K film): keep them for next time.
+            if let cacheKey, size >= 1 << 20 { MoovCache.save(data, key: cacheKey, size: source.size) }
+            moov = [UInt8](data)
+        }
         var movieTimescale: UInt32 = 1000
         var movieDuration: UInt64 = 0
         var tracks: [MP4Track] = []
@@ -430,5 +438,50 @@ enum MP4Reader {
             p = d.end
         }
         return nil
+    }
+}
+
+/// Movie headers of large MP4 files, kept on disk so opening (or resuming) them again skips
+/// downloading the header. Oldest are removed past 400 MB.
+enum MoovCache {
+    private static let limit: Int64 = 400 << 20
+
+    private static var folder: URL {
+        let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Moov", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private static func file(_ key: String, size: Int64) -> URL {
+        let safe = "\(key)-\(size)".map { $0.isLetter || $0.isNumber ? $0 : "_" }
+        return folder.appendingPathComponent(String(String(safe).suffix(120)) + ".moov")
+    }
+
+    static func load(_ key: String, size: Int64) -> Data? {
+        let url = file(key, size: size)
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count >= 8 else { return nil }
+        // Mark as recently used.
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return data
+    }
+
+    static func save(_ data: Data, key: String, size: Int64) {
+        try? data.write(to: file(key, size: size), options: .atomic)
+        trim()
+    }
+
+    private static func trim() {
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys) else { return }
+        var entries = files.compactMap { url -> (URL, Int64, Date)? in
+            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
+            return (url, Int64(values.fileSize ?? 0), values.contentModificationDate ?? .distantPast)
+        }
+        var total = entries.reduce(Int64(0)) { $0 + $1.1 }
+        entries.sort { $0.2 < $1.2 }
+        for entry in entries where total > limit {
+            try? FileManager.default.removeItem(at: entry.0)
+            total -= entry.1
+        }
     }
 }

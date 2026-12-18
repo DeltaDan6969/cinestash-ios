@@ -107,7 +107,7 @@ struct EngineSetup: @unchecked Sendable {
         var chapterSamples: [MP4Sample] = []
         if MP4Reader.looksLikeMP4(head) {
             let began = Date()
-            let movie = try await MP4Reader.read(source)
+            let movie = try await MP4Reader.read(source, cacheKey: cacheKey)
             mp4Tracks = movie.tracks
             mp4Duration = movie.durationNs
             mp4Chapters = movie.chapters

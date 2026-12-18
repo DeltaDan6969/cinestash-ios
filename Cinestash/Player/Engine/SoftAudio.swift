@@ -351,3 +351,70 @@ final class SoftAudioDecoder: @unchecked Sendable {
         }
     }
 }
+
+/// Night mode for decoded sound: dialogue (the centre channel) lifted, the bass channel turned
+/// down, and a compressor that brings quiet parts up and loud ones down, so a film can be
+/// watched at low volume without reaching for the remote.
+final class NightProcessor: @unchecked Sendable {
+    private var envelope: Float = 0
+    private var gain: Float = 1
+    private static let thresholdDB: Float = -30
+    private static let ratio: Float = 3
+    private static let makeupDB: Float = 9
+    private static let ceiling: Float = 0.95
+
+    func process(_ out: SoftAudioDecoder.Output) -> SoftAudioDecoder.Output {
+        let channels = out.channels
+        guard channels > 0, out.frames > 0 else { return out }
+        // Per-channel weights from the speaker each channel feeds.
+        var weights = [Float](repeating: 1, count: channels)
+        let fallback: [UInt64] = channels == 6 ? [0x1, 0x2, 0x4, 0x8, 0x10, 0x20] : channels == 8
+            ? [0x1, 0x2, 0x4, 0x8, 0x10, 0x20, 0x200, 0x400] : []
+        var bit: UInt64 = 1
+        for index in 0 ..< channels {
+            var speaker: UInt64 = 0
+            if out.mask != 0 && out.mask.nonzeroBitCount == channels {
+                while out.mask & bit == 0 { bit <<= 1 }
+                speaker = bit
+                bit <<= 1
+            } else if index < fallback.count {
+                speaker = fallback[index]
+            }
+            if speaker == 0x4 { weights[index] = 1.41 }     // centre: dialogue, +3 dB
+            if speaker == 0x8 { weights[index] = 0.5 }      // LFE: -6 dB
+        }
+        let rate = Float(max(1, out.sampleRate))
+        let attack = expf(-1 / (0.005 * rate))
+        let release = expf(-1 / (0.3 * rate))
+        let smoothing = expf(-1 / (0.002 * rate))
+        let makeup = powf(10, Self.makeupDB / 20)
+        var samples = [Float](repeating: 0, count: out.frames * channels)
+        out.pcm.withUnsafeBytes { raw in
+            let input = raw.bindMemory(to: Float.self)
+            let count = min(input.count, samples.count)
+            for i in 0 ..< count { samples[i] = input[i] * weights[i % channels] }
+        }
+        var env = envelope
+        var g = gain
+        for frame in 0 ..< out.frames {
+            let base = frame * channels
+            var peak: Float = 0
+            for c in 0 ..< channels { peak = max(peak, abs(samples[base + c])) }
+            env = peak > env ? attack * env + (1 - attack) * peak : release * env + (1 - release) * peak
+            let level = 20 * log10f(max(env, 1e-6))
+            let over = level - Self.thresholdDB
+            var target = makeup * (over > 0 ? powf(10, -over * (1 - 1 / Self.ratio) / 20) : 1)
+            // Never push the loudest part past the ceiling.
+            if env * target > Self.ceiling { target = Self.ceiling / max(env, 1e-6) }
+            g = smoothing * g + (1 - smoothing) * target
+            for c in 0 ..< channels {
+                let v = samples[base + c] * g
+                samples[base + c] = max(-1, min(1, v))
+            }
+        }
+        envelope = env
+        gain = g
+        let pcm = samples.withUnsafeBufferPointer { Data(buffer: $0) }
+        return SoftAudioDecoder.Output(pcm: pcm, frames: out.frames, channels: channels, sampleRate: out.sampleRate, mask: out.mask)
+    }
+}

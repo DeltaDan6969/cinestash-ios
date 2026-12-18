@@ -53,6 +53,9 @@ final class VLCPlayerModel: ObservableObject {
     @Published var isScrubbing = false
     @Published var rate: Float = 1
     @Published var subtitleDelay: Double = 0  // seconds
+    /// Sound against the picture, in seconds (positive: later).
+    @Published var audioDelay: Double = 0
+    @Published var nightMode = UserDefaults.standard.bool(forKey: SettingsKeys.nightMode)
     @Published var subtitleSize = UserDefaults.standard.object(forKey: SettingsKeys.subtitleScale) as? Int ?? 16
     @Published var fillScreen = false
     @Published var sleepTimer: SleepTimer = .off
@@ -498,6 +501,28 @@ final class VLCPlayerModel: ObservableObject {
         subtitleDelay = 0
         if engine == nil { vlc { $0.currentVideoSubTitleDelay = 0 } }
     }
+    func shiftAudio(by seconds: Double) {
+        audioDelay = max(-5, min(5, (audioDelay + seconds).rounded(toPlaces: 2)))
+        applyAudioDelay()
+    }
+    func resetAudioDelay() {
+        audioDelay = 0
+        applyAudioDelay()
+    }
+    private func applyAudioDelay() {
+        let delay = audioDelay
+        if let engine {
+            engine.setAudioDelay(delay)
+        } else {
+            vlc { $0.currentAudioPlaybackDelay = Int(delay * 1_000_000) }
+        }
+    }
+    /// Night mode (Cinestash Player): remembered for next time.
+    func setNightMode(_ on: Bool) {
+        nightMode = on
+        UserDefaults.standard.set(on, forKey: SettingsKeys.nightMode)
+        engine?.setNightMode(on)
+    }
     func setSubtitleSize(_ value: Int) {
         subtitleSize = value
         UserDefaults.standard.set(value, forKey: SettingsKeys.subtitleScale)
@@ -635,6 +660,7 @@ extension VLCPlayerModel {
         pip.onPossibleChanged = { [weak self] possible in self?.pipPossible = possible }
         self.pip = pip
         setUpNowPlaying()
+        if nightMode { engine.setNightMode(true) }
 
         engine.start(at: start)
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -816,6 +842,7 @@ struct VLCPlayerScreen: View {
     @State private var hideTask: Task<Void, Never>?
     @State private var showOnlineSubtitles = false
     @State private var showSubtitleTiming = false
+    @State private var showAudioSync = false
     /// Brief on-screen feedback for gestures ("+10s", volume, brightness).
     @State private var hud: (symbol: String, text: String)?
     @State private var hudTask: Task<Void, Never>?
@@ -996,6 +1023,9 @@ struct VLCPlayerScreen: View {
         }
         .sheet(isPresented: $showSubtitleTiming) {
             SubtitleTimingView(model: model).presentationDetents([.height(220)])
+        }
+        .sheet(isPresented: $showAudioSync) {
+            AudioSyncView(model: model).presentationDetents([.height(220)])
         }
     }
 
@@ -1200,13 +1230,22 @@ struct VLCPlayerScreen: View {
     private var trackMenus: some View {
         HStack(spacing: 20) {
             Menu {
-                ForEach(model.audioTracks) { track in
-                    Button { model.selectAudio(track) } label: {
-                        if track.id == model.currentAudio { Label(track.name, systemImage: "checkmark") } else { Text(track.name) }
+                Section {
+                    ForEach(model.audioTracks) { track in
+                        Button { model.selectAudio(track) } label: {
+                            if track.id == model.currentAudio { Label(track.name, systemImage: "checkmark") } else { Text(track.name) }
+                        }
                     }
                 }
+                Section {
+                    if model.engine != nil {
+                        Toggle(isOn: Binding(get: { model.nightMode }, set: { model.setNightMode($0) })) {
+                            Label("Night Mode", systemImage: "moon.stars")
+                        }
+                    }
+                    Button("Audio Sync…", systemImage: "waveform.path") { showAudioSync = true }
+                }
             } label: { Image(systemName: "speaker.wave.2.fill") }
-            .disabled(model.audioTracks.count < 2)
 
             Menu {
                 Section {
@@ -1314,6 +1353,30 @@ struct SubtitleTimingView: View {
             }
             .buttonStyle(.bordered)
             Text("Positive shows subtitles later.").font(.caption).foregroundStyle(.secondary)
+        }
+        .padding()
+    }
+}
+
+/// Moves the sound earlier or later when it doesn't match the picture.
+struct AudioSyncView: View {
+    @ObservedObject var model: VLCPlayerModel
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Text("Audio Sync").font(.headline)
+            Text(model.audioDelay == 0 ? "In sync" : String(format: "%+.2f s", model.audioDelay))
+                .font(.title2.monospacedDigit().bold())
+            HStack(spacing: 14) {
+                Button("−0.1s") { model.shiftAudio(by: -0.1) }
+                Button("−0.02s") { model.shiftAudio(by: -0.02) }
+                Button("Reset") { model.resetAudioDelay() }
+                Button("+0.02s") { model.shiftAudio(by: 0.02) }
+                Button("+0.1s") { model.shiftAudio(by: 0.1) }
+            }
+            .buttonStyle(.bordered)
+            Text("Positive plays the sound later. Use it when voices come before lips move.")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .padding()
     }
