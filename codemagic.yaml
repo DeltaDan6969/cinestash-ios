@@ -111,6 +111,15 @@ workflows:
           done
           echo "Build number set to $NEW_BUILD_NUMBER"
 
+      - name: Build TrueHD and DTS decoders (FFAudio.framework)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # FFmpeg's audio decoders only (LGPL); a few minutes. If this fails the app still builds,
+          # just without TrueHD/DTS in Cinestash Player, so don't stop the build over it.
+          scripts/build-ffaudio.sh || echo "WARNING: FFAudio.framework not built; TrueHD/DTS disabled in this build"
+
       - name: Generate Xcode project
         script: |
           cd "$CM_BUILD_DIR"
