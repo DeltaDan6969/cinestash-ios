@@ -55,6 +55,7 @@ final class CinestashEngine {
     private var observers: [NSObjectProtocol] = []
     /// Set once the first picture has been shown, so a later decoder failure can try plain HDR10.
     private var triedPlainHEVC = false
+    private var bufferingSince: Date?
     private var startedAt = Date()
 
     private init(setup: EngineSetup) {
@@ -181,6 +182,11 @@ final class CinestashEngine {
             return
         }
         let ahead = status.bufferedUntil - now
+        if state == .buffering {
+            if bufferingSince == nil { bufferingSince = Date() }
+        } else {
+            bufferingSince = nil
+        }
         switch state {
         case .playing:
             if status.finished && now >= status.bufferedUntil - 0.05 {
@@ -191,9 +197,16 @@ final class CinestashEngine {
                 synchronizer.rate = 0
             }
         case .buffering:
-            if status.finished || ahead >= 2.5 {
+            if status.finished || ahead >= 2.5 || (status.rendererFull != nil && ahead > 0.2) {
                 state = wantsToPlay ? .playing : .paused
                 synchronizer.rate = wantsToPlay ? rate : 0
+            } else if let since = bufferingSince, Date().timeIntervalSince(since) > 20 {
+                // Never sit on a spinner: hand over to another player, saying what was wrong.
+                state = .failed
+                synchronizer.rate = 0
+                errorText = String(format: "waited 20 s for data: %.1f s ahead, %ld video and %ld audio frames queued, %@",
+                                   ahead, status.videoFrames, status.audioFrames,
+                                   status.rendererFull.map { "\($0) renderer full" } ?? "renderers taking more")
             }
         case .paused, .ended, .failed:
             break
