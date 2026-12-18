@@ -19,6 +19,11 @@ final class EngineFeeder: @unchecked Sendable {
     /// How far ahead of the playhead frames are queued.
     private static let queueAhead = 5.0
 
+    /// How many parts are read ahead: about 12 s, up to 4 parts and roughly 280 MB.
+    private let readAhead: Int
+    /// The part being played from; reads far from it are dropped.
+    private var readIndex = 0
+
     private let setup: EngineSetup
     private let cueStore: SubtitleCueStore
     private let log: EngineLog
@@ -40,6 +45,8 @@ final class EngineFeeder: @unchecked Sendable {
         self.setup = setup
         self.cueStore = cueStore
         self.log = log
+        let average = Double(setup.chunks.reduce(0) { $0 + $1.byteCount }) / Double(max(1, setup.chunks.count))
+        readAhead = max(2, min(4, Int(280e6 / max(1, average))))
     }
 
     var status: Status { lock.withLock { current } }
@@ -148,7 +155,8 @@ final class EngineFeeder: @unchecked Sendable {
             }
             prefetched[index] = task
             // 4K chunks can be 40 MB each: keep only the few around the playhead.
-            for key in prefetched.keys where key < index - 1 || key > index + 3 {
+            let around = readIndex, window = readAhead
+            for key in prefetched.keys where key < around - 1 || key > around + window {
                 prefetched[key]?.cancel()
                 prefetched[key] = nil
             }
@@ -173,11 +181,12 @@ final class EngineFeeder: @unchecked Sendable {
         var newestVideo = Double(target) / 1e9
         var sentVideo = false
         var sentAudio = false
-        log.add("Reading from part \(index) of \(chunks.count)")
+        log.add("Reading from part \(index) of \(chunks.count), \(readAhead) parts ahead")
 
         while index < chunks.count {
             guard isCurrent(gen) else { return }
             let data: Data
+            lock.withLock { readIndex = index }
             do {
                 data = try await chunkData(index)
             } catch {
@@ -185,7 +194,7 @@ final class EngineFeeder: @unchecked Sendable {
                 lock.withLock { current.error = "Couldn't read the file: \(error.localizedDescription)" }
                 return
             }
-            for ahead in 1 ... 2 where index + ahead < chunks.count { prefetch(index + ahead) }
+            for ahead in 1 ... readAhead where index + ahead < chunks.count { prefetch(index + ahead) }
 
             let frames = setup.chunks[index].samples.map { Self.mp4Frames($0, in: data, ranges: setup.chunks[index].ranges, wanted: wanted) }
                 ?? MatroskaReader.frames(in: data, scale: setup.header.timestampScale, tracks: wanted)
