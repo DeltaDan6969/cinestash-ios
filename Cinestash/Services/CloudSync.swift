@@ -21,7 +21,8 @@ final class CloudSync {
     private static let maxBucketBytes = 60_000
 
     var isEnabled: Bool {
-        Store.isProCached && (UserDefaults.standard.object(forKey: SettingsKeys.iCloudSync) as? Bool ?? true)
+        Store.isProCached && ProfileStore.isMain
+            && (UserDefaults.standard.object(forKey: SettingsKeys.iCloudSync) as? Bool ?? true)
     }
     /// Whether this device is signed in to iCloud.
     var isAvailable: Bool { FileManager.default.ubiquityIdentityToken != nil }

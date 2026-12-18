@@ -854,6 +854,7 @@ struct VLCPlayerScreen: View {
         GeometryReader { geo in
             ZStack {
                 Color.black.ignoresSafeArea()
+                keyboardShortcuts
                 VLCDrawable(model: model).ignoresSafeArea()
                     .allowsHitTesting(false)
 
@@ -1070,6 +1071,52 @@ struct VLCPlayerScreen: View {
             .onEnded { _ in dragStart = nil }
     }
 
+    /// iPad keyboard: space plays/pauses, arrows skip and change volume, F fills, [ ] change
+    /// chapter, P starts Picture in Picture, Esc closes. Hold ⌘ to see them listed.
+    private var keyboardShortcuts: some View {
+        ZStack {
+            Button("Play/Pause") {
+                model.togglePlay()
+                flash(model.isPlaying ? "play.fill" : "pause.fill", model.isPlaying ? "Play" : "Paused")
+            }
+            .keyboardShortcut(.space, modifiers: [])
+            Button("Back 10 Seconds") { model.skip(-10); flash("gobackward.10", "−10s") }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+            Button("Forward 10 Seconds") { model.skip(10); flash("goforward.10", "+10s") }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+            Button("Back 1 Minute") { model.skip(-60); flash("gobackward.60", "−1m") }
+                .keyboardShortcut(.leftArrow, modifiers: .shift)
+            Button("Forward 1 Minute") { model.skip(60); flash("goforward.60", "+1m") }
+                .keyboardShortcut(.rightArrow, modifiers: .shift)
+            Button("Volume Up") { keyVolume(0.05) }
+                .keyboardShortcut(.upArrow, modifiers: [])
+            Button("Volume Down") { keyVolume(-0.05) }
+                .keyboardShortcut(.downArrow, modifiers: [])
+            Button(model.fillScreen ? "Fit to Screen" : "Fill Screen") { model.setFill(!model.fillScreen) }
+                .keyboardShortcut("f", modifiers: [])
+            if !model.chapters.isEmpty {
+                Button("Previous Chapter") { model.previousChapter(); flash("backward.end.fill", "Chapter") }
+                    .keyboardShortcut("[", modifiers: [])
+                Button("Next Chapter") { model.nextChapter(); flash("forward.end.fill", "Chapter") }
+                    .keyboardShortcut("]", modifiers: [])
+            }
+            if model.pipPossible {
+                Button("Picture in Picture") { model.togglePictureInPicture() }
+                    .keyboardShortcut("p", modifiers: [])
+            }
+            Button("Close Player") { close() }
+                .keyboardShortcut(.escape, modifiers: [])
+        }
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
+    }
+
+    private func keyVolume(_ step: Double) {
+        let volume = model.changeVolume(by: step)
+        flash(volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", "\(Int(volume * 200))%")
+    }
+
     private func flash(_ symbol: String, _ text: String) {
         withAnimation(.easeOut(duration: 0.15)) { hud = (symbol, text) }
         hudTask?.cancel()
@@ -1105,7 +1152,7 @@ struct VLCPlayerScreen: View {
             Spacer()
             HStack(spacing: 48) {
                 if !model.chapters.isEmpty {
-                    Button { model.previousChapter(); scheduleHide() } label: { Image(systemName: "backward.end.fill").font(.system(size: 22)) }
+                    Button { model.previousChapter(); tapFeedback += 1; scheduleHide() } label: { Image(systemName: "backward.end.fill").font(.system(size: 22)) }
                         .accessibilityLabel("Previous Chapter")
                 }
                 Button { model.skip(-10); scheduleHide() } label: { Image(systemName: "gobackward.10") }
@@ -1114,7 +1161,7 @@ struct VLCPlayerScreen: View {
                 }
                 Button { model.skip(30); scheduleHide() } label: { Image(systemName: "goforward.30") }
                 if !model.chapters.isEmpty {
-                    Button { model.nextChapter(); scheduleHide() } label: { Image(systemName: "forward.end.fill").font(.system(size: 22)) }
+                    Button { model.nextChapter(); tapFeedback += 1; scheduleHide() } label: { Image(systemName: "forward.end.fill").font(.system(size: 22)) }
                         .accessibilityLabel("Next Chapter")
                 }
             }
@@ -1164,6 +1211,8 @@ struct VLCPlayerScreen: View {
         .onChange(of: model.position) { _, value in
             if model.isScrubbing { model.requestScrubImage(at: value) }
         }
+        // A light tick each time scrubbing crosses into another chapter.
+        .sensoryFeedback(.selection, trigger: model.currentChapter) { _, _ in model.isScrubbing }
         .background {
             GeometryReader { geo in
                 // The track runs between the thumb's centre at each end.
@@ -1218,7 +1267,7 @@ struct VLCPlayerScreen: View {
     private var chapterMenu: some View {
         Menu {
             ForEach(Array(model.chapters.enumerated()), id: \.offset) { index, chapter in
-                Button { model.goToChapter(index); scheduleHide() } label: {
+                Button { model.goToChapter(index); tapFeedback += 1; scheduleHide() } label: {
                     let label = "\(chapter.title)  ·  \(Self.format(Double(chapter.startNs) / 1e9))"
                     if index == model.currentChapter { Label(label, systemImage: "checkmark") } else { Text(label) }
                 }

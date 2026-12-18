@@ -3,7 +3,9 @@ import SwiftData
 
 /// One search across movies, shows and episodes.
 struct SearchView: View {
-    @Query private var items: [LibraryItem]
+    @Query private var allItems: [LibraryItem]
+    @ObservedObject private var profiles = ProfileStore.shared
+    private var items: [LibraryItem] { allItems.allowedForProfile() }
     @Query private var progress: [PlaybackProgress]
     @EnvironmentObject private var playback: PlaybackCoordinator
     @State private var query = ""
@@ -187,7 +189,7 @@ struct SearchView: View {
 
     /// Looks the words up on TMDB (after a short pause in typing).
     private func searchOnline(_ q: String) async {
-        guard q.count >= 3, yearRange == nil, let client = TMDBClient() else {
+        guard q.count >= 3, yearRange == nil, !profiles.current.isKids, let client = TMDBClient() else {
             online = []
             return
         }

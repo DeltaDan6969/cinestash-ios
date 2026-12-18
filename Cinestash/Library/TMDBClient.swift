@@ -67,6 +67,19 @@ struct TMDBClient {
         let belongs_to_collection: CollectionRef?
         let credits: Credits?
         let videos: Videos?
+        let release_dates: ReleaseDates?
+    }
+    struct ReleaseDates: Decodable {
+        struct Country: Decodable {
+            struct Release: Decodable { let certification: String? }
+            let iso_3166_1: String
+            let release_dates: [Release]
+        }
+        let results: [Country]
+    }
+    struct ContentRatings: Decodable {
+        struct CountryRating: Decodable { let iso_3166_1: String; let rating: String? }
+        let results: [CountryRating]
     }
     struct NextEpisode: Decodable, Hashable {
         let air_date: String?
@@ -86,6 +99,7 @@ struct TMDBClient {
         let number_of_seasons: Int?
         let credits: Credits?
         let videos: Videos?
+        let content_ratings: ContentRatings?
     }
     private struct Page<T: Decodable>: Decodable { let results: [T] }
 
@@ -162,11 +176,11 @@ struct TMDBClient {
     }
 
     func movieDetails(id: Int, credits: Bool = false) async throws -> MovieDetails {
-        try await get("/movie/\(id)", credits ? ["append_to_response": "credits,videos"] : [:], as: MovieDetails.self)
+        try await get("/movie/\(id)", credits ? ["append_to_response": "credits,videos,release_dates"] : [:], as: MovieDetails.self)
     }
 
     func showDetails(id: Int, credits: Bool = false) async throws -> ShowDetails {
-        try await get("/tv/\(id)", credits ? ["append_to_response": "credits,videos"] : [:], as: ShowDetails.self)
+        try await get("/tv/\(id)", credits ? ["append_to_response": "credits,videos,content_ratings"] : [:], as: ShowDetails.self)
     }
 
     /// Posters and backdrops for a movie or show (English and text-free ones).
@@ -181,6 +195,26 @@ struct TMDBClient {
     /// Every film in a collection ("The Dark Knight Collection").
     func collection(id: Int) async throws -> CollectionDetails {
         try await get("/collection/\(id)", as: CollectionDetails.self)
+    }
+
+    /// The age rating where the user lives (else the US one): "PG-13", "15", "TV-MA"…
+    static func certification(_ details: MovieDetails?) -> String? {
+        guard let countries = details?.release_dates?.results else { return nil }
+        for code in Rating.regions {
+            if let c = countries.first(where: { $0.iso_3166_1 == code }),
+               let cert = c.release_dates.compactMap({ $0.certification }).first(where: { !$0.isEmpty }) {
+                return Rating.tag(code, cert)
+            }
+        }
+        return nil
+    }
+
+    static func certification(_ details: ShowDetails?) -> String? {
+        guard let ratings = details?.content_ratings?.results else { return nil }
+        for code in Rating.regions {
+            if let r = ratings.first(where: { $0.iso_3166_1 == code })?.rating, !r.isEmpty { return Rating.tag(code, r) }
+        }
+        return nil
     }
 
     /// The best trailer to show: an official YouTube trailer, else any trailer or teaser.

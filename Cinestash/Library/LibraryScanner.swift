@@ -18,7 +18,7 @@ final class LibraryScanner: ObservableObject {
     /// Bump when the artwork lookup starts filling new fields, so existing items get them too.
     /// 5: fetch again the movie details (franchise collection, genres, runtime) that an earlier
     /// failed lookup left out.
-    static let metadataVersion = 5
+    static let metadataVersion = 6
     private var scanTask: Task<Void, Never>?
 
     init(registry: SourceRegistry, context: ModelContext) {
@@ -252,6 +252,8 @@ final class LibraryScanner: ObservableObject {
         var rating: Double?
         var collection: TMDBClient.CollectionRef?
         var cast: String?
+        /// Age rating, tagged with its country ("GB:15", "US:TV-MA").
+        var certification: String?
         /// False when the details lookup (collection, genres, runtime, cast) failed: what the item
         /// already has is kept, and it's tried again on the next scan.
         var hasDetails = true
@@ -312,6 +314,7 @@ final class LibraryScanner: ObservableObject {
                             u.runtime = details.runtime.flatMap { $0 > 0 ? $0 : nil }
                             u.rating = details.vote_average.flatMap { $0 > 0 ? $0 : nil }
                             u.collection = details.belongs_to_collection
+                            u.certification = TMDBClient.certification(details)
                         }
                         update = u
                     }
@@ -341,6 +344,7 @@ final class LibraryScanner: ObservableObject {
                             u.runtime = d.episode_run_time?.first
                             u.cast = Self.castNames(d.credits)
                             u.rating = d.vote_average.flatMap { $0 > 0 ? $0 : nil }
+                            u.certification = TMDBClient.certification(d)
                         }
                         if let s = item.season, let e = item.episode {
                             // One request per season instead of one per episode.
@@ -414,6 +418,7 @@ final class LibraryScanner: ObservableObject {
             item.collectionName = u.collection?.name
             item.collectionPosterPath = u.collection?.poster_path
             item.collectionBackdropPath = u.collection?.backdrop_path
+            item.certification = u.certification
         }
         try? context.save()
     }

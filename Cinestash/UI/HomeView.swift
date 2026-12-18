@@ -5,7 +5,10 @@ struct HomeView: View {
     @EnvironmentObject private var playback: PlaybackCoordinator
     @EnvironmentObject private var scanner: LibraryScanner
     @Query(sort: \PlaybackProgress.updatedAt, order: .reverse) private var progress: [PlaybackProgress]
-    @Query(sort: \LibraryItem.addedAt, order: .reverse) private var items: [LibraryItem]
+    @Query(sort: \LibraryItem.addedAt, order: .reverse) private var allItems: [LibraryItem]
+    @ObservedObject private var profiles = ProfileStore.shared
+    @State private var showProfiles = false
+    private var items: [LibraryItem] { allItems.allowedForProfile() }
     @Query private var accounts: [SourceAccount]
     @AppStorage(SettingsKeys.homeSort) private var sortRaw = LibrarySort.dateAdded.rawValue
 
@@ -348,8 +351,16 @@ struct HomeView: View {
                     .accessibilityElement(children: .combine)
                 }
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                        .accessibilityLabel("Settings")
+                    if !profiles.current.isKids {
+                        Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                            .accessibilityLabel("Settings")
+                    }
+                }
+                if profiles.profiles.count > 1 {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { showProfiles = true } label: { ProfileAvatar(profile: profiles.current, size: 28) }
+                            .accessibilityLabel("Profile: \(profiles.current.name)")
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) { CastButton() }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -369,6 +380,7 @@ struct HomeView: View {
             .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0) }
             .refreshable { scanner.scanAll() }
             .sheet(isPresented: $showSettings) { SettingsView(isSheet: true) }
+            .sheet(isPresented: $showProfiles) { ProfilePicker() }
             .sheet(item: $watchlistEntry) { entry in NavigationStack { TMDBTitleView(entry: entry) } }
         }
     }

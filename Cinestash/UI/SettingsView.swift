@@ -24,6 +24,8 @@ struct SettingsView: View {
     @EnvironmentObject private var trakt: TraktService
     @EnvironmentObject private var lock: AppLock
     @EnvironmentObject private var store: Store
+    @ObservedObject private var profiles = ProfileStore.shared
+    @State private var showProfilePicker = false
     @State private var reports = Diagnostics.reports()
     var isSheet = false
     @Environment(\.dismiss) private var dismiss
@@ -77,6 +79,22 @@ struct SettingsView: View {
                     } footer: {
                         Text("Only in TestFlight builds. App Store downloads never show this.")
                     }
+                }
+
+                Section {
+                    NavigationLink {
+                        ProfilesSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ProfileAvatar(profile: profiles.current, size: 30)
+                            VStack(alignment: .leading) {
+                                Text("Profiles")
+                                Text("Watching as \(profiles.current.name)").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("Give each person their own Continue Watching, and make Kids profiles that only show titles rated for their age.")
                 }
 
                 Section {
@@ -281,6 +299,21 @@ struct SettingsView: View {
                 }
             }
             .sheet(isPresented: $showPlaybackInfo) { PlaybackInfoSheet() }
+            .overlay {
+                // Kids can't change settings: only switch back to another profile.
+                if profiles.current.isKids {
+                    ContentUnavailableView {
+                        Label("Settings Are Locked", systemImage: "lock.fill")
+                    } description: {
+                        Text("\(profiles.current.name) is a Kids profile.")
+                    } actions: {
+                        Button("Switch Profile") { showProfilePicker = true }.buttonStyle(.borderedProminent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.systemGroupedBackground))
+                }
+            }
+            .sheet(isPresented: $showProfilePicker) { ProfilePicker() }
             .navigationTitle("Settings")
             .toolbar {
                 if isSheet {

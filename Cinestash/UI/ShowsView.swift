@@ -20,10 +20,13 @@ struct ShowGroup: Identifiable, Hashable {
 }
 
 struct ShowsView: View {
-    @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "episode" }) private var episodes: [LibraryItem]
+    @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "episode" }) private var allEpisodeItems: [LibraryItem]
+    @ObservedObject private var profiles = ProfileStore.shared
+    private var episodes: [LibraryItem] { allEpisodeItems.allowedForProfile() }
     @Query private var progress: [PlaybackProgress]
     @AppStorage("showsSort") private var sortRaw = GridSort.title.rawValue
     @AppStorage("showsUnwatchedOnly") private var unwatchedOnly = false
+    @Namespace private var zoom
     @State private var genre: String?
 
     private var sort: GridSort { GridSort(rawValue: sortRaw) ?? .title }
@@ -88,6 +91,7 @@ struct ShowsView: View {
                                        subtitle: entry.unwatched > 0 ? "\(entry.unwatched) unwatched" : "\(entry.show.episodeCount) episodes",
                                        posterPath: entry.show.posterPath,
                                        watched: entry.unwatched == 0, badge: entry.unwatched)
+                                .zoomSource("s:" + entry.show.id, in: zoom)
                         }
                         .buttonStyle(.plain)
                         .id(entry.id)
@@ -120,7 +124,7 @@ struct ShowsView: View {
                 }
             }
             .navigationTitle("TV Shows")
-            .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0) }
+            .navigationDestination(for: ShowGroup.self) { ShowDetailView(show: $0).zoomDestination("s:" + $0.id, in: zoom) }
         }
     }
 }

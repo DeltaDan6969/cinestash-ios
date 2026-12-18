@@ -109,14 +109,14 @@ final class TraktService: ObservableObject {
 
     /// Tells Trakt where playback stopped. Trakt marks it watched past 80%.
     func scrobbleStop(key: String, position: Double, duration: Double) {
-        guard isConnected, Store.isProCached, duration > 0, position > 0, let item = libraryItem(key: key), var body = body(for: item) else { return }
+        guard isConnected, ProfileStore.isMain, Store.isProCached, duration > 0, position > 0, let item = libraryItem(key: key), var body = body(for: item) else { return }
         body["progress"] = min(100, position / duration * 100)
         Task { _ = try? await request("/scrobble/stop", method: "POST", body: body) }
     }
 
     /// Mirrors "Mark as Watched / Unwatched" to Trakt's history.
     func setWatched(_ items: [LibraryItem], _ watched: Bool) {
-        guard isConnected, Store.isProCached else { return }
+        guard isConnected, ProfileStore.isMain, Store.isProCached else { return }
         var movies: [[String: Any]] = []
         var shows: [Int: [Int: [Int]]] = [:]
         for item in items {
@@ -140,7 +140,7 @@ final class TraktService: ObservableObject {
 
     /// Adds to or removes from the Trakt watchlist.
     func setOnWatchlist(kind: Watchlist.Kind, tmdbID: Int, _ on: Bool) {
-        guard isConnected else { return }
+        guard isConnected, ProfileStore.isMain else { return }
         let entry: [String: Any] = ["ids": ["tmdb": tmdbID]]
         let body: [String: Any] = kind == .movie ? ["movies": [entry]] : ["shows": [entry]]
         Task { _ = try? await request(on ? "/sync/watchlist" : "/sync/watchlist/remove", method: "POST", body: body) }
@@ -148,7 +148,7 @@ final class TraktService: ObservableObject {
 
     /// Brings Trakt's watchlist into the app's.
     func importWatchlist() async {
-        guard isConnected else { return }
+        guard isConnected, ProfileStore.isMain else { return }
         struct Ids: Decodable { let tmdb: Int? }
         struct Item: Decodable { let title: String?; let year: Int?; let ids: Ids }
         struct Entry: Decodable { let type: String; let movie: Item?; let show: Item? }
@@ -172,6 +172,7 @@ final class TraktService: ObservableObject {
             let show: S
             let seasons: [Season]?
         }
+        guard ProfileStore.isMain else { return }
         status = "Importing your Trakt history…"
         do {
             let movies = try JSONDecoder().decode([MovieEntry].self, from: try await request("/sync/watched/movies"))

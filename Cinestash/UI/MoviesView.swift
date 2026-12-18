@@ -11,12 +11,15 @@ struct MovieCollection: Identifiable, Hashable {
 
 struct MoviesView: View {
     @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "movie" }, sort: \LibraryItem.title)
-    private var movies: [LibraryItem]
+    private var allMovieItems: [LibraryItem]
+    @ObservedObject private var profiles = ProfileStore.shared
+    private var movies: [LibraryItem] { allMovieItems.allowedForProfile() }
     @Query private var progress: [PlaybackProgress]
     @AppStorage("moviesSort") private var sortRaw = GridSort.title.rawValue
     @AppStorage("moviesUnwatchedOnly") private var unwatchedOnly = false
     @AppStorage("moviesGroupCollections") private var groupCollections = true
     @State private var genre: String?
+    @Namespace private var zoom
 
     private var sort: GridSort { GridSort(rawValue: sortRaw) ?? .title }
     private var watch: WatchIndex { WatchIndex(progress) }
@@ -61,6 +64,7 @@ struct MoviesView: View {
                                                    subtitle: "\(movies.oneVersionEach().filter { $0.collectionID == collection.id }.count) movies",
                                                    posterPath: collection.posterPath)
                                             .frame(width: 110)
+                                            .zoomSource("c:\(collection.id)", in: zoom)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -78,6 +82,7 @@ struct MoviesView: View {
                         NavigationLink(value: item) {
                             PosterCard(title: item.title, subtitle: subtitle(item), posterPath: item.posterPath,
                                        progress: watch.inProgress(item)?.fraction, watched: watch.isWatched(item))
+                                .zoomSource("m:" + item.key, in: zoom)
                         }
                         .buttonStyle(.plain)
                         .contextMenu { WatchedMenu(items: [item], watched: watch.isWatched(item)) }
@@ -112,8 +117,10 @@ struct MoviesView: View {
                 }
             }
             .navigationTitle("Movies")
-            .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0) }
-            .navigationDestination(for: MovieCollection.self) { CollectionDetailView(collection: $0) }
+            .navigationDestination(for: LibraryItem.self) { MovieDetailView(item: $0).zoomDestination("m:" + $0.key, in: zoom) }
+            .navigationDestination(for: MovieCollection.self) {
+                CollectionDetailView(collection: $0).zoomDestination("c:\($0.id)", in: zoom)
+            }
         }
     }
 
@@ -222,9 +229,15 @@ struct WatchedMenu: View {
 
     var body: some View {
         if watched {
-            Button("Mark as Unwatched", systemImage: "eye.slash") { playback.setWatched(items, false) }
+            Button("Mark as Unwatched", systemImage: "eye.slash") {
+                playback.setWatched(items, false)
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
         } else {
-            Button("Mark as Watched", systemImage: "checkmark.circle") { playback.setWatched(items, true) }
+            Button("Mark as Watched", systemImage: "checkmark.circle") {
+                playback.setWatched(items, true)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
         }
     }
 }
@@ -448,7 +461,8 @@ struct FileInfo: View {
 
 struct CollectionDetailView: View {
     let collection: MovieCollection
-    @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "movie" }) private var movies: [LibraryItem]
+    @Query(filter: #Predicate<LibraryItem> { $0.kindRaw == "movie" }) private var allMovieItems: [LibraryItem]
+    private var movies: [LibraryItem] { allMovieItems.allowedForProfile() }
     @Query private var progress: [PlaybackProgress]
     @ObservedObject private var watchlist = Watchlist.shared
     @State private var details: TMDBClient.CollectionDetails?
