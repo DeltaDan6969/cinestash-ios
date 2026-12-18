@@ -48,7 +48,7 @@ struct AddSourceView: View {
                         row(.webDAV, detail: "pCloud, Yandex Disk, Koofr, 4shared, Icedrive, Nextcloud, NAS…")
                     }
                     NavigationLink { S3Form(onDone: { dismiss() }) } label: {
-                        row(.s3, detail: "Amazon S3, Backblaze B2, Wasabi, Cloudflare R2, Google Cloud…")
+                        row(.s3, detail: "Amazon S3, IDrive e2, Backblaze B2, Wasabi, Cloudflare R2…")
                     }
                 }
             }
@@ -277,6 +277,8 @@ struct S3Preset: Identifiable, Hashable {
     static let all: [S3Preset] = [
         S3Preset(name: "Amazon S3", endpoint: "s3.us-east-1.amazonaws.com", region: "us-east-1", pathStyle: false,
                  note: "Change us-east-1 in both fields to your bucket's region. Use an IAM key with s3:ListBucket and s3:GetObject."),
+        S3Preset(name: "IDrive e2", endpoint: "YOUR-ENDPOINT.idrivee2.com", region: "us-east-1", pathStyle: true,
+                 note: "In the IDrive e2 console, create an access key under Access Keys and copy your region's endpoint (it looks like abcd.va.idrivee2-12.com). The region can stay us-east-1."),
         S3Preset(name: "Backblaze B2", endpoint: "s3.us-west-004.backblazeb2.com", region: "us-west-004", pathStyle: true,
                  note: "Copy the S3 endpoint from your bucket's details; the region is the part after “s3.”. Use an application key."),
         S3Preset(name: "Wasabi", endpoint: "s3.us-east-1.wasabisys.com", region: "us-east-1", pathStyle: true,
@@ -288,8 +290,6 @@ struct S3Preset: Identifiable, Hashable {
         S3Preset(name: "DigitalOcean Spaces", endpoint: "nyc3.digitaloceanspaces.com", region: "us-east-1", pathStyle: true,
                  note: "Replace nyc3 with your Space's region."),
         S3Preset(name: "Scaleway", endpoint: "s3.fr-par.scw.cloud", region: "fr-par", pathStyle: true, note: "Use your bucket's region."),
-        S3Preset(name: "iDrive e2", endpoint: "YOUR-ENDPOINT.idrivee2.com", region: "us-east-1", pathStyle: true,
-                 note: "Copy the endpoint shown in the iDrive e2 console."),
         S3Preset(name: "Storj", endpoint: "gateway.storjshare.io", region: "us-1", pathStyle: true, note: "Create S3 credentials in the Storj console."),
         S3Preset(name: "MinIO / other", endpoint: "", region: "us-east-1", pathStyle: true, note: "Any S3-compatible server."),
     ]
