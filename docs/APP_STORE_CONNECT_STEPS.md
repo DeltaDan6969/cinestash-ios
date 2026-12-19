@@ -223,7 +223,7 @@ First review usually takes 1–3 days.
   For a TV show: a public-domain series, or the owner's own home videos named like `Holiday S01E01.mp4`.
 - **Never** show Marvel, Disney, Netflix shows, current films or anything pirated-looking: it's the fastest way to get rejected.
 - Name the files like `Metropolis (1927).mp4` so the posters match.
-- Turn on **Settings → Unlock Pro for Testing** (TestFlight builds) so no paywall or locks appear.
+- To show Pro features without locks, start the subscription in the TestFlight build (TestFlight purchases are free and never charged).
 - Clean status bar: full battery, Wi-Fi, no notifications. Time 9:41 if possible.
 
 ### Sizes Apple requires

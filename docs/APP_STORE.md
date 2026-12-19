@@ -130,7 +130,7 @@ Up to 10 per device; 5–6 strong ones is plenty. PNG or JPEG, no transparency.
 2. In the Simulator (Xcode → iPhone 16 Pro Max): set the clock to 9:41 with
    `xcrun simctl status_bar booted override --time 9:41 --batteryLevel 100 --cellularBars 4`.
 3. Press ⌘S in the Simulator to save a full-size screenshot.
-4. Turn on **Unlock Pro for Testing** (Settings, tester builds) so no paywall appears.
+4. To show Pro features, start the subscription in the TestFlight build (TestFlight purchases are free and never charged).
 
 ### Shot list (in this order; the first two matter most)
 
