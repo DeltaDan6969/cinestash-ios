@@ -76,16 +76,6 @@ struct SettingsView: View {
                     if let message = store.message { Text(message).font(.footnote).foregroundStyle(.secondary) }
                 }
 
-                if store.isTestBuild {
-                    Section {
-                        Toggle("Unlock Pro for Testing", isOn: $store.testerUnlock)
-                    } header: {
-                        Text("Tester")
-                    } footer: {
-                        Text("Only in TestFlight builds. App Store downloads never show this.")
-                    }
-                }
-
                 Section {
                     NavigationLink {
                         ProfilesSettingsView()

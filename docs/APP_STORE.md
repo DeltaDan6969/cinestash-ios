@@ -57,7 +57,7 @@ Start with a free 7-day trial, then £0.99 a month. Pro unlocks downloads, iClou
 Cinestash plays videos you own or have the right to watch. It does not provide any movies or shows.
 
 Terms of Use: https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
-Privacy Policy: <your CINESTASH_PRIVACY_URL>
+Privacy Policy: https://deltadan6969.github.io/cinestash-site/privacy/
 ```
 
 Check the price line matches what you set in App Store Connect for each storefront, and list
@@ -108,8 +108,8 @@ Never put your own real storage account here. Use a separate, throwaway test acc
   add any data types it lists to your answers and to `docs/PRIVACY.md`. If you'd rather keep
   "Data Not Collected", remove the `GoogleCast` package from `project.yml`: the app compiles without it
   and the Cast button simply disappears.
-- **Privacy Policy URL**: the hosted copy of `docs/PRIVACY.md`.
-- **Support URL**: the hosted copy of `docs/SUPPORT.md`.
+- **Privacy Policy URL**: https://deltadan6969.github.io/cinestash-site/privacy/
+- **Support URL**: https://deltadan6969.github.io/cinestash-site/support/
 
 ## Screenshots
 
@@ -130,7 +130,7 @@ Up to 10 per device; 5–6 strong ones is plenty. PNG or JPEG, no transparency.
 2. In the Simulator (Xcode → iPhone 16 Pro Max): set the clock to 9:41 with
    `xcrun simctl status_bar booted override --time 9:41 --batteryLevel 100 --cellularBars 4`.
 3. Press ⌘S in the Simulator to save a full-size screenshot.
-4. Turn on **Unlock Pro for Testing** (Settings, tester builds) so no paywall appears.
+4. To show Pro features, start the subscription in the TestFlight build (TestFlight purchases are free and never charged).
 
 ### Shot list (in this order; the first two matter most)
 
