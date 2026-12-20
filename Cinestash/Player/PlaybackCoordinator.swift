@@ -91,7 +91,7 @@ final class PlaybackCoordinator: ObservableObject {
         Task {
             defer { isPreparing = false }
             do {
-                if CastManager.shared.isConnected {
+                if CastManager.shared.isConnected, item.sourceID != OpenedFiles.sourceID {
                     try await cast(item, fromStart: fromStart)
                     return
                 }
@@ -101,7 +101,10 @@ final class PlaybackCoordinator: ObservableObject {
                 }
                 // Everything plays in Cinestash Player: no other player is used.
                 var url: URL
-                if let downloaded = localFile?(item.progressKey) {
+                if let opened = OpenedFiles.url(for: item) {
+                    // Opened from the Files app (Open With): plays straight from where it is.
+                    url = opened
+                } else if let downloaded = localFile?(item.progressKey) {
                     // Saved on the device: plays offline, no cloud needed.
                     url = downloaded
                 } else {
@@ -130,6 +133,15 @@ final class PlaybackCoordinator: ObservableObject {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Plays a video another app handed over ("Open With" in the Files app).
+    func play(openedFile url: URL) {
+        guard let item = OpenedFiles.add(url) else {
+            errorMessage = "Cinestash couldn't open this file. Try again from the Files app."
+            return
+        }
+        play(item)
     }
 
     /// Plays on the connected Chromecast. The Chromecast fetches the video from this phone over Wi-Fi.
@@ -164,7 +176,9 @@ final class PlaybackCoordinator: ObservableObject {
     /// (the TV then shows a mirror of the screen).
     private func airPlay(_ item: PlayableItem, fromStart: Bool) async throws -> Bool {
         var local: URL
-        if let downloaded = localFile?(item.progressKey) {
+        if let opened = OpenedFiles.url(for: item) {
+            local = opened
+        } else if let downloaded = localFile?(item.progressKey) {
             local = downloaded
         } else {
             let source = try registry.source(id: item.sourceID)
@@ -1306,5 +1320,49 @@ private extension UIFont {
     func withWeight(_ weight: UIFont.Weight) -> UIFont {
         let descriptor = fontDescriptor.addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight]])
         return UIFont(descriptor: descriptor, size: pointSize)
+    }
+}
+
+/// Videos opened from other apps ("Open With" in Files). They play in place, without copying the
+/// file, and are remembered by a bookmark so Continue Watching can resume them later.
+@MainActor
+enum OpenedFiles {
+    /// Stands in for a source: progress keys of opened files use this ID.
+    static let sourceID = UUID(uuidString: "0FE1F11E-0000-4000-8000-0000000F11E5")!
+    private static let store = "openedFileBookmarks"
+    /// Files we currently hold access to (released when the app quits).
+    private static var accessing: [String: URL] = [:]
+
+    /// Remembers the file and returns what to play, or nil if it can't be read.
+    static func add(_ url: URL) -> PlayableItem? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        guard FileManager.default.isReadableFile(atPath: url.path) else {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            return nil
+        }
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let size = values?.fileSize.map(Int64.init)
+        // Same name and size = same film, so resume works when it's opened again.
+        let id = "\(url.lastPathComponent)|\(size ?? 0)"
+        if scoped { accessing[id] = url }
+        if let bookmark = try? url.bookmarkData() {
+            var all = UserDefaults.standard.dictionary(forKey: store) as? [String: Data] ?? [:]
+            all[id] = bookmark
+            UserDefaults.standard.set(all, forKey: store)
+        }
+        let file = RemoteItem(id: id, name: url.lastPathComponent, isFolder: false, size: size,
+                              modified: values?.contentModificationDate)
+        return PlayableItem(sourceID: sourceID, file: file, title: url.deletingPathExtension().lastPathComponent)
+    }
+
+    /// The file's location if this item was opened from another app.
+    static func url(for item: PlayableItem) -> URL? {
+        guard item.sourceID == sourceID else { return nil }
+        if let url = accessing[item.file.id] { return url }
+        guard let data = (UserDefaults.standard.dictionary(forKey: store) as? [String: Data])?[item.file.id] else { return nil }
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+        if url.startAccessingSecurityScopedResource() { accessing[item.file.id] = url }
+        return url
     }
 }

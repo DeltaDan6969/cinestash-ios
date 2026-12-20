@@ -69,6 +69,11 @@ final class AppServices {
     // MARK: Entry points for widgets, Siri and Shortcuts
 
     func handle(url: URL) {
+        // A video handed over by another app ("Open With" in Files).
+        if url.isFileURL {
+            whenReady { self.playback.play(openedFile: url) }
+            return
+        }
         guard url.scheme == "cinestash",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return }
         switch url.host {
