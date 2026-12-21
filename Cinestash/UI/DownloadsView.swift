@@ -29,7 +29,8 @@ struct DownloadsView: View {
                 Toggle("Delete After Watching", isOn: $autoDeleteWatched)
                     .onChange(of: autoDeleteWatched) { _, on in if on { downloads.removeAllWatched() } }
             } footer: {
-                Text("Downloaded videos play without internet. Downloads continue briefly in the background and resume when you open Cinestash again. "
+                Text("Downloaded videos play without internet. You'll also find them in the Files app: On My iPhone › Cinestash › Downloads. "
+                     + "Downloads continue briefly in the background and resume when you open Cinestash again. "
                      + "With Delete After Watching on, a download is removed once you finish it.")
             }
             if !active.isEmpty {
@@ -127,6 +128,7 @@ struct DownloadsView: View {
             }
         }
         .navigationTitle("Downloads")
+        .onAppear { downloads.forgetMissingFiles() }
         .toolbar {
             if !records.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {

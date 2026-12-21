@@ -110,6 +110,8 @@ targets:
             CFBundleURLSchemes: [cinestash]
         # "Open With" in the Files app: Cinestash can play video files other apps hand it, in place.
         LSSupportsOpeningDocumentsInPlace: true
+        # Downloads show in the Files app: On My iPhone › Cinestash › Downloads.
+        UIFileSharingEnabled: true
         CFBundleDocumentTypes:
           - CFBundleTypeName: Video
             CFBundleTypeRole: Viewer

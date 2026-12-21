@@ -26,7 +26,20 @@ final class DownloadManager: ObservableObject {
         return URLSession(configuration: config)
     }()
 
+    /// Finished downloads: Documents/Downloads, so they show in the Files app
+    /// (On My iPhone › Cinestash › Downloads) with readable names, e.g. "Avengers Doomsday (2026).mkv".
     nonisolated static let folder: URL = {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        var url = base.appendingPathComponent("Downloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        return url
+    }()
+
+    /// Part-downloaded files, kept out of sight (and where finished downloads were kept before).
+    nonisolated static let partsFolder: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         var url = base.appendingPathComponent("Downloads", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -59,7 +72,9 @@ final class DownloadManager: ObservableObject {
     func errorMessage(of key: String) -> String? { record(key)?.errorMessage }
 
     var usedBytes: Int64 {
-        let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        let files = [Self.folder, Self.partsFolder].flatMap {
+            (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        }
         return files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
 
@@ -146,7 +161,7 @@ final class DownloadManager: ObservableObject {
     func cancel(_ key: String) {
         jobs[key]?.cancel()
         jobs[key] = nil
-        try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(Self.partialName(for: key)))
+        try? FileManager.default.removeItem(at: Self.partsFolder.appendingPathComponent(Self.partialName(for: key)))
         progress[key] = nil
         transfers[key] = nil
         if let record = record(key) { context.delete(record) }
@@ -157,7 +172,7 @@ final class DownloadManager: ObservableObject {
 
     func delete(_ key: String) {
         if jobs[key] != nil { cancel(key); return }
-        try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(Self.partialName(for: key)))
+        try? FileManager.default.removeItem(at: Self.partsFolder.appendingPathComponent(Self.partialName(for: key)))
         if let record = record(key) {
             if let name = record.localName { try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(name)) }
             context.delete(record)
@@ -171,15 +186,72 @@ final class DownloadManager: ObservableObject {
         jobs.removeAll()
         progress.removeAll()
         transfers.removeAll()
+        // Only Cinestash's own files: anything else put in the folder through the Files app stays.
+        let names = ((try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []).compactMap(\.localName)
+        for name in names { try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(name)) }
+        let parts = (try? FileManager.default.contentsOfDirectory(at: Self.partsFolder, includingPropertiesForKeys: nil)) ?? []
+        for file in parts { try? FileManager.default.removeItem(at: file) }
         try? context.delete(model: DownloadRecord.self)
         try? context.save()
-        let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? []
-        for file in files { try? FileManager.default.removeItem(at: file) }
         revision += 1
+    }
+
+    /// Downloads deleted in the Files app: forget them, so they show as not downloaded.
+    func forgetMissingFiles() {
+        let records = (try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []
+        var changed = false
+        for record in records where record.state == .done {
+            guard let name = record.localName,
+                  FileManager.default.fileExists(atPath: Self.folder.appendingPathComponent(name).path) else {
+                context.delete(record); changed = true; continue
+            }
+        }
+        if changed { try? context.save(); revision += 1 }
+    }
+
+    /// Before downloads showed in the Files app they were kept hidden with made-up names.
+    /// Moves them into the Files folder with readable names (once).
+    func moveOldDownloadsToFiles() {
+        let records = (try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []
+        var changed = false
+        for record in records where record.state == .done {
+            guard let name = record.localName else { continue }
+            let old = Self.partsFolder.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: old.path),
+                  !FileManager.default.fileExists(atPath: Self.folder.appendingPathComponent(name).path) else { continue }
+            let ext = (name as NSString).pathExtension
+            let readable = Self.readableName(title: record.title, subtitle: record.subtitle, ext: ext.isEmpty ? "mkv" : ext)
+            if (try? FileManager.default.moveItem(at: old, to: Self.folder.appendingPathComponent(readable))) != nil {
+                record.localName = readable
+                changed = true
+            }
+        }
+        if changed { try? context.save(); revision += 1 }
+    }
+
+    /// "Avengers Doomsday (2026).mkv", "The Bear - S2 E3 Sundae.mkv"; "… 2.mkv" if the name is taken.
+    nonisolated static func readableName(title: String, subtitle: String?, ext: String) -> String {
+        var base = title
+        if let sub = subtitle?.trimmingCharacters(in: .whitespaces), !sub.isEmpty {
+            base += sub.count == 4 && Int(sub) != nil ? " (\(sub))" : " - \(sub)"
+        }
+        let bad = CharacterSet(charactersIn: "/\\:?*\"<>|").union(.newlines).union(.controlCharacters)
+        base = base.components(separatedBy: bad).joined(separator: " ")
+            .replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".")))
+        if base.isEmpty { base = "Video" }
+        base = String(base.prefix(150))
+        var name = "\(base).\(ext)"
+        var n = 2
+        while FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) {
+            name = "\(base) \(n).\(ext)"; n += 1
+        }
+        return name
     }
 
     /// Restarts downloads that were interrupted (app closed, network lost).
     func resumeInterrupted() {
+        moveOldDownloadsToFiles()
+        forgetMissingFiles()
         let records = (try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []
         // Only ones that really stopped: a download still running here must not be started a second time.
         for record in records where record.state == .downloading && jobs[record.key] == nil { record.state = .queued }
@@ -264,8 +336,9 @@ final class DownloadManager: ObservableObject {
     /// the last piece that was fully written.
     private func fetchInChunks(key: String, url: URL, fileName: String, expected: Int64) async throws -> String {
         let ext = VideoFormats.ext(fileName).isEmpty ? "mkv" : VideoFormats.ext(fileName)
-        let partial = Self.folder.appendingPathComponent(Self.partialName(for: key))
-        let finalName = "\(UUID().uuidString).\(ext)"
+        let partial = Self.partsFolder.appendingPathComponent(Self.partialName(for: key))
+        let title = record(key)?.title ?? (fileName as NSString).deletingPathExtension
+        let subtitle = record(key)?.subtitle
         let session = self.session
 
         let probe = try await Self.probe(session: session, url: url)
@@ -273,6 +346,7 @@ final class DownloadManager: ObservableObject {
             // The server can't send pieces: fetch the whole file in one go.
             let temp = try await Self.fetchPiece(session: session, url: url, range: nil)
             try? FileManager.default.removeItem(at: partial)
+            let finalName = Self.readableName(title: title, subtitle: subtitle, ext: ext)
             try FileManager.default.moveItem(at: temp, to: Self.folder.appendingPathComponent(finalName))
             return finalName
         }
@@ -338,6 +412,7 @@ final class DownloadManager: ObservableObject {
         }
 
         try handle.close()
+        let finalName = Self.readableName(title: title, subtitle: subtitle, ext: ext)
         try FileManager.default.moveItem(at: partial, to: Self.folder.appendingPathComponent(finalName))
         return finalName
     }
