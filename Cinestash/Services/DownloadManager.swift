@@ -181,7 +181,14 @@ final class DownloadManager: ObservableObject {
     /// Restarts downloads that were interrupted (app closed, network lost).
     func resumeInterrupted() {
         let records = (try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []
-        for record in records where record.state == .downloading { record.state = .queued }
+        // Only ones that really stopped: a download still running here must not be started a second time.
+        for record in records where record.state == .downloading && jobs[record.key] == nil { record.state = .queued }
+        // Downloads that failed only because the same video was being fetched twice at once (an old bug):
+        // the message named the part file. Start them again.
+        for record in records where record.state == .failed && (record.errorMessage ?? "").contains("partial-") {
+            record.state = .queued
+            record.errorMessage = nil
+        }
         try? context.save()
         startQueued()
     }
@@ -191,6 +198,7 @@ final class DownloadManager: ObservableObject {
         let records = (try? context.fetch(FetchDescriptor<DownloadRecord>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
         var running = jobs.count
         for record in records where record.state == .queued && running < 2 {
+            if jobs[record.key] != nil { record.state = .downloading; continue }   // already running
             if let problem = spaceProblem(for: record) {
                 record.state = .failed
                 record.errorMessage = problem
@@ -225,6 +233,7 @@ final class DownloadManager: ObservableObject {
 
     private func start(_ record: DownloadRecord) {
         let key = record.key
+        guard jobs[key] == nil else { return }
         let file = RemoteItem(id: record.fileID, name: record.fileName, isFolder: false, size: record.expectedBytes, modified: nil)
         let sourceID = record.sourceID
         let expected = record.expectedBytes
@@ -238,6 +247,7 @@ final class DownloadManager: ObservableObject {
                 let request = try await source.playbackRequest(for: file)
                 let url = request.needsProxy ? try await LocalStreamProxy.shared.localURL(for: request) : request.url
                 let name = try await fetchInChunks(key: key, url: url, fileName: file.name, expected: expected)
+                if Task.isCancelled { try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(name)); return }
                 finish(key, localName: name)
             } catch is CancellationError {
                 // Cancelled or deleted: cancel() already cleaned up.
@@ -446,6 +456,17 @@ final class DownloadManager: ObservableObject {
     private static func describe(_ error: Error) -> String {
         if let error = error as? DownloadError { return error.localizedDescription }
         if let mega = error as? MegaError { return mega.localizedDescription }
+        if error is CocoaError || (error as NSError).domain == NSCocoaErrorDomain || (error as NSError).domain == NSPOSIXErrorDomain {
+            // A file problem on the phone (e.g. the part-downloaded file went missing): not the user's to read.
+            return "The download was interrupted. Tap Retry to try again."
+        }
+        if let url = error as? URLError {
+            switch url.code {
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost:
+                return "The connection dropped. Tap Retry to carry on where it stopped."
+            default: break
+            }
+        }
         return error.localizedDescription
     }
 

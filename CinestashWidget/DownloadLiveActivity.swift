@@ -10,6 +10,7 @@ struct DownloadLiveActivity: Widget {
                 .padding(16)
                 .activityBackgroundTint(Color.black.opacity(0.85))
                 .activitySystemActionForegroundColor(.orange)
+                .widgetURL(URL(string: "cinestash://downloads"))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -39,6 +40,7 @@ struct DownloadLiveActivity: Widget {
                     .progressViewStyle(.circular)
                     .tint(.orange)
             }
+            .widgetURL(URL(string: "cinestash://downloads"))
         }
     }
 }

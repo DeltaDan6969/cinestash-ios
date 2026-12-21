@@ -11,6 +11,7 @@ struct HomeView: View {
     @State private var showEditHome = false
     @State private var showStats = false
     @Query(filter: #Predicate<DownloadRecord> { $0.stateRaw == "done" }) private var savedDownloads: [DownloadRecord]
+    @Query private var downloadRecords: [DownloadRecord]
     @ObservedObject private var layout = HomeLayout.shared
     @ObservedObject private var savedFilters = SavedFilters.shared
     private var items: [LibraryItem] { allItems.allowedForProfile() }
@@ -284,6 +285,15 @@ struct HomeView: View {
                     }
                 }
                 TVToolbarItem()
+                if !downloadRecords.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { OpenRequest.shared.showDownloads = true } label: {
+                            Image(systemName: downloadRecords.contains { $0.state == .downloading || $0.state == .queued }
+                                  ? "arrow.down.circle.dotted" : "arrow.down.circle")
+                        }
+                        .accessibilityLabel("Downloads")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Picker("Sort New Movies & Shows By", selection: $sortRaw) {

@@ -80,6 +80,12 @@ struct DownloadsView: View {
                                 title(record)
                                 Text(record.errorMessage ?? "Download failed.").font(.caption).foregroundStyle(.orange).lineLimit(2)
                             }
+                            Spacer(minLength: 0)
+                            Button { retry(record) } label: {
+                                Image(systemName: "arrow.clockwise.circle.fill").font(.title2).foregroundStyle(.orange)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Retry download")
                         }
                         .swipeActions {
                             Button("Remove", role: .destructive) { downloads.delete(record.key) }
@@ -147,6 +153,8 @@ struct DownloadsView: View {
         let context = record.modelContext
         if let item = try? context?.fetch(FetchDescriptor<LibraryItem>(predicate: #Predicate<LibraryItem> { $0.key == key })).first {
             downloads.download([item])
+        } else {
+            downloads.resume(key)
         }
     }
 

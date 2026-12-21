@@ -55,8 +55,12 @@ final class AppServices {
         Self.shared = self
     }
 
+    private var launched = false
+
     /// Runs once the first window is up.
     func didLaunch() {
+        guard !launched else { return }
+        launched = true
         Diagnostics.shared.start()
         CastManager.shared.setUp()
         sync.pull()
@@ -72,6 +76,10 @@ final class AppServices {
         // A video handed over by another app ("Open With" in Files).
         if url.isFileURL {
             whenReady { self.playback.play(openedFile: url) }
+            return
+        }
+        if url.scheme == "cinestash" && url.host == "downloads" {
+            whenReady { OpenRequest.shared.showDownloads = true }
             return
         }
         guard url.scheme == "cinestash",

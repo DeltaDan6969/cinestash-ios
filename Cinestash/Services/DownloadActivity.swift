@@ -28,7 +28,15 @@ final class DownloadActivityController {
         let content = ActivityContent(state: DownloadActivityAttributes.ContentState(
             title: state.title, subtitle: state.subtitle, fraction: state.fraction,
             detail: state.detail, othersCount: state.othersCount), staleDate: Date().addingTimeInterval(60))
-        if let activity, activity.activityState == .active {
+        // Keep exactly one. After the app is relaunched, or once the last one has gone stale (no update for
+        // a minute while the app was in the background), carry on with the one already on the Lock Screen
+        // instead of starting another: that's what left several copies at different percentages.
+        let live = Activity<DownloadActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
+        if activity == nil || !(live.contains { $0.id == activity?.id }) { activity = live.first }
+        for extra in live where extra.id != activity?.id {
+            Task { await extra.end(nil, dismissalPolicy: .immediate) }
+        }
+        if let activity {
             Task { await activity.update(content) }
         } else {
             activity = try? Activity.request(attributes: DownloadActivityAttributes(), content: content, pushType: nil)
@@ -36,6 +44,8 @@ final class DownloadActivityController {
     }
 
     func end() {
+        let others = Activity<DownloadActivityAttributes>.activities.filter { $0.id != activity?.id }
+        for old in others { Task { await old.end(nil, dismissalPolicy: .immediate) } }
         guard let activity else { return }
         self.activity = nil
         var final = activity.content.state

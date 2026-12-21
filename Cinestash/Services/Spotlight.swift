@@ -61,6 +61,8 @@ final class OpenRequest: ObservableObject {
     }
 
     @Published var target: Target?
+    /// Opens the Downloads page (Home's download button, or tapping the download on the Lock Screen).
+    @Published var showDownloads = false
 
     /// "m:<library key>" or "s:<show group>".
     func open(_ identifier: String, context: ModelContext) {
