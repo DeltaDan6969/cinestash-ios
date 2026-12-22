@@ -87,6 +87,8 @@ final class CinestashEngine {
     /// running out mid-film (so a slow connection doesn't stop and start every few seconds).
     private var neededAhead = 1.2
     private var stalls = 0
+    /// When there was enough video to start but not yet enough sound.
+    private var waitingForSoundSince: Date?
     private var didStart = false
 
     private init(setup: EngineSetup, log: EngineLog) {
@@ -308,11 +310,12 @@ final class CinestashEngine {
             synchronizer.rate = 0
             return
         }
-        let ahead = status.bufferedUntil - now
+        let level = status.level
+        let ahead = level.bufferedUntil - now
         defer {
             if state != lastLoggedState {
                 log.add(String(format: "State: %@ (clock %.2f s, %.2f s ahead%@)", "\(state)", currentTime, ahead,
-                               status.rendererFull.map { ", \($0) renderer full" } ?? ""))
+                               level.videoFull ? ", video renderer full" : ""))
                 lastLoggedState = state
             }
         }
@@ -327,10 +330,10 @@ final class CinestashEngine {
         }
         switch state {
         case .playing:
-            if status.finished && now >= status.bufferedUntil - 0.05 {
+            if level.finished && now >= level.bufferedUntil - 0.05 {
                 state = .ended
                 synchronizer.rate = 0
-            } else if !status.finished && ahead < 0.25 {
+            } else if level.isRunningDry(now: now) {
                 state = .buffering
                 synchronizer.rate = 0
                 // Ran dry mid-film: wait for a bigger cushion next time, more after each stall.
@@ -339,7 +342,15 @@ final class CinestashEngine {
                 log.add(String(format: "Ran out of data (stall %ld); waiting for %.1f s", stalls, neededAhead))
             }
         case .buffering:
-            if status.finished || ahead >= neededAhead || (status.rendererFull != nil && ahead > 0.2) {
+            guard level.videoReady(now: now, needed: neededAhead) else {
+                waitingForSoundSince = nil
+                break
+            }
+            // Don't start silent, but don't wait long either: some files have stretches with no sound.
+            let since = waitingForSoundSince ?? Date()
+            waitingForSoundSince = since
+            if level.audioReady(now: now, needed: neededAhead) || Date().timeIntervalSince(since) > 1.5 {
+                waitingForSoundSince = nil
                 state = wantsToPlay ? .playing : .paused
                 synchronizer.rate = wantsToPlay ? rate : 0
             }
@@ -374,14 +385,17 @@ final class CinestashEngine {
         if let soft = setup.video.soft { videoName = soft.label + " (FFmpeg)" }
         var lines = [
             "State: \(state)  ·  wants to play: \(wantsToPlay)  ·  clock rate: \(synchronizer.rate)",
-            String(format: "Time %.2f s  ·  queued up to %.2f s (%.2f s ahead)", now, status.bufferedUntil, status.bufferedUntil - now),
-            "Frames sent: \(status.videoFrames) video, \(status.audioFrames) audio  ·  reading finished: \(status.finished)",
+            String(format: "Time %.2f s  ·  queued up to %.2f s (%.2f s ahead)", now, status.level.bufferedUntil,
+                   status.level.bufferedUntil - now),
+            String(format: "Read from file up to %.2f s  ·  sound sent up to %.2f s", status.level.videoReadUntil, status.level.audioUntil),
+            "Frames sent: \(status.videoFrames) video, \(status.audioFrames) audio  ·  all sent: \(status.level.finished)",
             "Video \(videoName) \(setup.video.width)×\(setup.video.height): \(describe(videoRenderer.status)), "
                 + "takes more: \(videoRenderer.isReadyForMoreMediaData)",
             "Audio \(audioSetup?.track.codecID ?? "none"): \(describe(audioRenderer.status)), "
                 + "takes more: \(audioRenderer.isReadyForMoreMediaData)",
         ]
-        if let full = status.rendererFull { lines.append("Waiting: \(full) renderer is full") }
+        if status.level.videoFull { lines.append("Video renderer is full") }
+        if status.level.audioFull { lines.append("Audio renderer is full") }
         if bufferingSeconds > 0 { lines.append(String(format: "Waiting for data for %.0f s", bufferingSeconds)) }
         if let error = videoRenderer.error { lines.append("Video error: \((error as NSError).domain) \((error as NSError).code) \(error.localizedDescription)") }
         if let error = audioRenderer.error { lines.append("Audio error: \((error as NSError).domain) \((error as NSError).code) \(error.localizedDescription)") }
@@ -424,6 +438,7 @@ final class CinestashEngine {
     private func restart(at seconds: Double) {
         // A start or a seek only needs a short cushion (the read-ahead carries on meanwhile).
         neededAhead = stalls > 2 ? 2.5 : 1.2
+        waitingForSoundSince = nil
         feeder.stop()
         videoRenderer.flush()
         audioRenderer.flush()
