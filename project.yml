@@ -75,6 +75,8 @@ targets:
         BGTaskSchedulerPermittedIdentifiers:
           - $(PRODUCT_BUNDLE_IDENTIFIER).refresh
           - $(PRODUCT_BUNDLE_IDENTIFIER).smartdownloads
+          # One per download session (iOS 26: downloads carry on in the background).
+          - $(PRODUCT_BUNDLE_IDENTIFIER).download.*
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
