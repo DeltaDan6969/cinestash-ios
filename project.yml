@@ -109,3 +109,36 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: Cinestash
             CFBundleURLSchemes: [cinestash]
+        # "Open With" in the Files app: Cinestash can play video files other apps hand it, in place.
+        LSSupportsOpeningDocumentsInPlace: true
+        # Downloads show in the Files app: On My iPhone › Cinestash › Downloads.
+        UIFileSharingEnabled: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Video
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.movie
+              - public.video
+              - public.mpeg-4
+              - com.apple.quicktime-movie
+              - public.avi
+              - public.mpeg
+              - public.mpeg-2-transport-stream
+              - org.matroska.mkv
+              - org.webmproject.webm
+              - com.microsoft.windows-media-wmv
+        # iOS doesn't know MKV (or WebM on older versions) itself, so describe them.
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: org.matroska.mkv
+            UTTypeDescription: Matroska video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [mkv]
+              public.mime-type: [video/x-matroska]
+          - UTTypeIdentifier: org.webmproject.webm
+            UTTypeDescription: WebM video
+            UTTypeConformsTo: [public.movie]
+            UTTypeTagSpecification:
+              public.filename-extension: [webm]
+              public.mime-type: [video/webm]

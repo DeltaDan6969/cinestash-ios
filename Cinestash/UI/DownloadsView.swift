@@ -29,7 +29,8 @@ struct DownloadsView: View {
                 Toggle("Delete After Watching", isOn: $autoDeleteWatched)
                     .onChange(of: autoDeleteWatched) { _, on in if on { downloads.removeAllWatched() } }
             } footer: {
-                Text("Downloaded videos play without internet. Downloads continue briefly in the background and resume when you open Cinestash again. "
+                Text("Downloaded videos play without internet. You'll also find them in the Files app: On My iPhone › Cinestash › Downloads. "
+                     + "Downloads continue briefly in the background and resume when you open Cinestash again. "
                      + "With Delete After Watching on, a download is removed once you finish it.")
             }
             if !active.isEmpty {
@@ -52,6 +53,7 @@ struct DownloadsView: View {
                                         "\(Int(($0.fraction * 100).rounded(.down)))% · \($0.summary)"
                                     } ?? "Starting…")
                                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                    .lineLimit(1).minimumScaleFactor(0.7)   // one line, so the row doesn't change height
                                 }
                             }
                             Button {
@@ -80,6 +82,12 @@ struct DownloadsView: View {
                                 title(record)
                                 Text(record.errorMessage ?? "Download failed.").font(.caption).foregroundStyle(.orange).lineLimit(2)
                             }
+                            Spacer(minLength: 0)
+                            Button { retry(record) } label: {
+                                Image(systemName: "arrow.clockwise.circle.fill").font(.title2).foregroundStyle(.orange)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Retry download")
                         }
                         .swipeActions {
                             Button("Remove", role: .destructive) { downloads.delete(record.key) }
@@ -121,6 +129,7 @@ struct DownloadsView: View {
             }
         }
         .navigationTitle("Downloads")
+        .onAppear { downloads.forgetMissingFiles() }
         .toolbar {
             if !records.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -147,6 +156,8 @@ struct DownloadsView: View {
         let context = record.modelContext
         if let item = try? context?.fetch(FetchDescriptor<LibraryItem>(predicate: #Predicate<LibraryItem> { $0.key == key })).first {
             downloads.download([item])
+        } else {
+            downloads.resume(key)
         }
     }
 

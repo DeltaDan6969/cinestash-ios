@@ -18,15 +18,35 @@ final class DownloadManager: ObservableObject {
     private let registry: SourceRegistry
     private let context: ModelContext
     private var jobs: [String: Task<Void, Never>] = [:]
+    /// Stopped jobs that may still be closing their part file, by library key.
+    private var stopping: [String: Task<Void, Never>] = [:]
+    /// Recent byte counts of running downloads, for a steady speed.
+    private var speedSamples: [String: [(at: Date, bytes: Int64)]] = [:]
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private lazy var session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 120
         config.timeoutIntervalForResource = 24 * 3600
+        // Two downloads of six pieces each. iOS allows only a few connections per host by default, and
+        // everything that goes through the local proxy counts as one host, so pieces waited for a turn.
+        config.httpMaximumConnectionsPerHost = 16
         return URLSession(configuration: config)
     }()
 
+    /// Finished downloads: Documents/Downloads, so they show in the Files app
+    /// (On My iPhone › Cinestash › Downloads) with readable names, e.g. "Avengers Doomsday (2026).mkv".
     nonisolated static let folder: URL = {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        var url = base.appendingPathComponent("Downloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        return url
+    }()
+
+    /// Part-downloaded files, kept out of sight (and where finished downloads were kept before).
+    nonisolated static let partsFolder: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         var url = base.appendingPathComponent("Downloads", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -59,7 +79,9 @@ final class DownloadManager: ObservableObject {
     func errorMessage(of key: String) -> String? { record(key)?.errorMessage }
 
     var usedBytes: Int64 {
-        let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        let files = [Self.folder, Self.partsFolder].flatMap {
+            (try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        }
         return files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
     }
 
@@ -88,8 +110,7 @@ final class DownloadManager: ObservableObject {
     /// Stops a download but keeps what's been fetched, to carry on later.
     func pause(_ key: String) {
         guard let record = record(key), record.state == .downloading || record.state == .queued else { return }
-        jobs[key]?.cancel()
-        jobs[key] = nil
+        stopJob(key)
         progress[key] = nil
         transfers[key] = nil
         record.state = .paused
@@ -143,10 +164,16 @@ final class DownloadManager: ObservableObject {
         removeWatched(keys: watched)
     }
 
+    /// Stops a running job. A new job for the same video waits for this one to let go of the part file.
+    private func stopJob(_ key: String) {
+        guard let job = jobs.removeValue(forKey: key) else { return }
+        job.cancel()
+        stopping[key] = job
+    }
+
     func cancel(_ key: String) {
-        jobs[key]?.cancel()
-        jobs[key] = nil
-        try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(Self.partialName(for: key)))
+        stopJob(key)
+        try? FileManager.default.removeItem(at: Self.partsFolder.appendingPathComponent(Self.partialName(for: key)))
         progress[key] = nil
         transfers[key] = nil
         if let record = record(key) { context.delete(record) }
@@ -157,7 +184,7 @@ final class DownloadManager: ObservableObject {
 
     func delete(_ key: String) {
         if jobs[key] != nil { cancel(key); return }
-        try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(Self.partialName(for: key)))
+        try? FileManager.default.removeItem(at: Self.partsFolder.appendingPathComponent(Self.partialName(for: key)))
         if let record = record(key) {
             if let name = record.localName { try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(name)) }
             context.delete(record)
@@ -167,21 +194,86 @@ final class DownloadManager: ObservableObject {
     }
 
     func deleteAll() {
-        for job in jobs.values { job.cancel() }
-        jobs.removeAll()
+        for key in Array(jobs.keys) { stopJob(key) }
         progress.removeAll()
         transfers.removeAll()
+        // Only Cinestash's own files: anything else put in the folder through the Files app stays.
+        let names = ((try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []).compactMap(\.localName)
+        for name in names { try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(name)) }
+        let parts = (try? FileManager.default.contentsOfDirectory(at: Self.partsFolder, includingPropertiesForKeys: nil)) ?? []
+        for file in parts { try? FileManager.default.removeItem(at: file) }
         try? context.delete(model: DownloadRecord.self)
         try? context.save()
-        let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? []
-        for file in files { try? FileManager.default.removeItem(at: file) }
         revision += 1
+    }
+
+    /// Downloads deleted in the Files app: forget them, so they show as not downloaded.
+    func forgetMissingFiles() {
+        let records = (try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []
+        var changed = false
+        for record in records where record.state == .done {
+            guard let name = record.localName,
+                  FileManager.default.fileExists(atPath: Self.folder.appendingPathComponent(name).path)
+                    // Still in the old hidden folder (moving it failed): keep it, to move next time.
+                    || FileManager.default.fileExists(atPath: Self.partsFolder.appendingPathComponent(name).path) else {
+                context.delete(record); changed = true; continue
+            }
+        }
+        if changed { try? context.save(); revision += 1 }
+    }
+
+    /// Before downloads showed in the Files app they were kept hidden with made-up names.
+    /// Moves them into the Files folder with readable names (once).
+    func moveOldDownloadsToFiles() {
+        let records = (try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []
+        var changed = false
+        for record in records where record.state == .done {
+            guard let name = record.localName else { continue }
+            let old = Self.partsFolder.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: old.path),
+                  !FileManager.default.fileExists(atPath: Self.folder.appendingPathComponent(name).path) else { continue }
+            let ext = (name as NSString).pathExtension
+            let readable = Self.readableName(title: record.title, subtitle: record.subtitle, ext: ext.isEmpty ? "mkv" : ext)
+            if (try? FileManager.default.moveItem(at: old, to: Self.folder.appendingPathComponent(readable))) != nil {
+                record.localName = readable
+                changed = true
+            }
+        }
+        if changed { try? context.save(); revision += 1 }
+    }
+
+    /// "Avengers Doomsday (2026).mkv", "The Bear - S2 E3 Sundae.mkv"; "… 2.mkv" if the name is taken.
+    nonisolated static func readableName(title: String, subtitle: String?, ext: String) -> String {
+        var base = title
+        if let sub = subtitle?.trimmingCharacters(in: .whitespaces), !sub.isEmpty {
+            base += sub.count == 4 && Int(sub) != nil ? " (\(sub))" : " - \(sub)"
+        }
+        let bad = CharacterSet(charactersIn: "/\\:?*\"<>|").union(.newlines).union(.controlCharacters)
+        base = base.components(separatedBy: bad).joined(separator: " ")
+            .replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".")))
+        if base.isEmpty { base = "Video" }
+        base = String(base.prefix(150))
+        var name = "\(base).\(ext)"
+        var n = 2
+        while FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) {
+            name = "\(base) \(n).\(ext)"; n += 1
+        }
+        return name
     }
 
     /// Restarts downloads that were interrupted (app closed, network lost).
     func resumeInterrupted() {
+        moveOldDownloadsToFiles()
+        forgetMissingFiles()
         let records = (try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []
-        for record in records where record.state == .downloading { record.state = .queued }
+        // Only ones that really stopped: a download still running here must not be started a second time.
+        for record in records where record.state == .downloading && jobs[record.key] == nil { record.state = .queued }
+        // Downloads that failed only because the same video was being fetched twice at once (an old bug):
+        // the message named the part file. Start them again.
+        for record in records where record.state == .failed && (record.errorMessage ?? "").contains("partial-") {
+            record.state = .queued
+            record.errorMessage = nil
+        }
         try? context.save()
         startQueued()
     }
@@ -191,6 +283,7 @@ final class DownloadManager: ObservableObject {
         let records = (try? context.fetch(FetchDescriptor<DownloadRecord>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
         var running = jobs.count
         for record in records where record.state == .queued && running < 2 {
+            if jobs[record.key] != nil { record.state = .downloading; continue }   // already running
             if let problem = spaceProblem(for: record) {
                 record.state = .failed
                 record.errorMessage = problem
@@ -225,19 +318,26 @@ final class DownloadManager: ObservableObject {
 
     private func start(_ record: DownloadRecord) {
         let key = record.key
+        guard jobs[key] == nil else { return }
         let file = RemoteItem(id: record.fileID, name: record.fileName, isFolder: false, size: record.expectedBytes, modified: nil)
         let sourceID = record.sourceID
         let expected = record.expectedBytes
         progress[key] = 0
         transfers[key] = nil
+        speedSamples[key] = nil
         beginBackgroundTime()
+        let previous = stopping.removeValue(forKey: key)
         jobs[key] = Task { [weak self] in
+            await previous?.value
             guard let self else { return }
+            if previous != nil { transfers[key] = nil; speedSamples[key] = nil }   // its last report
             do {
+                try Task.checkCancellation()
                 let source = try registry.source(id: sourceID)
                 let request = try await source.playbackRequest(for: file)
                 let url = request.needsProxy ? try await LocalStreamProxy.shared.localURL(for: request) : request.url
                 let name = try await fetchInChunks(key: key, url: url, fileName: file.name, expected: expected)
+                if Task.isCancelled { try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(name)); return }
                 finish(key, localName: name)
             } catch is CancellationError {
                 // Cancelled or deleted: cancel() already cleaned up.
@@ -254,8 +354,9 @@ final class DownloadManager: ObservableObject {
     /// the last piece that was fully written.
     private func fetchInChunks(key: String, url: URL, fileName: String, expected: Int64) async throws -> String {
         let ext = VideoFormats.ext(fileName).isEmpty ? "mkv" : VideoFormats.ext(fileName)
-        let partial = Self.folder.appendingPathComponent(Self.partialName(for: key))
-        let finalName = "\(UUID().uuidString).\(ext)"
+        let partial = Self.partsFolder.appendingPathComponent(Self.partialName(for: key))
+        let title = record(key)?.title ?? (fileName as NSString).deletingPathExtension
+        let subtitle = record(key)?.subtitle
         let session = self.session
 
         let probe = try await Self.probe(session: session, url: url)
@@ -263,6 +364,7 @@ final class DownloadManager: ObservableObject {
             // The server can't send pieces: fetch the whole file in one go.
             let temp = try await Self.fetchPiece(session: session, url: url, range: nil)
             try? FileManager.default.removeItem(at: partial)
+            let finalName = Self.readableName(title: title, subtitle: subtitle, ext: ext)
             try FileManager.default.moveItem(at: temp, to: Self.folder.appendingPathComponent(finalName))
             return finalName
         }
@@ -277,6 +379,11 @@ final class DownloadManager: ObservableObject {
         let onDisk = Int64(try handle.seekToEnd())
         var done = min(onDisk, record(key)?.bytes ?? 0, total)
         try handle.truncate(atOffset: UInt64(done))
+        // The saved count must never be ahead of the file, or a later resume would leave a gap in the video.
+        if let record = record(key), record.bytes != done {
+            record.bytes = done
+            try? context.save()
+        }
         // When paused or interrupted, remember exactly how far it got.
         defer {
             if let record = record(key), record.state != .done, done > record.bytes {
@@ -289,15 +396,26 @@ final class DownloadManager: ObservableObject {
         let parallel = 6
         var nextStart = done
         var finished: [Int64: Int64] = [:]     // start → length, waiting to join `done`
-        var received = done
         var lastSaved = done
-        report(key, written: received, total: total)
+        report(key, written: done, total: total)
+
+        // Pieces are 16 MB and tend to finish in bunches, so count bytes as they arrive instead:
+        // otherwise progress jumps and the speed swings between very high and nothing.
+        let meter = PieceMeter(completed: done)
+        let ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                self?.report(key, written: min(total, meter.received), total: total)
+            }
+        }
+        defer { ticker.cancel() }
 
         try await withThrowingTaskGroup(of: (Int64, Int64, URL).self) { group in
             var inFlight = 0
             while inFlight < parallel && nextStart < total {
                 let start = nextStart, end = min(nextStart + pieceSize, total) - 1
-                group.addTask { (start, end - start + 1, try await Self.fetchPiece(session: session, url: url, range: (start, end))) }
+                group.addTask { (start, end - start + 1, try await Self.fetchPiece(session: session, url: url, range: (start, end), meter: meter)) }
                 nextStart = end + 1
                 inFlight += 1
             }
@@ -305,22 +423,24 @@ final class DownloadManager: ObservableObject {
                 inFlight -= 1
                 defer { try? FileManager.default.removeItem(at: temp) }
                 try Task.checkCancellation()
-                let data = try Data(contentsOf: temp, options: .alwaysMapped)
-                try handle.seek(toOffset: UInt64(start))
-                try handle.write(contentsOf: data)
+                // Off the main thread, so writing doesn't hold up the app or the other pieces.
+                try await Task.detached(priority: .utility) {
+                    let data = try Data(contentsOf: temp, options: .alwaysMapped)
+                    try handle.seek(toOffset: UInt64(start))
+                    try handle.write(contentsOf: data)
+                }.value
                 finished[start] = length
-                received += length
+                meter.finish(start, length: length)
                 while let joined = finished.removeValue(forKey: done) { done += joined }
                 if done - lastSaved >= 64 * 1024 * 1024, let record = record(key) {
                     record.bytes = done
                     try? context.save()
                     lastSaved = done
                 }
-                report(key, written: received, total: total)
 
                 if nextStart < total {
                     let start = nextStart, end = min(nextStart + pieceSize, total) - 1
-                    group.addTask { (start, end - start + 1, try await Self.fetchPiece(session: session, url: url, range: (start, end))) }
+                    group.addTask { (start, end - start + 1, try await Self.fetchPiece(session: session, url: url, range: (start, end), meter: meter)) }
                     nextStart = end + 1
                     inFlight += 1
                 }
@@ -328,6 +448,7 @@ final class DownloadManager: ObservableObject {
         }
 
         try handle.close()
+        let finalName = Self.readableName(title: title, subtitle: subtitle, ext: ext)
         try FileManager.default.moveItem(at: partial, to: Self.folder.appendingPathComponent(finalName))
         return finalName
     }
@@ -357,14 +478,16 @@ final class DownloadManager: ObservableObject {
     }
 
     /// Fetches one range (or the whole file) to a temporary file, retrying a few times.
-    nonisolated private static func fetchPiece(session: URLSession, url: URL, range: (Int64, Int64)?) async throws -> URL {
+    nonisolated private static func fetchPiece(session: URLSession, url: URL, range: (Int64, Int64)?,
+                                               meter: PieceMeter? = nil) async throws -> URL {
+        let watcher = range.flatMap { range in meter.map { PieceWatcher(meter: $0, start: range.0) } }
         var request = URLRequest(url: url)
         if let range { request.setValue("bytes=\(range.0)-\(range.1)", forHTTPHeaderField: "Range") }
         request.timeoutInterval = 60
         var attempt = 0
         while true {
             do {
-                let (temp, response) = try await session.download(for: request)
+                let (temp, response) = try await session.download(for: request, delegate: watcher)
                 guard let http = response as? HTTPURLResponse else { throw DownloadError.badResponse(nil, nil) }
                 let ok = range == nil ? (200..<300).contains(http.statusCode) : http.statusCode == 206
                 guard ok else {
@@ -401,13 +524,20 @@ final class DownloadManager: ObservableObject {
     }
 
     private func report(_ key: String, written: Int64, total: Int64) {
-        guard total > 0 else { return }
+        // Paused or cancelled while this was on its way: don't bring its progress back.
+        guard total > 0, jobs[key] != nil else { return }
         let now = Date()
         let last = transfers[key]
+        // A retried piece starts again from nothing: hold still rather than going backwards.
+        let written = max(written, last?.written ?? 0)
+        // Average over the last ten seconds.
+        var samples = speedSamples[key] ?? []
+        samples.append((now, written))
+        samples.removeAll { now.timeIntervalSince($0.at) > 10 }
+        speedSamples[key] = samples
         var speed = last?.bytesPerSecond ?? 0
-        if let last, now > last.updatedAt, written > last.written {
-            let instant = Double(written - last.written) / now.timeIntervalSince(last.updatedAt)
-            speed = speed > 0 ? speed * 0.6 + instant * 0.4 : instant   // smoothed
+        if let first = samples.first, now.timeIntervalSince(first.at) >= 2 {
+            speed = Double(written - first.bytes) / now.timeIntervalSince(first.at)
         }
         transfers[key] = Transfer(written: written, expected: total, bytesPerSecond: max(0, speed), updatedAt: now)
         progress[key] = min(1, Double(written) / Double(total))
@@ -446,6 +576,17 @@ final class DownloadManager: ObservableObject {
     private static func describe(_ error: Error) -> String {
         if let error = error as? DownloadError { return error.localizedDescription }
         if let mega = error as? MegaError { return mega.localizedDescription }
+        if error is CocoaError || (error as NSError).domain == NSCocoaErrorDomain || (error as NSError).domain == NSPOSIXErrorDomain {
+            // A file problem on the phone (e.g. the part-downloaded file went missing): not the user's to read.
+            return "The download was interrupted. Tap Retry to try again."
+        }
+        if let url = error as? URLError {
+            switch url.code {
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost:
+                return "The connection dropped. Tap Retry to carry on where it stopped."
+            default: break
+            }
+        }
         return error.localizedDescription
     }
 
@@ -515,6 +656,32 @@ enum DownloadError: LocalizedError {
         case let code: return "The cloud returned error \(code). Tap Retry to continue where it stopped."
         }
     }
+}
+
+/// Adds up what a download has received: finished pieces plus what the running ones have so far.
+private final class PieceMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed: Int64
+    private var tasks: [Int64: URLSessionTask] = [:]   // by the piece's start
+
+    init(completed: Int64) { self.completed = completed }
+
+    func set(_ task: URLSessionTask, for start: Int64) { lock.withLock { tasks[start] = task } }
+    func finish(_ start: Int64, length: Int64) { lock.withLock { tasks[start] = nil; completed += length } }
+    var received: Int64 { lock.withLock { tasks.values.reduce(completed) { $0 + $1.countOfBytesReceived } } }
+}
+
+/// Hands a piece's URLSession task to the meter (a retry replaces the one before).
+private final class PieceWatcher: NSObject, URLSessionTaskDelegate {
+    private let meter: PieceMeter
+    private let start: Int64
+
+    init(meter: PieceMeter, start: Int64) {
+        self.meter = meter
+        self.start = start
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { meter.set(task, for: start) }
 }
 
 /// A running download's progress.

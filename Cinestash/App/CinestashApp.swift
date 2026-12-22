@@ -90,6 +90,12 @@ struct RootView: View {
             openRequest.open(id, context: AppServices.shared.container.mainContext)
         }
         .sheet(item: $openRequest.target) { OpenedTitleView(target: $0) }
+        .sheet(isPresented: $openRequest.showDownloads) {
+            NavigationStack {
+                DownloadsView()
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { openRequest.showDownloads = false } } }
+            }
+        }
         .overlay {
             if playback.isPreparing {
                 ZStack {
