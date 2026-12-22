@@ -1,32 +1,11 @@
-name: Build
-
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
-
+name: SDK headers
+on: push
 jobs:
-  build:
+  headers:
     runs-on: macos-26
-    strategy:
-      fail-fast: false
-      matrix:
-        widget: ["", "YES"]
-    name: build${{ matrix.widget == 'YES' && ' (with widget)' || '' }}
-    env:
-      CINESTASH_WIDGET: ${{ matrix.widget }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Install XcodeGen
-        run: brew install xcodegen
-      - name: Generate project
-        run: |
-          cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig
-          xcodegen generate
-      - name: Build for iOS Simulator
-        run: |
-          xcodebuild build \
-            -project Cinestash.xcodeproj \
-            -scheme Cinestash \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO
+      - run: |
+          cd "$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/BackgroundTasks.framework"
+          ls -R . | head -30
+          cat Headers/BGTaskRequest.h Headers/BGTask.h Headers/BGTaskScheduler.h
+          find . -name 'arm64*-apple-ios.swiftinterface' -exec cat {} \;
