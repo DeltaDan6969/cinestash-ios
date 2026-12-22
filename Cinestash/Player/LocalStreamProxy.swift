@@ -559,7 +559,17 @@ private final class ParallelForwarder: @unchecked Sendable {
     private let span: ClosedRange<Int64>
     private let planner: (String?) async throws -> ProxyPlan
     private let patches: [MP4SampleEntryFix.Patch]
-    private let session: URLSession
+    /// Shared, so connections to the cloud stay open from one range to the next. Downloads ask for a
+    /// new range every 16 MB; reconnecting each time kept dropping the speed back to a slow start.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 60
+        // Two downloads of six ranges each, plus playback, without waiting for one another.
+        config.httpMaximumConnectionsPerHost = 64
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
     private let lock = NSLock()
     private var closed = false
     private var runner: Task<Void, Never>?
@@ -571,11 +581,6 @@ private final class ParallelForwarder: @unchecked Sendable {
         self.span = span
         self.planner = planner
         self.patches = patches
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 60
-        config.httpMaximumConnectionsPerHost = Self.parallel + 2
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        session = URLSession(configuration: config)
     }
 
     /// The bytes a response head promises: its Content-Range, or the whole Content-Length.
@@ -630,7 +635,6 @@ private final class ParallelForwarder: @unchecked Sendable {
         }
         defer {
             for part in pending { part.task.cancel() }
-            session.invalidateAndCancel()
         }
         while pending.count < Self.parallel && next <= span.upperBound { launch() }
 
@@ -676,7 +680,7 @@ private final class ParallelForwarder: @unchecked Sendable {
             do {
                 let plan = try await planner("bytes=\(range.lowerBound)-\(range.upperBound)")
                 guard let request = plan.request else { throw UpstreamRefused(status: 0) }
-                let (data, response) = try await session.data(for: request)
+                let (data, response) = try await Self.session.data(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard (200..<300).contains(status) else { throw UpstreamRefused(status: status) }
                 let out = plan.transform?.process(data) ?? data

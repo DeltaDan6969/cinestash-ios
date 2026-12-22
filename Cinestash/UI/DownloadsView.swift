@@ -53,6 +53,7 @@ struct DownloadsView: View {
                                         "\(Int(($0.fraction * 100).rounded(.down)))% · \($0.summary)"
                                     } ?? "Starting…")
                                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                    .lineLimit(1).minimumScaleFactor(0.7)   // one line, so the row doesn't change height
                                 }
                             }
                             Button {
