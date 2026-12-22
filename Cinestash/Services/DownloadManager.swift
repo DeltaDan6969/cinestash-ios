@@ -222,6 +222,22 @@ final class DownloadManager: ObservableObject {
         if changed { try? context.save(); revision += 1 }
     }
 
+    /// Frees space taken by files no download uses any more (left by older versions, or by a crash).
+    /// Only looks in the hidden folder, never in the one the Files app shows, and only at names Cinestash made.
+    private func removeLeftovers() {
+        // If the list of downloads can't be read, everything would look unused: leave it all alone.
+        guard let records = try? context.fetch(FetchDescriptor<DownloadRecord>()),
+              let files = try? FileManager.default.contentsOfDirectory(at: Self.partsFolder, includingPropertiesForKeys: nil) else { return }
+        var inUse = Set(records.compactMap(\.localName))
+        for record in records where record.state != .done { inUse.insert(Self.partialName(for: record.key)) }
+        for file in files where !inUse.contains(file.lastPathComponent) {
+            let name = file.lastPathComponent
+            let isPart = name.hasPrefix("partial-") && name.hasSuffix(".part")
+            let isOldDownload = UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil
+            if isPart || isOldDownload { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
     /// Before downloads showed in the Files app they were kept hidden with made-up names.
     /// Moves them into the Files folder with readable names (once).
     func moveOldDownloadsToFiles() {
@@ -265,6 +281,7 @@ final class DownloadManager: ObservableObject {
     func resumeInterrupted() {
         moveOldDownloadsToFiles()
         forgetMissingFiles()
+        removeLeftovers()
         let records = (try? context.fetch(FetchDescriptor<DownloadRecord>())) ?? []
         // Only ones that really stopped: a download still running here must not be started a second time.
         for record in records where record.state == .downloading && jobs[record.key] == nil { record.state = .queued }
