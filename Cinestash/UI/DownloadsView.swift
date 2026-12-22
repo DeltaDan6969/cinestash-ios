@@ -30,7 +30,7 @@ struct DownloadsView: View {
                     .onChange(of: autoDeleteWatched) { _, on in if on { downloads.removeAllWatched() } }
             } footer: {
                 Text("Downloaded videos play without internet. You'll also find them in the Files app: On My iPhone › Cinestash › Downloads. "
-                     + "Downloads continue briefly in the background and resume when you open Cinestash again. "
+                     + backgroundNote
                      + "With Delete After Watching on, a download is removed once you finish it.")
             }
             if !active.isEmpty {
@@ -149,6 +149,13 @@ struct DownloadsView: View {
         .confirmationDialog("Delete all downloads?", isPresented: $confirmDeleteAll, titleVisibility: .visible) {
             Button("Delete All", role: .destructive) { downloads.deleteAll() }
         }
+    }
+
+    private var backgroundNote: String {
+        if #available(iOS 26.0, *) {
+            return "Downloads carry on while you use other apps, unless you swipe Cinestash closed. "
+        }
+        return "Downloads continue briefly in the background and resume when you open Cinestash again. "
     }
 
     private func retry(_ record: DownloadRecord) {

@@ -5,8 +5,8 @@ import UIKit
 /// Saves videos to the device for offline viewing.
 ///
 /// Files are fetched through the local stream proxy, so every source works the same
-/// way (including MEGA, which needs decrypting). Downloads continue for a while after
-/// leaving the app and pick up again the next time it opens.
+/// way (including MEGA, which needs decrypting). Downloads carry on after leaving the app
+/// (only briefly before iOS 26) and pick up again the next time it opens.
 @MainActor
 final class DownloadManager: ObservableObject {
     /// Progress (0…1) of running downloads, by library key.
@@ -113,6 +113,7 @@ final class DownloadManager: ObservableObject {
         stopJob(key)
         progress[key] = nil
         transfers[key] = nil
+        stopCounting(key)
         record.state = .paused
         try? context.save()
         revision += 1
@@ -176,6 +177,7 @@ final class DownloadManager: ObservableObject {
         try? FileManager.default.removeItem(at: Self.partsFolder.appendingPathComponent(Self.partialName(for: key)))
         progress[key] = nil
         transfers[key] = nil
+        stopCounting(key)
         if let record = record(key) { context.delete(record) }
         try? context.save()
         revision += 1
@@ -194,7 +196,7 @@ final class DownloadManager: ObservableObject {
     }
 
     func deleteAll() {
-        for key in Array(jobs.keys) { stopJob(key) }
+        for key in Array(jobs.keys) { stopJob(key); stopCounting(key) }
         progress.removeAll()
         transfers.removeAll()
         // Only Cinestash's own files: anything else put in the folder through the Files app stays.
@@ -205,6 +207,8 @@ final class DownloadManager: ObservableObject {
         try? context.delete(model: DownloadRecord.self)
         try? context.save()
         revision += 1
+        endBackgroundTimeIfIdle()
+        updateLiveActivity(force: true)
     }
 
     /// Downloads deleted in the Files app: forget them, so they show as not downloaded.
@@ -312,6 +316,7 @@ final class DownloadManager: ObservableObject {
             start(record)
         }
         try? context.save()
+        keepRunningInBackground()
         updateLiveActivity(force: true)
     }
 
@@ -558,6 +563,7 @@ final class DownloadManager: ObservableObject {
         }
         transfers[key] = Transfer(written: written, expected: total, bytesPerSecond: max(0, speed), updatedAt: now)
         progress[key] = min(1, Double(written) / Double(total))
+        if #available(iOS 26.0, *) { ContinuedDownloads.shared.report(key, written: written, expected: total) }
         updateLiveActivity()
     }
 
@@ -575,6 +581,7 @@ final class DownloadManager: ObservableObject {
         guard let current = running.first(where: { transfers[$0.key] != nil }) ?? running.first else {
             // Paused or failed isn't finished: just take the card away.
             let stopped = records.contains { $0.state == .paused || $0.state == .failed }
+            if #available(iOS 26.0, *) { ContinuedDownloads.shared.finish() }
             DownloadActivityController.shared.end(finished: !stopped)
             return
         }
@@ -584,6 +591,16 @@ final class DownloadManager: ObservableObject {
             fraction: transfer?.fraction ?? 0,
             detail: transfer?.summary ?? "Starting…",
             othersCount: running.count - 1 + waiting)
+        if #available(iOS 26.0, *), ContinuedDownloads.shared.isActive {
+            // iOS shows its own card for these: two would be confusing.
+            for record in records where record.state == .queued {
+                ContinuedDownloads.shared.report(record.key, written: record.bytes, expected: record.expectedBytes)
+            }
+            let more = state.othersCount > 0 ? " · \(state.othersCount) more" : ""
+            ContinuedDownloads.shared.describe(title: "Downloading \(state.title)", detail: state.detail + more)
+            DownloadActivityController.shared.end(finished: false)
+            return
+        }
         DownloadActivityController.shared.show(state)
     }
 
@@ -613,6 +630,7 @@ final class DownloadManager: ObservableObject {
         jobs[key] = nil
         progress[key] = nil
         transfers[key] = nil
+        stopCounting(key)
         if let record = record(key) {
             record.state = .failed
             record.errorMessage = message
@@ -632,11 +650,26 @@ final class DownloadManager: ObservableObject {
             record.localName = localName
             let size = (try? Self.folder.appendingPathComponent(localName).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             record.bytes = Int64(size)
+            if #available(iOS 26.0, *) {
+                ContinuedDownloads.shared.report(key, written: record.bytes, expected: record.bytes)
+            }
         }
         try? context.save()
         revision += 1
         endBackgroundTimeIfIdle()
         startQueued()
+    }
+
+    /// iOS 26 and later: keeps downloads going for as long as they need while other apps are in use.
+    private func keepRunningInBackground() {
+        guard #available(iOS 26.0, *), let key = jobs.keys.first else { return }
+        ContinuedDownloads.shared.begin(title: "Downloading \(record(key)?.title ?? "video")") { [weak self] in
+            self?.jobs.isEmpty == false
+        }
+    }
+
+    private func stopCounting(_ key: String) {
+        if #available(iOS 26.0, *) { ContinuedDownloads.shared.forget(key) }
     }
 
     // Ask iOS for extra time so downloads keep going briefly after leaving the app.
@@ -660,6 +693,7 @@ final class DownloadManager: ObservableObject {
     func appBecameActive() {
         guard !jobs.isEmpty else { return }
         beginBackgroundTime()
+        keepRunningInBackground()
         updateLiveActivity(force: true)
     }
 
