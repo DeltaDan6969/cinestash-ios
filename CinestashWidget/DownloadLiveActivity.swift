@@ -6,7 +6,7 @@ import SwiftUI
 struct DownloadLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DownloadActivityAttributes.self) { context in
-            LockScreenDownloadView(state: context.state)
+            LockScreenDownloadView(state: context.state, isStale: context.isStale)
                 .padding(16)
                 .activityBackgroundTint(Color.black.opacity(0.85))
                 .activitySystemActionForegroundColor(.orange)
@@ -27,8 +27,9 @@ struct DownloadLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 6) {
                         ProgressView(value: context.state.fraction).tint(.orange)
-                        Text(detail(context.state)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(detail(context.state, isStale: context.isStale)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
+                    .padding(.horizontal, 8)   // clear of the rounded corners, which cut off the first digit
                 }
             } compactLeading: {
                 Image(systemName: "arrow.down.circle.fill").foregroundStyle(.orange)
@@ -45,13 +46,16 @@ struct DownloadLiveActivity: Widget {
     }
 }
 
-private func detail(_ state: DownloadActivityAttributes.ContentState) -> String {
+private func detail(_ state: DownloadActivityAttributes.ContentState, isStale: Bool) -> String {
+    // No news for a minute (e.g. the app was closed): old numbers would look like a download still running.
+    if isStale, !state.finished { return "Paused · open Cinestash to carry on" }
     guard state.othersCount > 0, !state.finished else { return state.detail }
     return state.detail + " · \(state.othersCount) more"
 }
 
 private struct LockScreenDownloadView: View {
     let state: DownloadActivityAttributes.ContentState
+    let isStale: Bool
 
     var body: some View {
         HStack(spacing: 14) {
@@ -69,7 +73,7 @@ private struct LockScreenDownloadView: View {
                 if let subtitle = state.subtitle {
                     Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
                 }
-                Text(detail(state)).font(.caption).foregroundStyle(.white.opacity(0.7)).monospacedDigit().lineLimit(1)
+                Text(detail(state, isStale: isStale)).font(.caption).foregroundStyle(.white.opacity(0.7)).monospacedDigit().lineLimit(1)
             }
             Spacer(minLength: 0)
             if !state.finished {

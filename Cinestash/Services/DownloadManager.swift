@@ -567,13 +567,15 @@ final class DownloadManager: ObservableObject {
 
     /// Shows the running download on the Lock Screen and in the Dynamic Island.
     private func updateLiveActivity(force: Bool = false) {
-        guard force || Date().timeIntervalSince(lastActivityUpdate) >= 2 else { return }
+        guard force || Date().timeIntervalSince(lastActivityUpdate) >= 5 else { return }
         lastActivityUpdate = Date()
         let records = (try? context.fetch(FetchDescriptor<DownloadRecord>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
         let running = records.filter { $0.state == .downloading }
         let waiting = records.filter { $0.state == .queued }.count
         guard let current = running.first(where: { transfers[$0.key] != nil }) ?? running.first else {
-            DownloadActivityController.shared.end()
+            // Paused or failed isn't finished: just take the card away.
+            let stopped = records.contains { $0.state == .paused || $0.state == .failed }
+            DownloadActivityController.shared.end(finished: !stopped)
             return
         }
         let transfer = transfers[current.key]
@@ -641,8 +643,24 @@ final class DownloadManager: ObservableObject {
     private func beginBackgroundTime() {
         guard backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Downloads") { [weak self] in
-            MainActor.assumeIsolated { self?.endBackgroundTime() }
+            MainActor.assumeIsolated { self?.backgroundTimeRanOut() }
         }
+    }
+
+    /// iOS is about to suspend the app: take the download out of the Dynamic Island first,
+    /// or it stays there frozen on its last numbers.
+    private func backgroundTimeRanOut() {
+        Task {
+            await DownloadActivityController.shared.suspend()
+            endBackgroundTime()
+        }
+    }
+
+    /// Back in the app: ask for background time again (the last lot may be used up) and show progress again.
+    func appBecameActive() {
+        guard !jobs.isEmpty else { return }
+        beginBackgroundTime()
+        updateLiveActivity(force: true)
     }
 
     private func endBackgroundTimeIfIdle() {

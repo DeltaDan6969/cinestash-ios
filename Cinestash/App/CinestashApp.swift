@@ -66,6 +66,7 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active:
+                AppServices.shared.downloads.appBecameActive()
                 scanner.scanIfStale()
                 AppServices.shared.sync.pull()
                 Task { await AppServices.shared.trakt.importWatchlist() }
