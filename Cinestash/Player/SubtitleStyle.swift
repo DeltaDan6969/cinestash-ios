@@ -133,6 +133,7 @@ struct StyledSubtitle: View {
 
 /// Settings → Subtitle Style, and the player's Subtitles → Style… sheet.
 struct SubtitleStyleView: View {
+    @AppStorage(SettingsKeys.styledSubtitles) private var styledSubtitles = true
     @Binding var style: SubtitleStyle
     var onChange: ((SubtitleStyle) -> Void)?
 
@@ -172,6 +173,11 @@ struct SubtitleStyleView: View {
                 }
             } footer: {
                 Text("Size is in the player's Subtitles menu. The VLC fallback player uses colour, bold and background only.")
+            }
+            Section {
+                Toggle("Use the File's Own Styling", isOn: $styledSubtitles)
+            } footer: {
+                Text("Some subtitles, often in anime, come with their own fonts, colours and positions. Turn this off to show them in your style instead.")
             }
             Section {
                 Button("Reset to Default") { style = SubtitleStyle() }

@@ -66,6 +66,8 @@ enum SettingsKeys {
     static let openSubtitlesUser = "openSubtitlesUser"
     static let subtitleLanguages = "subtitleLanguages"
     static let subtitleScale = "subtitleScale"
+    /// Draw styled (ASS) subtitles the way the file says, not in the user's subtitle style.
+    static let styledSubtitles = "styledSubtitles"
     static let autoPlayNext = "autoPlayNext"
     static let skipIntroSeconds = "skipIntroSeconds"
     static let iCloudSync = "iCloudSync"

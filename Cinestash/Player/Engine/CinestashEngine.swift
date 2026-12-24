@@ -92,6 +92,7 @@ final class CinestashEngine {
     /// When there was enough video to start but not yet enough sound.
     private var waitingForSoundSince: Date?
     private var didStart = false
+    private var fontTask: Task<Void, Never>?
 
     private init(setup: EngineSetup, log: EngineLog) {
         self.setup = setup
@@ -123,6 +124,9 @@ final class CinestashEngine {
         synchronizer.addRenderer(videoRenderer)
         synchronizer.addRenderer(audioRenderer)
         feeder.textTracks = textTracks
+        for track in setup.header.tracks where track.kind == .subtitle && SubtitleParser.isStyled(track.codecID) {
+            store.setScript("mkv:\(track.number)", ASSScript(header: String(decoding: track.codecPrivate, as: UTF8.self)))
+        }
         feeder.configure(video: videoRenderer, audio: audioRenderer, audioSetup: audioSetup, synchronizer: synchronizer)
 
         let center = NotificationCenter.default
@@ -148,7 +152,20 @@ final class CinestashEngine {
 
     // MARK: Playback
 
+    /// Loads the fonts the file brings for its styled subtitles, alongside playback.
+    private func loadSubtitleFonts() {
+        guard let at = setup.header.attachmentsAt, textTracks.contains(where: { SubtitleParser.isStyled($0.codecID) }) else { return }
+        let source = setup.source, log = self.log
+        fontTask = Task.detached(priority: .utility) {
+            let fonts = await MatroskaReader.fonts(source, at: at)
+            guard !Task.isCancelled else { return }
+            for font in fonts { SubtitleFonts.shared.add(font) }
+            log.add("Subtitle fonts in the file: \(fonts.count)")
+        }
+    }
+
     func start(at seconds: Double) {
+        if !didStart { loadSubtitleFonts() }
         startedAt = Date()
         didStart = true
         log.add(String(format: "Start at %.1f s", seconds))
@@ -271,6 +288,8 @@ final class CinestashEngine {
     }
 
     func stop() {
+        fontTask?.cancel()
+        SubtitleFonts.shared.removeAll()
         feeder.stop()
         synchronizer.rate = 0
         videoRenderer.flush(removingDisplayedImage: true, completionHandler: nil)

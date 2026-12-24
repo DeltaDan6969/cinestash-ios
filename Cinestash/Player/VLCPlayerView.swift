@@ -91,6 +91,8 @@ final class VLCPlayerModel: ObservableObject {
     let engine: CinestashEngine?
     /// The subtitle line to show over the picture (the engine doesn't draw subtitles itself).
     @Published var subtitleText: String?
+    /// Styled subtitle lines, drawn the way the file says (then `subtitleText` is nil).
+    @Published var styledSubtitle: ASSFrame?
     /// The picture subtitle (Blu-ray PGS, DVD VobSub) to draw over the video, if one's showing.
     @Published var subtitleImage: ImageCue?
     /// Live playback details from the engine, shown when asked for or when something's wrong.
@@ -880,6 +882,9 @@ extension VLCPlayerModel {
         let id = Int32(10_000 + engineSubtitles.count)
         let key = "file:\(id)"
         engine.cueStore.set(key, cues)
+        if cues.contains(where: { $0.styled != nil }) {
+            engine.cueStore.setScript(key, ASSScript(header: SubtitleParser.decode(data)))
+        }
         engineSubtitles[id] = key
         engineSubtitleTracks.append(Track(id: id, name: name))
         subtitleTracks = engineSubtitleTracks
@@ -906,7 +911,11 @@ extension VLCPlayerModel {
     fileprivate func updateSubtitleText() {
         guard let engine else { return }
         let now = engine.currentTime - subtitleDelay
-        let text = activeCues.flatMap { engine.cueStore.text($0, at: now) }
+        let useStyling = UserDefaults.standard.object(forKey: SettingsKeys.styledSubtitles) as? Bool ?? true
+        let styled = useStyling ? activeCues.flatMap { engine.cueStore.styled($0, at: now) } : nil
+        let visible = styled?.events.isEmpty == false ? styled : nil
+        if visible != styledSubtitle { styledSubtitle = visible }
+        let text = styled != nil ? nil : activeCues.flatMap { engine.cueStore.text($0, at: now) }
         if text != subtitleText { subtitleText = text }
         let image = engine.imageCue(at: now)
         if image?.startNs != subtitleImage?.startNs || (image == nil) != (subtitleImage == nil) { subtitleImage = image }
@@ -1063,6 +1072,14 @@ struct VLCPlayerScreen: View {
                     }
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
+                }
+
+                if let engine = model.engine, !shrinkVideo, let styled = model.styledSubtitle {
+                    ASSOverlay(frame: styled, video: engine.videoSize, fill: model.fillScreen, lift: showControls ? 120 : 0)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                        .accessibilityElement()
+                        .accessibilityLabel(styled.events.map(\.plainText).joined(separator: "\n"))
                 }
 
                 // The Cinestash engine's subtitles (VLC draws its own into the picture).

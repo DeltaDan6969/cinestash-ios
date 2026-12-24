@@ -209,7 +209,7 @@ enum RemuxCache {
         var version: Int?
     }
 
-    private static let currentVersion = 3
+    private static let currentVersion = 4
 
     private static var folder: URL {
         let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Remux", isDirectory: true)
