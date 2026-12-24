@@ -247,7 +247,7 @@ struct SettingsView: View {
                         HStack { Text("Smart Downloads"); if !store.isPro { ProBadge() } }
                     }
                     if smartDownloads {
-                        Stepper("Keep \(smartCount) episode\(smartCount == 1 ? "" : "s") ready per show", value: $smartCount, in: 1...5)
+                        Stepper("Keep \(smartCount) episodes ready per show", value: $smartCount, in: 1...5)
                     }
                 } header: {
                     Text("Storage")

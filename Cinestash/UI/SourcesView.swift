@@ -95,7 +95,7 @@ extension SourcesView {
     private func folderDetail(_ folder: LibraryFolder) -> String {
         let count = countsByFolder[folder.id] ?? 0
         var parts = [registry.account(id: folder.sourceID)?.name ?? String(localized: "Missing source")]
-        parts.append("\(count) video\(count == 1 ? "" : "s") in library")
+        parts.append(String(localized: "\(count) videos in library"))
         if let date = folder.lastScanned {
             parts.append("scanned \(date.formatted(.relative(presentation: .named)))")
         } else {

@@ -183,3 +183,17 @@ final class MediaServerTests: XCTestCase {
         XCTAssertNil(SMBSource.Address("  "))
     }
 }
+
+final class LanguageTests: XCTestCase {
+    func testTranslationsAndPlurals() throws {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "de", ofType: "lproj"))
+        let german = try XCTUnwrap(Bundle(path: path))
+        let locale = Locale(identifier: "de")
+        XCTAssertEqual(String(localized: "Movies", bundle: german, locale: locale), "Filme")
+        XCTAssertEqual(String(localized: "\(1) episodes", bundle: german, locale: locale), "1 Folge")
+        XCTAssertEqual(String(localized: "\(3) episodes", bundle: german, locale: locale), "3 Folgen")
+        let took = "3s"
+        XCTAssertEqual(String(localized: "Added \(1) new videos to your library (\(took)).", bundle: german, locale: locale),
+                       "1 neues Video zur Mediathek hinzugefügt (3s).")
+    }
+}

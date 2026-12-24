@@ -19,4 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: scripts/build-ffaudio.sh
       - name: Check platform
-        run: xcrun vtool -show-build Vendor/FFAudio*/FFAudio.framework/FFAudio Vendor/FFAudio.framework/FFAudio 2>/dev/null | grep -E 'platform|minos'
+        run: |
+          FW=$(ls -d Vendor/FFAudio.framework Vendor/FFAudio-tvOS/FFAudio.framework 2>/dev/null | head -1)
+          xcrun vtool -show-build "$FW/FFAudio"
+          xcrun vtool -show-build "$FW/FFAudio" | grep -q "platform $([ "$FFAUDIO_TV" = 1 ] && echo TVOS || echo IOS)"

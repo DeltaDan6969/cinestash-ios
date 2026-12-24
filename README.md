@@ -62,6 +62,21 @@ The script installs XcodeGen if it's missing, creates `Config/Secrets.xcconfig`,
 
 To run on a real iPhone, put your Apple Developer Team ID in `CINESTASH_TEAM_ID` and use a unique bundle ID in `CINESTASH_BUNDLE_ID` (e.g. `com.yourname.cinestash`), both in `Config/Secrets.xcconfig`.
 
+## Apple TV
+
+`tv.yml` holds the Apple TV app. It shares the library, sources and player engine with the iPhone app; its own screens are in `CinestashTV/`.
+
+```bash
+FFAUDIO_TV=1 scripts/build-ffaudio.sh   # optional: TrueHD, DTS and older video formats
+CINESTASH_TV=YES xcodegen generate      # adds the CinestashTV scheme
+```
+
+Google Drive, Dropbox, OneDrive and Box aren't offered there, because Apple TV has no browser to sign in with. For TestFlight, add the tvOS platform to the app in App Store Connect and make a tvOS provisioning profile.
+
+## Languages
+
+Text is in `Shared/Localizable.xcstrings` (English, Spanish, French, German). Wrap new text in `String(localized:)` unless it goes straight into a SwiftUI view. `scripts/check-translations.py <DerivedData>` lists what isn't translated; GitHub runs it on every build. The translations haven't been checked by native speakers.
+
 ## Getting the keys (all free)
 
 These keys identify **your app**, not you. Your users sign in with their own accounts and use their own storage.
@@ -127,7 +142,6 @@ To add another provider, implement the `MediaSource` protocol (`list(folderID:)`
 
 ## Ideas for next steps
 
-- An Apple TV (tvOS) version: the SwiftUI screens and `TVVLCKit` are mostly ready for it.
 - Chromecast (needs the Google Cast SDK and a registered Cast app ID).
 - MEGA public *file* links, plus shares that use RSA-wrapped keys.
 - Automatic intro detection (today Skip Intro jumps a fixed number of seconds).
