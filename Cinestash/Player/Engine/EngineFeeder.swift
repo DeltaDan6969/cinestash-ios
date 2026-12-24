@@ -581,7 +581,7 @@ final class EngineFeeder: @unchecked Sendable {
             // with the file's times again only after a gap.
             guard var out = decoder.decode(frame.data) else { return true }
             if let night = p.night { out = night.process(out) }
-            if p.downmix { out = SoftAudioDecoder.downmixToStereo(out) }
+            out = p.downmix ? SoftAudioDecoder.downmixToStereo(out) : SoftAudioDecoder.limitPeaks(out)
             let lengthNs = Int64(Double(out.frames) * 1e9 / Double(out.sampleRate))
             let pieceNs: Int64
             if let next = p.nextDecodedNs, abs(frame.timeNs - next) < 500_000_000 {

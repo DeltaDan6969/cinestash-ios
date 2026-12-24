@@ -346,6 +346,23 @@ final class SoftAudioDecoder: @unchecked Sendable {
         return Output(pcm: pcm, frames: out.frames, channels: 2, sampleRate: out.sampleRate, mask: 0x3)
     }
 
+    /// Decoders can put out peaks past full scale, which the speaker clips (crackling). Rounds
+    /// them off smoothly; sound that stays below 0.8 is passed on untouched.
+    static func limitPeaks(_ out: Output) -> Output {
+        var loud = false
+        out.pcm.withUnsafeBytes { raw in
+            for v in raw.bindMemory(to: Float.self) where abs(v) > 0.8 { loud = true; break }
+        }
+        guard loud else { return out }
+        var samples = [Float](repeating: 0, count: out.pcm.count / MemoryLayout<Float>.size)
+        out.pcm.withUnsafeBytes { raw in
+            let input = raw.bindMemory(to: Float.self)
+            for i in 0 ..< samples.count { samples[i] = softLimit(input[i]) }
+        }
+        let pcm = samples.withUnsafeBufferPointer { Data(buffer: $0) }
+        return Output(pcm: pcm, frames: out.frames, channels: out.channels, sampleRate: out.sampleRate, mask: out.mask)
+    }
+
     /// Leaves sound up to 0.8 as it is and bends louder peaks smoothly towards 1, so they never clip.
     @inline(__always) static func softLimit(_ x: Float) -> Float {
         let a = abs(x)
