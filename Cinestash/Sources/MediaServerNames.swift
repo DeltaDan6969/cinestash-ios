@@ -4,7 +4,9 @@ import Foundation
 /// file: Cinestash's library then recognises them whatever the file is called.
 enum MediaServerNames {
     static func movie(_ title: String, year: Int?, ext: String) -> String {
-        tidy(title) + (year.map { " (\($0))" } ?? "") + "." + ext
+        // Some titles come with their year already.
+        let named = title.range(of: "\\((19|20)\\d{2}\\)$", options: .regularExpression) != nil
+        return tidy(title) + (named ? "" : year.map { " (\($0))" } ?? "") + "." + ext
     }
 
     static func episode(show: String, season: Int, episode: Int, title: String?, ext: String) -> String {

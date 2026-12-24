@@ -137,16 +137,18 @@ private actor SMBConnections {
 
     private static func isFinal(_ error: Error) -> Bool {
         guard let code = (error as? POSIXError)?.code else { return false }
-        return [.ENOENT, .EACCES, .EPERM, .ECONNREFUSED].contains(code)
+        return [.ENOENT, .EACCES].contains(code)
     }
 
     private static func explain(_ error: Error) -> Error {
         guard let code = (error as? POSIXError)?.code else { return error }
         switch code {
-        case .EACCES, .EPERM: return SourceError.notConfigured("The server refused that user name or password.")
+        case .EACCES: return SourceError.notConfigured("This login isn't allowed to open that folder or file.")
+        // The SMB library reports every failed connection as EPERM, whatever the cause.
+        case .EPERM:
+            return SourceError.notConfigured("Couldn't connect. Check the address, user name, password and folder name, and that you're on the same network as the server.")
         case .ENOENT: return SourceError.notConfigured("That shared folder or file isn't on the server.")
-        case .ECONNREFUSED: return SourceError.notConfigured("The server isn't sharing folders. Turn on file sharing (SMB) on it.")
-        case .ETIMEDOUT, .EHOSTUNREACH, .ENETUNREACH, .EHOSTDOWN:
+        case .EIO, .ETIMEDOUT, .EHOSTUNREACH, .ENETUNREACH, .EHOSTDOWN, .ECONNREFUSED:
             return SourceError.notConfigured("Couldn't reach the server. Check the address, and that you're on the same network.")
         default: return error
         }

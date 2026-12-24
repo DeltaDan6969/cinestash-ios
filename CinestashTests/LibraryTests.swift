@@ -163,6 +163,10 @@ final class MediaServerTests: XCTestCase {
         XCTAssertEqual(FileNameParser.parse(m), ParsedName(kind: .movie, title: "2012", year: 2009))
     }
 
+    func testYearIsNotAddedTwice() {
+        XCTAssertEqual(MediaServerNames.movie("Film (2017)", year: 2026, ext: "mkv"), "Film (2017).mkv")
+    }
+
     func testExtensions() {
         XCTAssertEqual(MediaServerNames.ext(path: "C:\\Films\\a.mp4", container: "mov,mp4,m4a"), "mp4")
         XCTAssertEqual(MediaServerNames.ext(path: nil, container: "mov,mp4,m4a"), "mov")
