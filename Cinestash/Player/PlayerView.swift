@@ -13,7 +13,7 @@ final class PlayerModel: ObservableObject {
         case endOfEpisode
     }
 
-    static let subtitleSizes: [(name: String, value: Int)] = [("Small", 20), ("Normal", 16), ("Large", 12), ("Extra Large", 8)]
+    static let subtitleSizes: [(name: String, value: Int)] = [(String(localized: "Small"), 20), (String(localized: "Normal"), 16), (String(localized: "Large"), 12), (String(localized: "Extra Large"), 8)]
     static let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
     let session: PlayerSession
@@ -39,7 +39,7 @@ final class PlayerModel: ObservableObject {
     }
     @Published var showSkipIntro = false
     /// "Skip Intro" or "Skip Recap", from the chapter name.
-    @Published var skipIntroTitle = "Skip Intro"
+    @Published var skipIntroTitle = String(localized: "Skip Intro")
     /// Movies: the "watch next" card during the end credits.
     @Published var showSuggestion = false
     /// How subtitles look.
@@ -310,14 +310,14 @@ final class PlayerModel: ObservableObject {
     /// (with nothing to go on) anywhere in the first ten minutes of an episode.
     private func updateSkipIntro() {
         var target: Double?
-        var title = "Skip Intro"
+        var title = String(localized: "Skip Intro")
         if !introSkipped, hasStarted, duration > 0 {
             if let span = SkipMarkers.intro(chapters: chapters, duration: duration) {
                 if position >= span.start - 1 && position < span.end - 2 {
                     target = span.end
                     if let chapter = currentChapter, chapters[chapter].title.lowercased().contains("recap")
                         || chapters[chapter].title.lowercased().contains("previously") {
-                        title = "Skip Recap"
+                        title = String(localized: "Skip Recap")
                     }
                 }
             } else if session.isEpisode, let learned = SkipMarkers.learnedIntro(session.memoryKey) {
@@ -577,7 +577,7 @@ extension PlayerModel {
 
         audioTracks = engine.audioChoices.map { Track(id: Int32(clamping: $0.number), name: $0.title) }
         currentAudio = Int32(clamping: engine.currentAudio ?? 0)
-        engineSubtitleTracks = [Track(id: -1, name: "Off")]
+        engineSubtitleTracks = [Track(id: -1, name: String(localized: "Off"))]
         for t in engine.textTracks {
             let id = Int32(clamping: t.number)
             engineSubtitles[id] = "mkv:\(t.number)"
@@ -814,9 +814,9 @@ struct PlayerScreen: View {
                     .gesture(verticalDrag(in: geo.size))
                     .simultaneousGesture(MagnifyGesture().onEnded { value in
                         if value.magnification > 1.1, !model.fillScreen {
-                            model.setFill(true); flash("arrow.up.left.and.arrow.down.right", "Fill Screen")
+                            model.setFill(true); flash("arrow.up.left.and.arrow.down.right", String(localized: "Fill Screen"))
                         } else if value.magnification < 0.9, model.fillScreen {
-                            model.setFill(false); flash("arrow.down.right.and.arrow.up.left", "Fit to Screen")
+                            model.setFill(false); flash("arrow.down.right.and.arrow.up.left", String(localized: "Fit to Screen"))
                         }
                     })
 
@@ -963,7 +963,7 @@ struct PlayerScreen: View {
                 .frame(width: 80, height: 120)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 8) {
-                Text(model.session.suggestionReason ?? "Watch Next").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                Text(model.session.suggestionReason ?? String(localized: "Watch Next")).font(.caption.weight(.semibold)).foregroundStyle(.orange)
                     .lineLimit(2)
                 Text(movie.title).font(.headline).lineLimit(2)
                 if let year = movie.subtitle { Text(year).font(.caption).foregroundStyle(.white.opacity(0.7)) }
@@ -1028,7 +1028,7 @@ struct PlayerScreen: View {
         ZStack {
             Button("Play/Pause") {
                 model.togglePlay()
-                flash(model.isPlaying ? "play.fill" : "pause.fill", model.isPlaying ? "Play" : "Paused")
+                flash(model.isPlaying ? "play.fill" : "pause.fill", model.isPlaying ? String(localized: "Play") : String(localized: "Paused"))
             }
             .keyboardShortcut(.space, modifiers: [])
             Button("Back 10 Seconds") { model.skip(-10); flash("gobackward.10", "−10s") }
@@ -1046,9 +1046,9 @@ struct PlayerScreen: View {
             Button(model.fillScreen ? "Fit to Screen" : "Fill Screen") { model.setFill(!model.fillScreen) }
                 .keyboardShortcut("f", modifiers: [])
             if !model.chapters.isEmpty {
-                Button("Previous Chapter") { model.previousChapter(); flash("backward.end.fill", "Chapter") }
+                Button("Previous Chapter") { model.previousChapter(); flash("backward.end.fill", String(localized: "Chapter")) }
                     .keyboardShortcut("[", modifiers: [])
-                Button("Next Chapter") { model.nextChapter(); flash("forward.end.fill", "Chapter") }
+                Button("Next Chapter") { model.nextChapter(); flash("forward.end.fill", String(localized: "Chapter")) }
                     .keyboardShortcut("]", modifiers: [])
             }
             if model.pipPossible {
@@ -1300,7 +1300,7 @@ struct PlayerScreen: View {
             }
             Button("Copy Playback Details", systemImage: "doc.on.doc") {
                 UIPasteboard.general.string = model.engine.fullReport
-                flash("doc.on.doc", "Copied")
+                flash("doc.on.doc", String(localized: "Copied"))
             }
             Button(model.fillScreen ? "Fit to Screen" : "Fill Screen",
                    systemImage: model.fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
@@ -1436,12 +1436,12 @@ struct OnlineSubtitlesView: View {
 
     private func search() async {
         guard Store.shared.isPro else {
-            message = "Searching subtitles online is part of Cinestash Pro."
-            Store.shared.presentPaywall(reason: "Subtitles Online")
+            message = String(localized: "Searching subtitles online is part of Cinestash Pro.")
+            Store.shared.presentPaywall(reason: String(localized: "Subtitles Online"))
             return
         }
         guard let client = OpenSubtitlesClient() else {
-            message = "Add a free opensubtitles.com API key in Settings → Subtitles to search online."
+            message = String(localized: "Add a free opensubtitles.com API key in Settings → Subtitles to search online.")
             return
         }
         loading = true
@@ -1450,9 +1450,9 @@ struct OnlineSubtitlesView: View {
             results = try await client.search(movieTMDB: session.movieTMDB, showTMDB: session.showTMDB,
                                               season: session.season, episode: session.episode,
                                               query: session.searchTitle, languages: languages)
-            message = results.isEmpty ? "No subtitles found." : nil
+            message = results.isEmpty ? String(localized: "No subtitles found.") : nil
         } catch {
-            message = "Search failed: \(error.localizedDescription)"
+            message = String(localized: "Search failed: \(error.localizedDescription)")
         }
     }
 
@@ -1465,9 +1465,9 @@ struct OnlineSubtitlesView: View {
             onPick(file)
             dismiss()
         } catch SourceError.http(let code, _) where code == 406 || code == 429 {
-            message = "Daily download limit reached. Sign in with an opensubtitles.com account in Settings for more."
+            message = String(localized: "Daily download limit reached. Sign in with an opensubtitles.com account in Settings for more.")
         } catch {
-            message = "Download failed: \(error.localizedDescription)"
+            message = String(localized: "Download failed: \(error.localizedDescription)")
         }
     }
 }

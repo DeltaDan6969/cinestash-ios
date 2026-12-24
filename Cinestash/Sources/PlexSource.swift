@@ -92,7 +92,7 @@ final class PlexSource: MediaSource {
     func list(folderID: String?) async throws -> [RemoteItem] {
         guard let folderID else {
             let servers = try await plex.servers()
-            guard !servers.isEmpty else { throw SourceError.notConfigured("There's no Plex Media Server on this account.") }
+            guard !servers.isEmpty else { throw SourceError.notConfigured(String(localized: "There's no Plex Media Server on this account.")) }
             if servers.count == 1 { return try await list(folderID: servers[0].clientIdentifier + "|") }
             return servers.map { RemoteItem(id: $0.clientIdentifier + "|", name: $0.name, isFolder: true, size: nil, modified: nil) }
         }
@@ -177,7 +177,7 @@ private actor PlexServers {
 
     func address(of id: String) async throws -> (String, token: String?) {
         guard let server = try await servers().first(where: { $0.clientIdentifier == id }) else {
-            throw SourceError.notConfigured("That Plex server isn't on this account any more.")
+            throw SourceError.notConfigured(String(localized: "That Plex server isn't on this account any more."))
         }
         let token = server.accessToken ?? self.token
         if let base = working[id] { return (base, token) }
@@ -203,6 +203,6 @@ private actor PlexServers {
                 return (found, token)
             }
         }
-        throw SourceError.notConfigured("Couldn't reach \(server.name). Check it's switched on and signed in to Plex.")
+        throw SourceError.notConfigured(String(localized: "Couldn't reach \(server.name). Check it's switched on and signed in to Plex."))
     }
 }

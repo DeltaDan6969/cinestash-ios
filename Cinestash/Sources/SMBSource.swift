@@ -92,7 +92,7 @@ private actor SMBConnections {
 
     private func manager() throws -> SMB2Manager {
         guard let manager = SMB2Manager(url: url, credential: credential) else {
-            throw SourceError.notConfigured("That doesn't look like a valid address.")
+            throw SourceError.notConfigured(String(localized: "That doesn't look like a valid address."))
         }
         manager.timeout = 20
         return manager
@@ -143,13 +143,13 @@ private actor SMBConnections {
     private static func explain(_ error: Error) -> Error {
         guard let code = (error as? POSIXError)?.code else { return error }
         switch code {
-        case .EACCES: return SourceError.notConfigured("This login isn't allowed to open that folder or file.")
+        case .EACCES: return SourceError.notConfigured(String(localized: "This login isn't allowed to open that folder or file."))
         // The SMB library reports every failed connection as EPERM, whatever the cause.
         case .EPERM:
-            return SourceError.notConfigured("Couldn't connect. Check the address, user name, password and folder name, and that you're on the same network as the server.")
-        case .ENOENT: return SourceError.notConfigured("That shared folder or file isn't on the server.")
+            return SourceError.notConfigured(String(localized: "Couldn't connect. Check the address, user name, password and folder name, and that you're on the same network as the server."))
+        case .ENOENT: return SourceError.notConfigured(String(localized: "That shared folder or file isn't on the server."))
         case .EIO, .ETIMEDOUT, .EHOSTUNREACH, .ENETUNREACH, .EHOSTDOWN, .ECONNREFUSED:
-            return SourceError.notConfigured("Couldn't reach the server. Check the address, and that you're on the same network.")
+            return SourceError.notConfigured(String(localized: "Couldn't reach the server. Check the address, and that you're on the same network."))
         default: return error
         }
     }

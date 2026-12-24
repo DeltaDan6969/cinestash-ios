@@ -176,7 +176,7 @@ struct RemuxTrackChoice: Identifiable, Hashable {
         if t.kind == .audio {
             parts.append([1: "Mono", 2: "Stereo", 6: "5.1", 8: "7.1"][t.channels] ?? "\(t.channels) ch")
         }
-        return parts.isEmpty ? "Track \(t.number)" : parts.joined(separator: " · ")
+        return parts.isEmpty ? String(localized: "Track \(t.number)") : parts.joined(separator: " · ")
     }
 }
 

@@ -33,7 +33,7 @@ struct SubtitleChoice: Identifiable {
         for part in parts.dropFirst().dropLast().suffix(3) {
             let lower = part.lowercased()
             if ["forced", "sdh", "cc", "hi"].contains(lower) {
-                flags.append(lower == "forced" ? "Forced" : "SDH")
+                flags.append(lower == "forced" ? String(localized: "Forced") : String(localized: "SDH"))
             } else if (2...3).contains(lower.count), let named = Locale.current.localizedString(forLanguageCode: lower) {
                 language = named
             }

@@ -70,7 +70,7 @@ final class PlaybackCoordinator: ObservableObject {
                     log.add("Couldn't open: \(error.localizedDescription)")
                     remuxLog.notice("Cinestash Player couldn't open: \(error.localizedDescription, privacy: .public)")
                     errorDetails = (["Cinestash Player", item.file.name] + log.all).joined(separator: "\n")
-                    errorMessage = "Cinestash Player can't play this file yet (\(error.localizedDescription))."
+                    errorMessage = String(localized: "Cinestash Player can't play this file yet (\(error.localizedDescription)).")
                 }
             } catch SourceError.cancelled {
             } catch {
@@ -82,7 +82,7 @@ final class PlaybackCoordinator: ObservableObject {
     /// Plays a video another app handed over ("Open With" in the Files app).
     func play(openedFile url: URL) {
         guard let item = OpenedFiles.add(url) else {
-            errorMessage = "Cinestash couldn't open this file. Try again from the Files app."
+            errorMessage = String(localized: "Cinestash couldn't open this file. Try again from the Files app.")
             return
         }
         play(item)
@@ -160,8 +160,8 @@ final class PlaybackCoordinator: ObservableObject {
             // instead. Screen Mirroring still works: the player then shows on the TV as it is.
             remuxLog.notice("AirPlay repackaging failed: \(error.localizedDescription, privacy: .public)")
             let tv = AirPlayRoute.deviceName.map { "“\($0)”" } ?? "the TV"
-            errorMessage = "This video can't be sent to \(tv) over AirPlay (\(Self.airPlayReason(error))). "
-                + "Use Screen Mirroring in Control Center instead, or turn AirPlay off to watch it on this device."
+            errorMessage = String(localized: "This video can't be sent to \(tv) over AirPlay (\(Self.airPlayReason(error))). ")
+                + String(localized: "Use Screen Mirroring in Control Center instead, or turn AirPlay off to watch it on this device.")
             return true
         }
     }
@@ -181,7 +181,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     enum CastError: LocalizedError {
         case notConnected
-        var errorDescription: String? { "Couldn't reach the Chromecast. Check it's on the same Wi-Fi and try again." }
+        var errorDescription: String? { String(localized: "Couldn't reach the Chromecast. Check it's on the same Wi-Fi and try again.") }
     }
 
     /// Closes the current player and starts the next episode.
@@ -246,7 +246,7 @@ final class PlaybackCoordinator: ObservableObject {
             let next = candidates
                 .filter { $0.collectionID == collection && $0.releaseSortDate > movie.releaseSortDate }
                 .min { $0.releaseSortDate < $1.releaseSortDate }
-            if let next { return (next, "Next in \(movie.collectionName ?? "the collection")") }
+            if let next { return (next, String(localized: "Next in \(movie.collectionName ?? "the collection")")) }
         }
         let genres = Set(movie.genreList)
         guard !genres.isEmpty else { return nil }
@@ -258,7 +258,7 @@ final class PlaybackCoordinator: ObservableObject {
             a.1 != b.1 ? a.1 < b.1 : (a.0.rating ?? 0) < (b.0.rating ?? 0)
         }
         guard let pick = best?.0 else { return nil }
-        return (pick, "Because you watched \(movie.title)")
+        return (pick, String(localized: "Because you watched \(movie.title)"))
     }
 
     /// Downloads a subtitle file that sits next to the video into a temporary file.
@@ -438,7 +438,7 @@ final class PlaybackCoordinator: ObservableObject {
             if let detail { remuxLog.error("AirPlay failed: \(detail, privacy: .public)") }
             native?.dismiss(animated: true) {
                 self?.errorDetails = detail
-                self?.errorMessage = "The TV couldn't play this video over AirPlay. Turn AirPlay off (Control Center) to play it on this device instead."
+                self?.errorMessage = String(localized: "The TV couldn't play this video over AirPlay. Turn AirPlay off (Control Center) to play it on this device instead.")
             }
         }
         native.modalPresentationStyle = .fullScreen
@@ -660,8 +660,8 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
         }
     }
 
-    private lazy var subtitleButton = trackButton(symbol: "captions.bubble", label: "Subtitles")
-    private lazy var audioButton = trackButton(symbol: "waveform", label: "Audio")
+    private lazy var subtitleButton = trackButton(symbol: "captions.bubble", label: String(localized: "Subtitles"))
+    private lazy var audioButton = trackButton(symbol: "waveform", label: String(localized: "Audio"))
     private lazy var trackStack: UIStackView = {
         let stack = UIStackView(arrangedSubviews: [audioButton, subtitleButton])
         stack.spacing = 12
@@ -686,7 +686,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     private func updateTrackMenus() {
         subtitleButton.isHidden = subtitleChoices.isEmpty
         audioButton.isHidden = audioChoices.isEmpty
-        var subtitleActions = [UIAction(title: "Off", state: activeSubtitle == nil ? .on : .off) { [weak self] _ in
+        var subtitleActions = [UIAction(title: String(localized: "Off"), state: activeSubtitle == nil ? .on : .off) { [weak self] _ in
             self?.selectSubtitle(nil)
         }]
         subtitleActions += subtitleChoices.map { choice in
@@ -694,12 +694,12 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
                 self?.selectSubtitle(choice)
             }
         }
-        subtitleButton.menu = UIMenu(title: "Subtitles", children: subtitleActions)
+        subtitleButton.menu = UIMenu(title: String(localized: "Subtitles"), children: subtitleActions)
         var config = subtitleButton.configuration
         config?.image = UIImage(systemName: activeSubtitle == nil ? "captions.bubble" : "captions.bubble.fill",
                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
         subtitleButton.configuration = config
-        audioButton.menu = UIMenu(title: "Audio", children: audioChoices.map { choice in
+        audioButton.menu = UIMenu(title: String(localized: "Audio"), children: audioChoices.map { choice in
             UIAction(title: choice.title, state: currentAudio == choice.number ? .on : .off) { [weak self] _ in
                 self?.selectAudio(choice)
             }

@@ -7,10 +7,10 @@ struct SubtitleStyle: Codable, Equatable {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .standard: "Standard"
-            case .rounded: "Rounded"
-            case .serif: "Serif"
-            case .monospaced: "Typewriter"
+            case .standard: String(localized: "Standard")
+            case .rounded: String(localized: "Rounded")
+            case .serif: String(localized: "Serif")
+            case .monospaced: String(localized: "Typewriter")
             }
         }
         var design: Font.Design {
@@ -43,10 +43,10 @@ struct SubtitleStyle: Codable, Equatable {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .shadow: "Drop Shadow"
-            case .outline: "Outline"
-            case .box: "Dark Box"
-            case .none: "None"
+            case .shadow: String(localized: "Drop Shadow")
+            case .outline: String(localized: "Outline")
+            case .box: String(localized: "Dark Box")
+            case .none: String(localized: "None")
             }
         }
     }
@@ -117,7 +117,7 @@ struct SubtitleStyleView: View {
                 ZStack(alignment: .bottom) {
                     LinearGradient(colors: [Color(red: 0.25, green: 0.35, blue: 0.5), Color(red: 0.75, green: 0.65, blue: 0.5)],
                                    startPoint: .top, endPoint: .bottom)
-                    StyledSubtitle(text: "Where are you going?\nI'll be right back.", style: style, size: 18)
+                    StyledSubtitle(text: String(localized: "Where are you going?\nI'll be right back."), style: style, size: 18)
                         .padding(.bottom, 12 + 120 * style.lift)
                 }
                 .frame(height: 170)

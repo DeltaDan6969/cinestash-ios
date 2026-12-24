@@ -81,7 +81,7 @@ final class SourceRegistry: ObservableObject {
     }
 
     func source(id: UUID) throws -> MediaSource {
-        guard let account = account(id: id) else { throw SourceError.notConfigured("This source was removed.") }
+        guard let account = account(id: id) else { throw SourceError.notConfigured(String(localized: "This source was removed.")) }
         return try source(for: account)
     }
 
@@ -124,7 +124,7 @@ final class SourceRegistry: ObservableObject {
         if !trimmed.lowercased().hasPrefix("http") { trimmed = "https://" + trimmed }
         if !trimmed.hasSuffix("/") { trimmed += "/" }
         guard let parsed = URL(string: trimmed), let host = parsed.host else {
-            throw SourceError.notConfigured("That doesn't look like a valid address.")
+            throw SourceError.notConfigured(String(localized: "That doesn't look like a valid address."))
         }
         let account = SourceAccount(kind: .webDAV, name: host, detail: username,
                                     config: SourceConfig(webDAVURL: trimmed, username: username))
@@ -153,7 +153,7 @@ final class SourceRegistry: ObservableObject {
 
     func addMegaFolderLink(_ link: String, name: String) async throws -> SourceAccount {
         guard let parsed = MegaAPI.parseFolderLink(link) else {
-            throw SourceError.notConfigured("That isn't a MEGA folder link. It should look like https://mega.nz/folder/…#…")
+            throw SourceError.notConfigured(String(localized: "That isn't a MEGA folder link. It should look like https://mega.nz/folder/…#…"))
         }
         let session = MegaSession(email: nil, password: nil, sid: nil, masterKey: parsed.key, folderHandle: parsed.handle)
         let account = SourceAccount(kind: .mega, name: name.isEmpty ? "MEGA shared folder" : name, detail: "Shared folder link")
@@ -208,7 +208,7 @@ final class SourceRegistry: ObservableObject {
 
     func addSMB(address: String, username: String, password: String) async throws -> SourceAccount {
         guard let parsed = SMBSource.Address(address), parsed.url != nil else {
-            throw SourceError.notConfigured("That doesn't look like a valid address.")
+            throw SourceError.notConfigured(String(localized: "That doesn't look like a valid address."))
         }
         let user = username.trimmingCharacters(in: .whitespaces)
         let account = SourceAccount(kind: .smb, name: parsed.path.split(separator: "/").last.map(String.init) ?? parsed.server,
@@ -221,7 +221,7 @@ final class SourceRegistry: ObservableObject {
 
     func addJellyfin(address: String, username: String, password: String) async throws -> SourceAccount {
         guard let server = MediaServerNames.serverURL(address, port: 8096) else {
-            throw SourceError.notConfigured("That doesn't look like a valid address.")
+            throw SourceError.notConfigured(String(localized: "That doesn't look like a valid address."))
         }
         let user = username.trimmingCharacters(in: .whitespaces)
         let (session, name) = try await JellyfinSource.signIn(server: server, username: user, password: password)

@@ -141,7 +141,7 @@ struct FixMatchView: View {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         guard let client = TMDBClient() else {
-            message = "Add your TMDB API key in Settings first."
+            message = String(localized: "Add your TMDB API key in Settings first.")
             return
         }
         searching = true
@@ -159,9 +159,9 @@ struct FixMatchView: View {
                            posterPath: $0.poster_path, overview: $0.overview)
                 }
             }
-            message = results.isEmpty ? "No matches. Try a different title." : nil
+            message = results.isEmpty ? String(localized: "No matches. Try a different title.") : nil
         } catch {
-            message = "Search failed: \(error.localizedDescription)"
+            message = String(localized: "Search failed: \(error.localizedDescription)")
         }
     }
 
@@ -329,13 +329,13 @@ struct PosterPickerView: View {
     private func load() async {
         defer { loading = false }
         guard let first, let id = first.tmdbID, let client = TMDBClient() else {
-            message = "This title isn't matched on The Movie Database yet."
+            message = String(localized: "This title isn't matched on The Movie Database yet.")
             return
         }
         let images: TMDBClient.Images?
         if first.kind == .movie { images = try? await client.images(movie: id) } else { images = try? await client.images(show: id) }
         posters = (images?.posters ?? []).sorted { ($0.vote_average ?? 0) > ($1.vote_average ?? 0) }
-        if posters.isEmpty { message = "No other posters found." }
+        if posters.isEmpty { message = String(localized: "No other posters found.") }
     }
 
     private func choose(_ path: String) {

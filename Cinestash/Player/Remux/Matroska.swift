@@ -10,10 +10,10 @@ enum RemuxError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notMatroska: return "Not a Matroska file."
-        case .malformed(let what): return "The file looks damaged (\(what))."
-        case .unsupported(let what): return "Not supported for Apple's player: \(what)."
-        case .badResponse(let code): return "The cloud returned error \(code)."
+        case .notMatroska: return String(localized: "Not a Matroska file.")
+        case .malformed(let what): return String(localized: "The file looks damaged (\(what)).")
+        case .unsupported(let what): return String(localized: "Not supported for Apple's player: \(what).")
+        case .badResponse(let code): return String(localized: "The cloud returned error \(code).")
         }
     }
 }
@@ -234,7 +234,7 @@ extension MKVChapter {
         // A single chapter at the start isn't worth showing.
         if result.count < 2 { return [] }
         return result.enumerated().map { index, chapter in
-            chapter.title.isEmpty ? MKVChapter(startNs: chapter.startNs, title: "Chapter \(index + 1)") : chapter
+            chapter.title.isEmpty ? MKVChapter(startNs: chapter.startNs, title: String(localized: "Chapter \(index + 1)")) : chapter
         }
     }
 }

@@ -7,6 +7,7 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: CinestashTV
+      - path: Shared/Localizable.xcstrings
       - path: Cinestash/Core
       - path: Cinestash/Sources
         excludes: [FilesSource.swift]
@@ -62,6 +63,7 @@ targets:
       path: CinestashTV/Info.plist
       properties:
         CFBundleDisplayName: Cinestash
+        CFBundleLocalizations: [en, es, fr, de]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

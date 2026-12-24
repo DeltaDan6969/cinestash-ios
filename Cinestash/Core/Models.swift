@@ -7,7 +7,7 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .files: return "Files & iCloud Drive"
+        case .files: return String(localized: "Files & iCloud Drive")
         case .googleDrive: return "Google Drive"
         case .dropbox: return "Dropbox"
         case .oneDrive: return "OneDrive"
@@ -15,7 +15,7 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
         case .mega: return "MEGA"
         case .s3: return "S3-compatible storage"
         case .webDAV: return "WebDAV"
-        case .smb: return "Network drive (SMB)"
+        case .smb: return String(localized: "Network drive (SMB)")
         case .jellyfin: return "Jellyfin"
         case .plex: return "Plex"
         }
@@ -334,13 +334,13 @@ enum GridSort: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .title: return "Title"
-        case .dateAdded: return "Date Added"
-        case .releaseDate: return "Release Date"
-        case .rating: return "Rating"
-        case .recentlyPlayed: return "Recently Played"
-        case .runtime: return "Runtime"
-        case .size: return "File Size"
+        case .title: return String(localized: "Title")
+        case .dateAdded: return String(localized: "Date Added")
+        case .releaseDate: return String(localized: "Release Date")
+        case .rating: return String(localized: "Rating")
+        case .recentlyPlayed: return String(localized: "Recently Played")
+        case .runtime: return String(localized: "Runtime")
+        case .size: return String(localized: "File Size")
         }
     }
 }
@@ -412,9 +412,9 @@ enum SourceError: LocalizedError {
         switch self {
         case .notConfigured(let s): return s
         case .http(let code, let body): return "Server returned \(code). \(body.prefix(200))"
-        case .badResponse: return "Unexpected response from the server."
-        case .notSignedIn: return "Not signed in. Remove the source and add it again."
-        case .cancelled: return "Cancelled."
+        case .badResponse: return String(localized: "Unexpected response from the server.")
+        case .notSignedIn: return String(localized: "Not signed in. Remove the source and add it again.")
+        case .cancelled: return String(localized: "Cancelled.")
         }
     }
 }

@@ -155,14 +155,14 @@ struct SettingsView: View {
                     Text("Artwork & Info")
                 } footer: {
                     Text((AppConfig.bundledTMDBKey == nil
-                         ? "Posters and descriptions come from themoviedb.org. Get a free API key at themoviedb.org → Settings → API."
-                         : "Posters and descriptions come from themoviedb.org.")
-                         + (hasBundledOMDb ? "" : " Add a free key from omdbapi.com to see IMDb, Rotten Tomatoes and Metacritic scores."))
+                         ? String(localized: "Posters and descriptions come from themoviedb.org. Get a free API key at themoviedb.org → Settings → API.")
+                         : String(localized: "Posters and descriptions come from themoviedb.org."))
+                         + (hasBundledOMDb ? "" : String(localized: " Add a free key from omdbapi.com to see IMDb, Rotten Tomatoes and Metacritic scores.")))
                 }
 
                 Section {
                     Toggle(isOn: Binding(get: { store.isPro && iCloudSync },
-                                         set: { on in store.requirePro("iCloud Sync") { iCloudSync = on } })) {
+                                         set: { on in store.requirePro(String(localized: "iCloud Sync")) { iCloudSync = on } })) {
                         HStack { Text("Sync Watch Progress with iCloud"); if !store.isPro { ProBadge() } }
                     }
                         .onChange(of: iCloudSync) { _, on in if on { AppServices.shared.sync.pushAll(); AppServices.shared.sync.pull() } }
@@ -194,8 +194,8 @@ struct SettingsView: View {
                     Text("Trakt")
                 } footer: {
                     Text(trakt.isConfigured
-                         ? "Tracks what you watch on trakt.tv and imports what you've already seen."
-                         : "Trakt isn't available in this version yet.")
+                         ? String(localized: "Tracks what you watch on trakt.tv and imports what you've already seen.")
+                         : String(localized: "Trakt isn't available in this version yet."))
                 }
 
                 Section {
@@ -203,7 +203,7 @@ struct SettingsView: View {
                         get: { store.isPro && appLockEnabled },
                         set: { on in
                             if on {
-                                store.requirePro("App Lock") {
+                                store.requirePro(String(localized: "App Lock")) {
                                     Task { if await lock.verifyBeforeEnabling() { appLockEnabled = true } }
                                 }
                             } else {
@@ -235,7 +235,7 @@ struct SettingsView: View {
                     Text("Library Updates")
                 } footer: {
                     Text("iOS decides when to check, usually a few times a day when your phone is on Wi-Fi or charging. "
-                         + "If notifications are turned off for Cinestash in the Settings app, no alerts appear.")
+                         + String(localized: "If notifications are turned off for Cinestash in the Settings app, no alerts appear."))
                 }
 
                 Section {
@@ -243,7 +243,7 @@ struct SettingsView: View {
                     NavigationLink { DuplicatesView() } label: { Label("Duplicates", systemImage: "square.on.square") }
                     NavigationLink { StatsView() } label: { Label("Your Stats", systemImage: "chart.bar.xaxis") }
                     Toggle(isOn: Binding(get: { store.isPro && smartDownloads },
-                                         set: { on in store.requirePro("Smart Downloads") { smartDownloads = on; SmartDownloads.schedule(); SmartDownloads.run() } })) {
+                                         set: { on in store.requirePro(String(localized: "Smart Downloads")) { smartDownloads = on; SmartDownloads.schedule(); SmartDownloads.run() } })) {
                         HStack { Text("Smart Downloads"); if !store.isPro { ProBadge() } }
                     }
                     if smartDownloads {
@@ -342,23 +342,23 @@ struct SettingsView: View {
 private struct PlaybackInfoSheet: View {
     var body: some View {
         InfoSheet(
-            title: "How Playback Works",
-            intro: "Every video plays in Cinestash Player, Cinestash's own player, using the hardware decoders in your device.",
+            title: String(localized: "How Playback Works"),
+            intro: String(localized: "Every video plays in Cinestash Player, Cinestash's own player, using the hardware decoders in your device."),
             items: [
-                .init(symbol: "sparkles.tv", title: "Picture",
-                      text: "Dolby Vision, HDR10, HDR10+ and HLG in HEVC, plus H.264 and AV1, from MKV, MP4 and MOV files. Nothing is re-encoded."),
-                .init(symbol: "hifispeaker.2.fill", title: "Sound",
-                      text: "Dolby Atmos (Dolby Digital Plus), Dolby Digital, AAC, Dolby TrueHD, DTS and DTS-HD MA."),
-                .init(symbol: "captions.bubble", title: "Subtitles",
-                      text: "Text subtitles inside the file and subtitle files next to the video."),
-                .init(symbol: "exclamationmark.bubble", title: "If a file can't play",
-                      text: "Cinestash says why, with details you can copy and send so support for it can be added."),
-                .init(symbol: "hand.tap", title: "Gestures",
-                      text: "Double-tap the sides to skip. Swipe up or down on the left for brightness and on the right for volume. Pinch to fill the screen."),
+                .init(symbol: "sparkles.tv", title: String(localized: "Picture"),
+                      text: String(localized: "Dolby Vision, HDR10, HDR10+ and HLG in HEVC, plus H.264 and AV1, from MKV, MP4 and MOV files. Nothing is re-encoded.")),
+                .init(symbol: "hifispeaker.2.fill", title: String(localized: "Sound"),
+                      text: String(localized: "Dolby Atmos (Dolby Digital Plus), Dolby Digital, AAC, Dolby TrueHD, DTS and DTS-HD MA.")),
+                .init(symbol: "captions.bubble", title: String(localized: "Subtitles"),
+                      text: String(localized: "Text subtitles inside the file and subtitle files next to the video.")),
+                .init(symbol: "exclamationmark.bubble", title: String(localized: "If a file can't play"),
+                      text: String(localized: "Cinestash says why, with details you can copy and send so support for it can be added.")),
+                .init(symbol: "hand.tap", title: String(localized: "Gestures"),
+                      text: String(localized: "Double-tap the sides to skip. Swipe up or down on the left for brightness and on the right for volume. Pinch to fill the screen.")),
             ],
             links: [
-                ("About Dolby Vision", URL(string: "https://www.dolby.com/technologies/dolby-vision/")!),
-                ("About Dolby Atmos", URL(string: "https://www.dolby.com/technologies/dolby-atmos/")!),
+                (String(localized: "About Dolby Vision"), URL(string: "https://www.dolby.com/technologies/dolby-vision/")!),
+                (String(localized: "About Dolby Atmos"), URL(string: "https://www.dolby.com/technologies/dolby-atmos/")!),
             ])
     }
 }

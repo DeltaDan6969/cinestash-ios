@@ -94,7 +94,7 @@ struct SourcesView: View {
 extension SourcesView {
     private func folderDetail(_ folder: LibraryFolder) -> String {
         let count = countsByFolder[folder.id] ?? 0
-        var parts = [registry.account(id: folder.sourceID)?.name ?? "Missing source"]
+        var parts = [registry.account(id: folder.sourceID)?.name ?? String(localized: "Missing source")]
         parts.append("\(count) video\(count == 1 ? "" : "s") in library")
         if let date = folder.lastScanned {
             parts.append("scanned \(date.formatted(.relative(presentation: .named)))")
@@ -151,8 +151,8 @@ struct FolderBrowserView: View {
         }
         .overlay {
             if loading { ProgressView() }
-            else if let error { EmptyStateView(symbol: "exclamationmark.triangle", title: "Couldn't load folder", message: error) }
-            else if items.isEmpty { EmptyStateView(symbol: "folder", title: "Empty folder", message: "") }
+            else if let error { EmptyStateView(symbol: "exclamationmark.triangle", title: String(localized: "Couldn't load folder"), message: error) }
+            else if items.isEmpty { EmptyStateView(symbol: "folder", title: String(localized: "Empty folder"), message: "") }
         }
         .navigationTitle(target.name)
         .toolbar {

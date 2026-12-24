@@ -259,8 +259,8 @@ struct SmartFilter: Codable, Equatable, Identifiable, Hashable {
         var list = QualityTag.allCases.filter { quality.contains($0) }.map(\.title)
         if let decade { list.append("\(decade)s") }
         if let minRating { list.append("★ \(Format.rating(minRating))+") }
-        if let maxRuntime { list.append("Under \(Format.runtime(minutes: maxRuntime))") }
-        if let days = addedWithinDays { list.append(days <= 7 ? "Added this week" : days <= 31 ? "Added this month" : "Added lately") }
+        if let maxRuntime { list.append(String(localized: "Under \(Format.runtime(minutes: maxRuntime))")) }
+        if let days = addedWithinDays { list.append(days <= 7 ? String(localized: "Added this week") : days <= 31 ? String(localized: "Added this month") : String(localized: "Added lately")) }
         return list
     }
 }
@@ -350,7 +350,7 @@ struct SmartFilterSheet: View {
                 }
                 Section {
                     Button(saved ? "Saved to Home" : "Save as Home Row…", systemImage: saved ? "checkmark" : "house") {
-                        rowName = filter.labels.first ?? filter.genre ?? "My Movies"
+                        rowName = filter.labels.first ?? filter.genre ?? String(localized: "My Movies")
                         naming = true
                     }
                     .disabled(filter.isEmpty || saved)
@@ -370,7 +370,7 @@ struct SmartFilterSheet: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Save") {
                     var row = filter
-                    row.name = rowName.trimmingCharacters(in: .whitespaces).isEmpty ? "My Movies" : rowName
+                    row.name = rowName.trimmingCharacters(in: .whitespaces).isEmpty ? String(localized: "My Movies") : rowName
                     SavedFilters.shared.add(row)
                     saved = true
                 }
@@ -453,7 +453,7 @@ struct PersonView: View {
                 }
 
                 if !ownedMovies.isEmpty || !ownedShows.isEmpty {
-                    section("In Your Library") {
+                    section(String(localized: "In Your Library")) {
                         ForEach(ownedMovies) { movie in
                             NavigationLink(value: movie) {
                                 PosterCard(title: movie.title, subtitle: movie.year.map(String.init), posterPath: movie.posterPath)
@@ -472,7 +472,7 @@ struct PersonView: View {
                 }
 
                 if !missing.isEmpty {
-                    section("More with \(name.components(separatedBy: " ").first ?? name)") {
+                    section(String(localized: "More with \(name.components(separatedBy: " ").first ?? name)")) {
                         ForEach(missing) { credit in
                             Button { selectedEntry = entry(for: credit) } label: {
                                 PosterCard(title: credit.displayTitle, subtitle: credit.year.map(String.init), posterPath: credit.poster_path)
@@ -561,7 +561,7 @@ struct DuplicatesView: View {
     }
 
     private func sourceName(_ id: UUID) -> String {
-        sources.first { $0.id == id }?.name ?? "Unknown source"
+        sources.first { $0.id == id }?.name ?? String(localized: "Unknown source")
     }
 
     var body: some View {

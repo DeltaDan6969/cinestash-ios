@@ -160,7 +160,7 @@ final class OAuthSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
 
         let query = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
         if let err = query.first(where: { $0.name == "error" })?.value {
-            throw SourceError.notConfigured("Sign-in failed: \(err)")
+            throw SourceError.notConfigured(String(localized: "Sign-in failed: \(err)"))
         }
         guard query.first(where: { $0.name == "state" })?.value == state,
               let code = query.first(where: { $0.name == "code" })?.value else {

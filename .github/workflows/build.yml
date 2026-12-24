@@ -34,7 +34,12 @@ jobs:
             -project Cinestash.xcodeproj \
             -scheme Cinestash \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/dd \
             CODE_SIGNING_ALLOWED=NO
+      - name: Check translations
+        run: |
+          scripts/check-translations.py build/dd
+          ls -d build/dd/Build/Products/*/Cinestash.app/*.lproj
 
   tests:
     runs-on: macos-26
@@ -67,4 +72,6 @@ jobs:
       - name: Build for Apple TV Simulator
         run: |
           xcodebuild build -project Cinestash.xcodeproj -scheme CinestashTV \
-            -destination 'generic/platform=tvOS Simulator' CODE_SIGNING_ALLOWED=NO
+            -destination 'generic/platform=tvOS Simulator' -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO
+      - name: Check translations
+        run: scripts/check-translations.py build/dd

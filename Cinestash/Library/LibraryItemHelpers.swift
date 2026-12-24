@@ -47,7 +47,7 @@ enum Format {
 
     static func remaining(seconds: Double) -> String {
         let minutes = Int(seconds / 60)
-        return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m left" : "\(max(1, minutes))m left"
+        return minutes >= 60 ? String(localized: "\(minutes / 60)h \(minutes % 60)m left") : String(localized: "\(max(1, minutes))m left")
     }
 
     static func rating(_ value: Double) -> String { String(format: "%.1f", value) }
@@ -156,5 +156,48 @@ enum DetailOverrides {
         }
         if let year = entry["year"].flatMap(Int.init) { item.year = year }
         if let overview = entry["overview"] { item.overview = overview }
+    }
+}
+
+/// Age ratings from TMDB, stored with their country ("GB:15", "US:PG-13", "US:TV-MA").
+enum Rating {
+    /// Where to look first: the user's country, then the US.
+    static var regions: [String] {
+        let region = Locale.current.region?.identifier ?? "US"
+        return region == "US" ? ["US"] : [region, "US"]
+    }
+
+    static func tag(_ region: String, _ certification: String) -> String { region + ":" + certification }
+
+    /// The rating without its country, for display ("PG-13").
+    static func label(_ tagged: String?) -> String? {
+        guard let tagged, let colon = tagged.firstIndex(of: ":") else { return tagged }
+        return String(tagged[tagged.index(after: colon)...])
+    }
+
+    /// The youngest age a rating suits; nil when unknown ("NR", "Unrated").
+    static func age(_ tagged: String?) -> Int? {
+        guard let tagged else { return nil }
+        let parts = tagged.split(separator: ":", maxSplits: 1).map(String.init)
+        let region = parts.count == 2 ? parts[0] : "US"
+        let cert = (parts.count == 2 ? parts[1] : parts[0]).uppercased().trimmingCharacters(in: .whitespaces)
+        let common: [String: Int] = [
+            "TV-Y": 0, "TV-Y7": 7, "TV-Y7-FV": 7, "TV-G": 0, "TV-PG": 8, "TV-14": 14, "TV-MA": 17,
+        ]
+        if let age = common[cert] { return age }
+        let byRegion: [String: [String: Int]] = [
+            "US": ["G": 0, "PG": 8, "PG-13": 13, "R": 17, "NC-17": 18],
+            "GB": ["U": 0, "UC": 0, "PG": 8, "12A": 12, "12": 12, "15": 15, "18": 18, "R18": 18],
+            "IE": ["G": 0, "PG": 8, "12A": 12, "15A": 15, "16": 16, "18": 18],
+            "AU": ["G": 0, "PG": 8, "M": 15, "MA15+": 15, "R18+": 18, "X18+": 18],
+            "NZ": ["G": 0, "PG": 8, "M": 16, "R13": 13, "R15": 15, "R16": 16, "R18": 18],
+            "CA": ["G": 0, "PG": 8, "14A": 14, "18A": 18, "R": 18, "A": 18],
+        ]
+        if let age = byRegion[region]?[cert] ?? byRegion["US"]?[cert] { return age }
+        // Most other countries use plain ages ("12", "FSK 16", "-16", "16+").
+        let digits = cert.filter(\.isNumber)
+        if let n = Int(digits), n <= 21 { return n }
+        if ["ALL", "AL", "A", "T", "TP", "0"].contains(cert) { return 0 }
+        return nil
     }
 }

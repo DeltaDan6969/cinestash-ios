@@ -13,14 +13,14 @@ struct OnboardingView: View {
     }
 
     private let pages: [Page] = [
-        Page(symbol: "play.rectangle.on.rectangle.fill", title: "Your movies, beautifully",
-             text: "Cinestash turns the videos in your own cloud storage into a library with posters, descriptions and seasons."),
-        Page(symbol: "cloud.fill", title: "Plays from where they are",
-             text: "Connect iCloud Drive, Google Drive, Dropbox, OneDrive, Box, MEGA, S3 or a WebDAV server. Nothing is uploaded anywhere."),
-        Page(symbol: "sparkles.tv.fill", title: "Big-screen quality",
-             text: "4K, HDR, Dolby Vision and Dolby Atmos, almost any file type, subtitles, AirPlay and Picture in Picture."),
-        Page(symbol: "hand.raised.fill", title: "Private by design",
-             text: "No accounts, no tracking, no ads. Your library and watch history stay on your devices."),
+        Page(symbol: "play.rectangle.on.rectangle.fill", title: String(localized: "Your movies, beautifully"),
+             text: String(localized: "Cinestash turns the videos in your own cloud storage into a library with posters, descriptions and seasons.")),
+        Page(symbol: "cloud.fill", title: String(localized: "Plays from where they are"),
+             text: String(localized: "Connect iCloud Drive, Google Drive, Dropbox, OneDrive, Box, MEGA, S3 or a WebDAV server. Nothing is uploaded anywhere.")),
+        Page(symbol: "sparkles.tv.fill", title: String(localized: "Big-screen quality"),
+             text: String(localized: "4K, HDR, Dolby Vision and Dolby Atmos, almost any file type, subtitles, AirPlay and Picture in Picture.")),
+        Page(symbol: "hand.raised.fill", title: String(localized: "Private by design"),
+             text: String(localized: "No accounts, no tracking, no ads. Your library and watch history stay on your devices.")),
     ]
 
     var body: some View {

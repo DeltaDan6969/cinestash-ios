@@ -483,7 +483,7 @@ final class CinestashEngine {
             triedPlainHEVC = true
             feeder.usePlainHEVC()
             restart(at: currentTime)
-            errorText = "Dolby Vision wasn't accepted by the decoder (\(detail)); playing its HDR10 picture."
+            errorText = String(localized: "Dolby Vision wasn't accepted by the decoder (\(detail)); playing its HDR10 picture.")
             return
         }
         // Anything else it won't take is decoded by FFmpeg. Not Dolby Vision, which only Apple's decoder shows properly.
@@ -496,7 +496,7 @@ final class CinestashEngine {
             return
         }
         state = .failed
-        errorText = "The video decoder stopped: \(detail)"
+        errorText = String(localized: "The video decoder stopped: \(detail)")
         synchronizer.rate = 0
     }
 

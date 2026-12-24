@@ -46,7 +46,7 @@ final class JellyfinSource: MediaSource {
         do {
             reply = try await HTTP.json(Reply.self, request)
         } catch SourceError.http(401, _) {
-            throw SourceError.notConfigured("Jellyfin didn't accept that user name or password.")
+            throw SourceError.notConfigured(String(localized: "Jellyfin didn't accept that user name or password."))
         }
         let info = try? await HTTP.json(Info.self, URLRequest(url: server.appendingPathComponent("System/Info/Public")))
         return (Session(token: reply.AccessToken, userID: reply.User.Id), info?.ServerName)
