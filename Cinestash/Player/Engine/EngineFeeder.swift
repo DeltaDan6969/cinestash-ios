@@ -622,8 +622,15 @@ final class EngineFeeder: @unchecked Sendable {
             startNs = readyStart + p.audioOffsetNs
             made = makePCMSample(ready, atNs: startNs, audio: audio)
         } else if let config = audio.config {
-            // Laced frames share their block's time; space them by their length.
-            startNs = frame.timeNs == p.lastAudioBlockNs ? p.nextAudioNs : frame.timeNs
+            // Laced frames share their block's time; space them by their length. The file's times are
+            // rounded (often to the millisecond), so a packet that follows on closely is placed exactly
+            // where the last one ended: tiny gaps and overlaps make Apple's renderer patch the sound,
+            // which is heard as crackling. The file's time is used again only after a real jump.
+            if frame.timeNs == p.lastAudioBlockNs || (p.nextAudioNs > 0 && abs(frame.timeNs - p.nextAudioNs) < 15_000_000) {
+                startNs = p.nextAudioNs
+            } else {
+                startNs = frame.timeNs
+            }
             p.lastAudioBlockNs = frame.timeNs
             let samples = config.duration(of: frame.data)
             p.nextAudioNs = startNs + Int64(Double(samples) * 1e9 / Double(max(1, config.sampleRate)))
