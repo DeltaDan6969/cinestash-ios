@@ -2,7 +2,7 @@ import Foundation
 import SwiftData
 
 enum SourceKind: String, Codable, CaseIterable, Identifiable {
-    case files, googleDrive, dropbox, oneDrive, box, mega, s3, webDAV
+    case files, googleDrive, dropbox, oneDrive, box, mega, s3, webDAV, smb, jellyfin, plex
     var id: String { rawValue }
 
     var title: String {
@@ -15,6 +15,9 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
         case .mega: return "MEGA"
         case .s3: return "S3-compatible storage"
         case .webDAV: return "WebDAV"
+        case .smb: return "Network drive (SMB)"
+        case .jellyfin: return "Jellyfin"
+        case .plex: return "Plex"
         }
     }
 
@@ -28,13 +31,16 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
         case .mega: return "lock.icloud.fill"
         case .s3: return "cylinder.split.1x2.fill"
         case .webDAV: return "server.rack"
+        case .smb: return "externaldrive.connected.to.line.below.fill"
+        case .jellyfin: return "play.square.stack.fill"
+        case .plex: return "play.rectangle.on.rectangle.fill"
         }
     }
 
     /// Nil when the provider can be used; otherwise why not (developer detail, shown in the info pop-up).
     var unavailableReason: String? {
         switch self {
-        case .files, .webDAV, .mega, .s3: return nil
+        case .files, .webDAV, .mega, .s3, .smb, .jellyfin, .plex: return nil
         case .box:
             return AppConfig.boxClientID == nil || AppConfig.boxClientSecret == nil
                 ? "Add BOX_CLIENT_ID and BOX_CLIENT_SECRET to Config/Secrets.xcconfig." : nil
@@ -71,6 +77,8 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
 struct SourceConfig: Codable {
     var bookmark: Data?
     var webDAVURL: String?
+    /// Network drive or media server address.
+    var serverURL: String?
     /// WebDAV user name, S3 access key ID or MEGA e-mail.
     var username: String?
     var s3Endpoint: String?

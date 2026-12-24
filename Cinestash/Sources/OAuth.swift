@@ -178,6 +178,27 @@ final class OAuthSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
         return try await OAuthTokenEndpoint.request(config: config, params: params, previousRefreshToken: nil)
     }
 
+    /// Opens Plex's own sign-in page and returns the account's token. Closing the page also counts as
+    /// finished, because Plex doesn't always send people back by itself.
+    func signInToPlex() async throws -> String {
+        let pin = try await PlexSource.makePin()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let session = ASWebAuthenticationSession(url: pin.signInURL, callbackURLScheme: "cinestash") { _, _ in
+                continuation.resume()
+            }
+            session.presentationContextProvider = self
+            self.session = session
+            // When this is false the handler is never called.
+            if !session.start() { continuation.resume() }
+        }
+        session = nil
+        for attempt in 0 ..< 3 {
+            if attempt > 0 { try await Task.sleep(nanoseconds: 1_000_000_000) }
+            if let token = try await PlexSource.token(for: pin), !token.isEmpty { return token }
+        }
+        throw SourceError.cancelled
+    }
+
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         MainActor.assumeIsolated {
             UIApplication.shared.connectedScenes

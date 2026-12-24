@@ -19,6 +19,10 @@ packages:
   GoogleCast:
     url: https://github.com/googlecast/google-cast-ios-sdk
     exactVersion: 4.8.6
+  # LGPL: linked as a separate framework, which the licence needs.
+  AMSMB2:
+    url: https://github.com/amosavian/AMSMB2
+    exactVersion: 4.0.3
 targets:
   Cinestash:
     type: application
@@ -30,6 +34,7 @@ targets:
       - package: VLCKitSPM
       - package: GoogleCast
         product: GoogleCastDynamic
+      - package: AMSMB2
     postBuildScripts:
       # TrueHD/DTS decoders for Cinestash Player, built by scripts/build-ffaudio.sh (Codemagic does
       # this). Without them the app still builds and works; those soundtracks use another player.

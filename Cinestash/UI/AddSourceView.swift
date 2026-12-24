@@ -14,12 +14,24 @@ struct AddSourceView: View {
             List {
                 Section {
                     Button { pickingFolder = true } label: {
-                        row(.files, detail: "iCloud Drive, On My iPhone, USB drives, SMB servers")
+                        row(.files, detail: "iCloud Drive, On My iPhone, USB drives")
                     }
                 } header: {
                     Text("On this device")
                 } footer: {
                     Text("Works with no setup. Any cloud app that adds itself to the Files app (Proton Drive, Sync.com, Tresorit, Synology Drive, Nextcloud…) can be picked here too.")
+                }
+
+                Section("At home") {
+                    NavigationLink { SMBForm(onDone: { dismiss() }) } label: {
+                        row(.smb, detail: "A NAS, or a shared folder on a PC or Mac")
+                    }
+                    NavigationLink { JellyfinForm(onDone: { dismiss() }) } label: {
+                        row(.jellyfin, detail: "Your own Jellyfin server")
+                    }
+                    Button { run { _ = try await registry.addPlex(token: OAuthSignIn().signInToPlex()) } } label: {
+                        row(.plex, detail: "Your own Plex Media Server")
+                    }
                 }
 
                 Section("Sign in") {
@@ -97,11 +109,15 @@ struct AddSourceView: View {
     }
 
     private func signIn(_ kind: SourceKind) {
+        run { _ = try await registry.addOAuthAccount(kind: kind) }
+    }
+
+    private func run(_ add: @escaping () async throws -> Void) {
         working = true
         Task {
             defer { working = false }
             do {
-                _ = try await registry.addOAuthAccount(kind: kind)
+                try await add()
                 dismiss()
             } catch SourceError.cancelled {
             } catch {
@@ -134,6 +150,68 @@ private struct ConnectSection: View {
             }
             .disabled(disabled || working)
         }
+    }
+}
+
+// MARK: - Network drives and Jellyfin
+
+struct SMBForm: View {
+    let onDone: () -> Void
+    @EnvironmentObject private var registry: SourceRegistry
+    @State private var address = ""
+    @State private var username = ""
+    @State private var password = ""
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("192.168.1.20 or nas.local/Movies", text: $address)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+            } header: {
+                Text("Address")
+            } footer: {
+                Text("The name or IP address of the computer or NAS. Add a shared folder after it, or leave it out to see them all.")
+            }
+            Section {
+                TextField("User name", text: $username)
+                    .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Password", text: $password).textContentType(.password)
+            } footer: {
+                Text("Use the login for that computer or NAS, or leave both empty for guest access. Your password is stored in the iOS Keychain.")
+            }
+            ConnectSection(title: "Connect", disabled: address.isEmpty) {
+                _ = try await registry.addSMB(address: address, username: username, password: password)
+                onDone()
+            }
+        }
+        .navigationTitle("Network Drive")
+    }
+}
+
+struct JellyfinForm: View {
+    let onDone: () -> Void
+    @EnvironmentObject private var registry: SourceRegistry
+    @State private var address = ""
+    @State private var username = ""
+    @State private var password = ""
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("192.168.1.20 or https://jellyfin.example.com", text: $address)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("User name", text: $username)
+                    .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Password", text: $password).textContentType(.password)
+            } footer: {
+                Text("Away from home, the server's address must start with https. Your password isn't kept, only the access Jellyfin gives this app.")
+            }
+            ConnectSection(title: "Connect", disabled: address.isEmpty || username.isEmpty) {
+                _ = try await registry.addJellyfin(address: address, username: username, password: password)
+                onDone()
+            }
+        }
+        .navigationTitle("Jellyfin")
     }
 }
 

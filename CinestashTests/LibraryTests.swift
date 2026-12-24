@@ -154,3 +154,28 @@ final class StyledSubtitleTests: XCTestCase {
         XCTAssertGreaterThan(drawn(260 ..< 350), 500)
     }
 }
+
+final class MediaServerTests: XCTestCase {
+    func testNamesAreRecognisedByTheLibrary() {
+        let e = MediaServerNames.episode(show: "Castle (2009)", season: 1, episode: 2, title: "Nanny/McDead", ext: "mkv")
+        XCTAssertEqual(FileNameParser.parse(e), ParsedName(kind: .episode, title: "Castle", year: 2009, season: 1, episode: 2))
+        let m = MediaServerNames.movie("2012", year: 2009, ext: "mp4")
+        XCTAssertEqual(FileNameParser.parse(m), ParsedName(kind: .movie, title: "2012", year: 2009))
+    }
+
+    func testExtensions() {
+        XCTAssertEqual(MediaServerNames.ext(path: "C:\\Films\\a.mp4", container: "mov,mp4,m4a"), "mp4")
+        XCTAssertEqual(MediaServerNames.ext(path: nil, container: "mov,mp4,m4a"), "mov")
+        XCTAssertEqual(MediaServerNames.ext(path: "/a/film.iso", container: nil), "mkv")
+    }
+
+    func testAddresses() {
+        XCTAssertEqual(MediaServerNames.serverURL("192.168.1.5", port: 8096)?.absoluteString, "http://192.168.1.5:8096")
+        XCTAssertEqual(MediaServerNames.serverURL("https://tv.example.com/jf/", port: 8096)?.absoluteString, "https://tv.example.com/jf")
+        XCTAssertNil(MediaServerNames.serverURL("", port: 8096))
+        XCTAssertEqual(SMBSource.Address("\\\\nas\\My Films\\4K")?.path, "My Films/4K")
+        XCTAssertEqual(SMBSource.Address("smb://nas.local/Movies/")?.server, "nas.local")
+        XCTAssertEqual(SMBSource.Address("nas")?.path, "")
+        XCTAssertNil(SMBSource.Address("  "))
+    }
+}

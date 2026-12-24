@@ -65,6 +65,12 @@ final class SourceRegistry: ObservableObject {
             source = try MegaSource(accountID: account.id)
         case .s3:
             source = try S3Source(accountID: account.id, config: account.config)
+        case .smb:
+            source = try SMBSource(accountID: account.id, config: account.config)
+        case .jellyfin:
+            source = try JellyfinSource(accountID: account.id, config: account.config)
+        case .plex:
+            source = try PlexSource(accountID: account.id)
         }
         cache[account.id] = source
         return source
@@ -83,6 +89,7 @@ final class SourceRegistry: ObservableObject {
         Keychain.delete("webdav.\(id.uuidString)")
         Keychain.delete("mega.\(id.uuidString)")
         Keychain.delete("s3.\(id.uuidString)")
+        for kind in ["smb", "jellyfin", "plex"] { Keychain.delete("\(kind).\(id.uuidString)") }
         try? context.delete(model: LibraryItem.self, where: #Predicate<LibraryItem> { $0.sourceID == id })
         try? context.delete(model: LibraryFolder.self, where: #Predicate<LibraryFolder> { $0.sourceID == id })
         try? context.delete(model: PlaybackProgress.self, where: #Predicate<PlaybackProgress> { $0.sourceID == id })
@@ -177,6 +184,53 @@ final class SourceRegistry: ObservableObject {
         context.insert(account)
         try context.save()
         return account
+    }
+
+    /// Saves a new account once its root can be listed; `key` holds its secret in the Keychain.
+    private func save(_ account: SourceAccount, key: String) async throws -> SourceAccount {
+        do {
+            _ = try await source(for: account).list(folderID: nil)
+        } catch {
+            cache[account.id] = nil
+            Keychain.delete(key)
+            throw error
+        }
+        context.insert(account)
+        try context.save()
+        return account
+    }
+
+    func addSMB(address: String, username: String, password: String) async throws -> SourceAccount {
+        guard let parsed = SMBSource.Address(address), parsed.url != nil else {
+            throw SourceError.notConfigured("That doesn't look like a valid address.")
+        }
+        let user = username.trimmingCharacters(in: .whitespaces)
+        let account = SourceAccount(kind: .smb, name: parsed.path.split(separator: "/").last.map(String.init) ?? parsed.server,
+                                    detail: user.isEmpty ? parsed.server : "\(user) on \(parsed.server)",
+                                    config: SourceConfig(serverURL: address, username: user))
+        let key = "smb.\(account.id.uuidString)"
+        Keychain.set(password, for: key)
+        return try await save(account, key: key)
+    }
+
+    func addJellyfin(address: String, username: String, password: String) async throws -> SourceAccount {
+        guard let server = MediaServerNames.serverURL(address, port: 8096) else {
+            throw SourceError.notConfigured("That doesn't look like a valid address.")
+        }
+        let user = username.trimmingCharacters(in: .whitespaces)
+        let (session, name) = try await JellyfinSource.signIn(server: server, username: user, password: password)
+        let account = SourceAccount(kind: .jellyfin, name: name ?? "Jellyfin", detail: user,
+                                    config: SourceConfig(serverURL: server.absoluteString, username: user))
+        let key = "jellyfin.\(account.id.uuidString)"
+        Keychain.set(session, for: key)
+        return try await save(account, key: key)
+    }
+
+    func addPlex(token: String) async throws -> SourceAccount {
+        let account = SourceAccount(kind: .plex, name: "Plex")
+        let key = "plex.\(account.id.uuidString)"
+        Keychain.set(token, for: key)
+        return try await save(account, key: key)
     }
 
     func addFolder(url: URL) throws -> SourceAccount {
