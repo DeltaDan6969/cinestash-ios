@@ -1,32 +1,10 @@
 import SwiftUI
 import AVKit
-import VLCKitSPM
 
-/// Lets the VLC player be used from its own queue.
-private final class VLCBox: @unchecked Sendable {
-    let player = VLCMediaPlayer()
-}
-
-/// One reading of VLC's state, taken off the main thread.
-private struct VLCSnapshot: Sendable {
-    var state: VLCMediaPlayerState
-    var time: Int32
-    var fraction: Float
-    var length: Double
-    var hasVideo: Bool
-    var audio: [VLCPlayerModel.Track]?
-    var subtitles: [VLCPlayerModel.Track]?
-    var currentAudio: Int32
-    var currentSubtitle: Int32
-}
-
-/// Drives VLC (MobileVLCKit). Plays MKV, AVI, WebM, DTS/TrueHD/AC3 audio, PGS/ASS subtitles, etc.
-///
-/// Every call into VLC happens on `vlcQueue`, never on the main thread. On iOS, VLC itself
-/// needs the main thread to set up video, so calling it from the main thread can lock both
-/// up: the movie keeps playing but the screen stops responding.
+/// The state behind the player screen: drives Cinestash's engine and everything around it
+/// (Up Next, Skip Intro, sleep timer, remembered tracks, Lock Screen).
 @MainActor
-final class VLCPlayerModel: ObservableObject {
+final class PlayerModel: ObservableObject {
     struct Track: Identifiable, Hashable, Sendable { let id: Int32; let name: String }
 
     enum SleepTimer: Equatable {
@@ -38,8 +16,6 @@ final class VLCPlayerModel: ObservableObject {
     static let subtitleSizes: [(name: String, value: Int)] = [("Small", 20), ("Normal", 16), ("Large", 12), ("Extra Large", 8)]
     static let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
-    private let box = VLCBox()
-    private let vlcQueue = DispatchQueue(label: "cinestash.vlc", qos: .userInitiated)
     let session: PlayerSession
     @Published var isPlaying = false
     @Published var isBuffering = true
@@ -66,7 +42,7 @@ final class VLCPlayerModel: ObservableObject {
     @Published var skipIntroTitle = "Skip Intro"
     /// Movies: the "watch next" card during the end credits.
     @Published var showSuggestion = false
-    /// How subtitles look (Cinestash Player draws them; VLC gets close).
+    /// How subtitles look.
     @Published var subtitleStyle = SubtitleStyle.saved
     /// Seconds until the next episode starts, while the Up Next card is shown.
     @Published var upNextCountdown: Int?
@@ -74,7 +50,7 @@ final class VLCPlayerModel: ObservableObject {
 
     /// Downloads a subtitle file sitting next to the video (set by the coordinator).
     var loadSidecar: ((RemoteItem) async -> URL?)?
-    /// Why VLC is playing a file Apple's player would show in HDR (shown briefly at the start).
+    /// What's special about this video, shown briefly at the start.
     var engineNote: String?
     /// Formats for the start-up badges (Dolby Vision, HDR10, Atmos…).
     var engineFeatures: [String] = []
@@ -85,10 +61,10 @@ final class VLCPlayerModel: ObservableObject {
     var onAirPlayChosen: (() -> Void)?
     private var airPlayWatcher: AirPlayWatcher?
 
-    // MARK: Cinestash Player engine (used instead of VLC when set)
+    // MARK: Engine
 
     /// Cinestash's own engine: hardware decoding with Dolby Vision, HDR and Atmos.
-    let engine: CinestashEngine?
+    let engine: CinestashEngine
     /// The subtitle line to show over the picture (the engine doesn't draw subtitles itself).
     @Published var subtitleText: String?
     /// Styled subtitle lines, drawn the way the file says (then `subtitleText` is nil).
@@ -100,8 +76,6 @@ final class VLCPlayerModel: ObservableObject {
     @Published var showEngineInfo = UserDefaults.standard.object(forKey: SettingsKeys.playerDebugInfo) as? Bool ?? false
     /// Why the engine stopped, shown under "This file couldn't be played."
     @Published var failureDetail: String?
-    /// Called when the engine can't go on, with the position and the reason, so another player can take over.
-    var onEngineFailed: ((Double, String) -> Void)?
     /// Subtitle menu id → cue list id ("mkv:3", "file:0") for the engine.
     private var engineSubtitles: [Int32: String] = [:]
     private var engineSubtitleTracks: [Track] = []
@@ -123,7 +97,6 @@ final class VLCPlayerModel: ObservableObject {
     private var thumbnailTask: Task<Void, Never>?
     private var lastPlayingState: Bool?
 
-    private let url: URL
     private var resumeAt: Double
     private let onProgress: (Double, Double) -> Void
     private let onPlayNext: (PlayableItem) -> Void
@@ -131,11 +104,8 @@ final class VLCPlayerModel: ObservableObject {
     private var started = false
     private var stopped = false
     private var lastReport = Date.distantPast
-    /// What the user asked for (play vs pause), independent of VLC's state reporting.
+    /// What the user asked for (play vs pause), independent of what the engine is doing.
     private var wantsToPlay = true
-    private var lastTime: Int32 = -1
-    private var lastFraction: Float = -1
-    private var lastProgressAt = Date()
     /// Set once video is actually running; before that the spinner always shows.
     private var hasStarted = false
     private var introSkipped = false
@@ -155,14 +125,9 @@ final class VLCPlayerModel: ObservableObject {
     private lazy var learnedCreditsLength: Double? = session.isEpisode ? SkipMarkers.learnedCreditsLength(session.memoryKey) : nil
     private var advanced = false
     private var appliedRememberedTracks = false
-    private var pollInFlight = false
-    private var pollStartedAt = Date()
-    private var tickCount = 0
-    private weak var drawable: UIView?
 
-    init(url: URL, session: PlayerSession, resumeAt: Double, engine: CinestashEngine? = nil,
+    init(session: PlayerSession, resumeAt: Double, engine: CinestashEngine,
          onProgress: @escaping (Double, Double) -> Void, onPlayNext: @escaping (PlayableItem) -> Void) {
-        self.url = url
         self.session = session
         self.resumeAt = resumeAt
         self.engine = engine
@@ -172,38 +137,11 @@ final class VLCPlayerModel: ObservableObject {
 
     private var autoPlayNext: Bool { UserDefaults.standard.object(forKey: SettingsKeys.autoPlayNext) as? Bool ?? true }
 
-    /// Runs a VLC call on the VLC queue.
-    private func vlc(_ work: @escaping @Sendable (VLCMediaPlayer) -> Void) {
-        let box = self.box
-        vlcQueue.async { work(box.player) }
-    }
-
     func start(in view: UIView) {
         guard !started else { return }
         started = true
-        drawable = view
-        if let engine {
-            startEngine(engine, in: view)
-            watchForAirPlay()
-            return
-        }
-        let url = self.url
-        let fontSize = subtitleSize
-        let style = subtitleStyle.vlcOptions
-        vlc { player in
-            player.drawable = view
-            let media = VLCMedia(url: url)
-            media.addOption(":network-caching=3000")
-            media.addOption(":freetype-rel-fontsize=\(fontSize)")
-            for option in style { media.addOption(option) }
-            player.media = media
-            player.play()
-        }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
-        }
-        setUpNowPlaying()
-        loadSidecars()
+        startEngine(engine, in: view)
+        watchForAirPlay()
     }
 
     /// Lock Screen, Control Center and headphone controls.
@@ -257,11 +195,11 @@ final class VLCPlayerModel: ObservableObject {
 
     // MARK: Scrub previews
 
-    var hasScrubPreviews: Bool { engine?.thumbnails != nil }
+    var hasScrubPreviews: Bool { engine.thumbnails != nil }
 
     /// Asks for the preview at `seconds` while the scrub bar is dragged.
     func requestScrubImage(at seconds: Double) {
-        guard let maker = engine?.thumbnails else { return }
+        guard let maker = engine.thumbnails else { return }
         thumbnailTask?.cancel()
         thumbnailTask = Task { [weak self] in
             let image = await maker.image(at: seconds)
@@ -280,117 +218,32 @@ final class VLCPlayerModel: ObservableObject {
 
     func togglePictureInPicture() { pip?.toggle() }
 
-    private func loadSidecars() {
-        guard let loadSidecar, !session.sidecarSubtitles.isEmpty else { return }
-        let files = session.sidecarSubtitles
-        let rememberedSubtitle = TrackMemory.load(session.memoryKey).subtitle
-        Task {
-            for (index, file) in files.enumerated() {
-                guard let local = await loadSidecar(file) else { continue }
-                // Turn on the first one unless the user has a remembered choice.
-                let enforce = index == 0 && rememberedSubtitle == nil
-                vlc { $0.addPlaybackSlave(local, type: .subtitle, enforce: enforce) }
-            }
-        }
-    }
-
     /// Adds a subtitle downloaded from the internet and switches to it.
     func addSubtitle(_ file: URL) {
-        if engine != nil {
-            addEngineSubtitle(file, name: file.lastPathComponent, select: true)
-            return
-        }
-        vlc { $0.addPlaybackSlave(file, type: .subtitle, enforce: true) }
+        addEngineSubtitle(file, name: file.lastPathComponent, select: true)
     }
 
-    /// Every half second: read VLC's state off the main thread, then update the screen.
+    /// Every half second: bring the screen up to date with the engine.
     private func tick() {
         guard !stopped else { return }
-        if engine != nil {
-            engineTick()
-            return
-        }
-        if pollInFlight {
-            // VLC is busy (e.g. waiting on the network). Keep the UI usable meanwhile.
-            if Date().timeIntervalSince(pollStartedAt) > 2, isBuffering, hasStarted { isBuffering = false }
-            return
-        }
-        pollInFlight = true
-        pollStartedAt = Date()
-        tickCount += 1
-        // Track lists change rarely; read them every 2 seconds.
-        let readTracks = tickCount % 4 == 1
-        let box = self.box
-        vlcQueue.async { [weak self] in
-            let p = box.player
-            let snapshot = VLCSnapshot(
-                state: p.state,
-                time: p.time.intValue,
-                fraction: p.position,
-                length: Double(p.media?.length.intValue ?? 0) / 1000,
-                hasVideo: p.hasVideoOut,
-                audio: readTracks ? Self.tracks(names: p.audioTrackNames, indexes: p.audioTrackIndexes) : nil,
-                subtitles: readTracks ? Self.tracks(names: p.videoSubTitlesNames, indexes: p.videoSubTitlesIndexes) : nil,
-                currentAudio: p.currentAudioTrackIndex,
-                currentSubtitle: p.currentVideoSubTitleIndex)
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    self?.pollInFlight = false
-                    self?.apply(snapshot)
-                }
-            }
-        }
+        engineTick()
     }
 
-    nonisolated private static func tracks(names: [Any], indexes: [Any]) -> [Track] {
-        zip(indexes, names).compactMap { index, name in
-            guard let i = (index as? NSNumber)?.int32Value else { return nil }
-            return Track(id: i, name: (name as? String) ?? "Track \(i)")
-        }
-    }
-
-    private func apply(_ snap: VLCSnapshot) {
+    private func applyEngineState() {
         guard !stopped else { return }
-        let state = snap.state
-        let time = snap.time
-
-        // VLC can report "buffering" for the whole time a network stream plays,
-        // so the state alone can't drive the spinner. Playback counts as running
-        // once the clock or position moves, VLC says "playing", or video is on
-        // screen. After that the spinner only returns for a real stall.
-        if time != lastTime || abs(snap.fraction - lastFraction) > 0.00001 {
-            if lastTime >= 0 && time > 0 { hasStarted = true }
-            lastTime = time
-            lastFraction = snap.fraction
-            lastProgressAt = Date()
-        }
-        if state == .playing || (snap.hasVideo && time > 0) { hasStarted = true }
-        let stalled = Date().timeIntervalSince(lastProgressAt) > 3
-        let finished = state == .ended || state == .stopped
-        let nowFailed = state == .error
-        let nowBuffering = wantsToPlay && !finished && !nowFailed
-            && (!hasStarted || (stalled && state != .playing))
-        let nowPlaying = wantsToPlay && !finished && !nowFailed
+        let state = engine.state
+        let now = engine.currentTime
+        if state == .playing || (state != .buffering && now > 0) { hasStarted = true }
+        let finished = state == .ended
+        let nowBuffering = state == .buffering
+        let nowPlaying = wantsToPlay && !finished
 
         if isBuffering != nowBuffering { isBuffering = nowBuffering }
         if isPlaying != nowPlaying { isPlaying = nowPlaying }
-        if failed != nowFailed { failed = nowFailed }
-        if snap.length > 0, snap.length != duration { duration = snap.length }
-        if !isScrubbing {
-            let seconds = Double(max(0, time)) / 1000
-            if abs(seconds - position) >= 0.25 { position = seconds }
-        }
-
-        if resumeAt > 0, duration > 0, state == .playing || state == .buffering {
-            let target = Int32(resumeAt * 1000)
-            vlc { $0.time = VLCTime(int: target) }
-            resumeAt = 0
-            ignoreNextJump = true
-        }
-        if let audio = snap.audio, audio != audioTracks { audioTracks = audio }
-        if let subs = snap.subtitles, subs != subtitleTracks { subtitleTracks = subs }
-        if currentAudio != snap.currentAudio { currentAudio = snap.currentAudio }
-        if currentSubtitle != snap.currentSubtitle { currentSubtitle = snap.currentSubtitle }
+        if engine.duration > 0, engine.duration != duration { duration = engine.duration }
+        if !isScrubbing, abs(max(0, now) - position) >= 0.25 { position = max(0, now) }
+        let audio = Int32(clamping: engine.currentAudio ?? 0)
+        if currentAudio != audio { currentAudio = audio }
         applyRememberedTracks()
         applyRememberedSettings()
         watchForJumps()
@@ -522,8 +375,6 @@ final class VLCPlayerModel: ObservableObject {
         }
         if let delay = PlayerMemory.value(file, "subtitleDelay"), delay != 0 {
             subtitleDelay = delay
-            let micro = Int(delay * 1_000_000)
-            if engine == nil { vlc { $0.currentVideoSubTitleDelay = micro } }
         }
         if let fill = PlayerMemory.value(show, "fill") { setFill(fill == 1, remember: false) }
         if let size = PlayerMemory.value(show, "subtitleSize"), Int(size) != subtitleSize {
@@ -534,12 +385,7 @@ final class VLCPlayerModel: ObservableObject {
     /// The sleep timer's fade: a share of the chosen volume, without changing the chosen volume.
     private func applyOutputVolume(_ factor: Double) {
         let level = volume * max(0, min(1, factor))
-        if let engine {
-            engine.setVolume(Float(min(1, level / 100)))
-        } else {
-            let value = Int32(level)
-            vlc { $0.audio?.volume = value }
-        }
+        engine.setVolume(Float(min(1, level / 100)))
     }
 
     func setSleepTimer(_ timer: SleepTimer) { sleepTimer = timer }
@@ -564,32 +410,17 @@ final class VLCPlayerModel: ObservableObject {
         guard !appliedRememberedTracks, hasStarted, !audioTracks.isEmpty else { return }
         appliedRememberedTracks = true
         let memory = TrackMemory.load(session.memoryKey)
-        if let engine {
-            if let name = memory.audio, let track = audioTracks.first(where: { $0.name == name }), track.id != currentAudio {
-                engine.selectAudio(UInt64(track.id))
-                currentAudio = track.id
-            }
-            if let name = memory.subtitle {
-                if name == "off" {
-                    chooseEngineSubtitle(nil)
-                    currentSubtitle = -1
-                } else if let track = subtitleTracks.first(where: { $0.name == name }) {
-                    chooseEngineSubtitle(engineSubtitles[track.id])
-                    currentSubtitle = track.id
-                }
-            }
-            return
-        }
-        if let name = memory.audio, let track = audioTracks.first(where: { $0.name == name }) {
-            let id = track.id
-            vlc { $0.currentAudioTrackIndex = id }
+        if let name = memory.audio, let track = audioTracks.first(where: { $0.name == name }), track.id != currentAudio {
+            engine.selectAudio(UInt64(track.id))
+            currentAudio = track.id
         }
         if let name = memory.subtitle {
             if name == "off" {
-                vlc { $0.currentVideoSubTitleIndex = -1 }
+                chooseEngineSubtitle(nil)
+                currentSubtitle = -1
             } else if let track = subtitleTracks.first(where: { $0.name == name }) {
-                let id = track.id
-                vlc { $0.currentVideoSubTitleIndex = id }
+                chooseEngineSubtitle(engineSubtitles[track.id])
+                currentSubtitle = track.id
             }
         }
     }
@@ -597,33 +428,16 @@ final class VLCPlayerModel: ObservableObject {
     func togglePlay() {
         wantsToPlay.toggle()
         let play = wantsToPlay
-        if let engine {
-            if play { engine.play() } else { engine.pause() }
-        } else {
-            vlc { if play { $0.play() } else { $0.pause() } }
-        }
-        lastProgressAt = Date()
+        if play { engine.play() } else { engine.pause() }
         isPlaying = wantsToPlay
         if !wantsToPlay { isBuffering = false }
     }
     func skip(_ seconds: Int32) {
-        if let engine {
-            engine.seek(to: engine.currentTime + Double(seconds))
-        } else {
-            vlc { if seconds > 0 { $0.jumpForward(seconds) } else { $0.jumpBackward(-seconds) } }
-        }
+        engine.seek(to: engine.currentTime + Double(seconds))
         position = max(0, min(duration > 0 ? duration : .infinity, position + Double(seconds)))
-        lastProgressAt = Date()
     }
     func seek(to seconds: Double) {
-        if let engine {
-            engine.seek(to: seconds)
-            lastProgressAt = Date()
-            return
-        }
-        let target = Int32(max(0, seconds) * 1000)
-        vlc { $0.time = VLCTime(int: target) }
-        lastProgressAt = Date()
+        engine.seek(to: seconds)
     }
     func skipIntro() {
         let skip = UserDefaults.standard.object(forKey: SettingsKeys.skipIntroSeconds) as? Double ?? 85
@@ -637,35 +451,28 @@ final class VLCPlayerModel: ObservableObject {
     }
     func selectAudio(_ track: Track) {
         let id = track.id
-        if let engine { engine.selectAudio(UInt64(id)) } else { vlc { $0.currentAudioTrackIndex = id } }
+        engine.selectAudio(UInt64(id))
         currentAudio = id
         TrackMemory.save(session.memoryKey, audio: track.name)
     }
     func selectSubtitle(_ track: Track) {
         let id = track.id
-        if engine != nil {
-            chooseEngineSubtitle(engineSubtitles[id])
-            updateSubtitleText()
-        } else {
-            vlc { $0.currentVideoSubTitleIndex = id }
-        }
+        chooseEngineSubtitle(engineSubtitles[id])
+        updateSubtitleText()
         currentSubtitle = id
-        // VLC lists "Disable" as track -1.
+        // "Off" is track -1.
         TrackMemory.save(session.memoryKey, subtitle: id < 0 ? "off" : track.name)
     }
     func setRate(_ value: Float) {
-        if let engine { engine.setRate(value) } else { vlc { $0.rate = value } }
+        engine.setRate(value)
         rate = value
     }
     func shiftSubtitles(by seconds: Double) {
         subtitleDelay = (subtitleDelay + seconds).rounded(toPlaces: 1)
-        let micro = Int(subtitleDelay * 1_000_000)
-        if engine == nil { vlc { $0.currentVideoSubTitleDelay = micro } }
         PlayerMemory.set(session.item.progressKey, "subtitleDelay", subtitleDelay == 0 ? nil : subtitleDelay)
     }
     func resetSubtitleDelay() {
         subtitleDelay = 0
-        if engine == nil { vlc { $0.currentVideoSubTitleDelay = 0 } }
         PlayerMemory.set(session.item.progressKey, "subtitleDelay", nil)
     }
     func shiftAudio(by seconds: Double) {
@@ -679,18 +486,13 @@ final class VLCPlayerModel: ObservableObject {
         PlayerMemory.set(session.item.progressKey, "audioDelay", nil)
     }
     private func applyAudioDelay() {
-        let delay = audioDelay
-        if let engine {
-            engine.setAudioDelay(delay)
-        } else {
-            vlc { $0.currentAudioPlaybackDelay = Int(delay * 1_000_000) }
-        }
+        engine.setAudioDelay(audioDelay)
     }
-    /// Night mode (Cinestash Player): remembered for next time.
+    /// Night mode: remembered for next time.
     func setNightMode(_ on: Bool) {
         nightMode = on
         UserDefaults.standard.set(on, forKey: SettingsKeys.nightMode)
-        engine?.setNightMode(on)
+        engine.setNightMode(on)
     }
     /// Sizes chosen in the player are remembered for this show (and become the default).
     func setSubtitleSize(_ value: Int, remember: Bool = true) {
@@ -699,43 +501,18 @@ final class VLCPlayerModel: ObservableObject {
             UserDefaults.standard.set(value, forKey: SettingsKeys.subtitleScale)
             PlayerMemory.set(session.memoryKey, "subtitleSize", Double(value))
         }
-        guard engine == nil else { return }
-        vlc { player in
-            let selector = NSSelectorFromString("setTextRendererFontSize:")
-            if player.responds(to: selector) { player.perform(selector, with: NSNumber(value: value)) }
-        }
     }
     func setFill(_ fill: Bool, remember: Bool = true) {
         fillScreen = fill
         if remember { PlayerMemory.set(session.memoryKey, "fill", fill ? 1 : 0) }
-        if let engine {
-            engine.displayLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
-            return
-        }
-        guard fill, let view = drawable else {
-            vlc { $0.scaleFactor = 0 }   // 0 = fit
-            return
-        }
-        let screenScale = view.window?.screen.scale ?? 2
-        let bounds = view.bounds.size
-        vlc { player in
-            let video = player.videoSize
-            guard video.width > 0, video.height > 0 else { return }
-            let factor = max(bounds.width * screenScale / video.width, bounds.height * screenScale / video.height)
-            player.scaleFactor = Float(factor)
-        }
+        engine.displayLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
     }
-    /// VLC's own volume, 0–200 (100 = normal). Tracked here so the main thread never waits on VLC.
+    /// 0–200, where 100 is full.
     private var volume: Double = 100
     func changeVolume(by delta: Double) -> Double {
         volume = min(200, max(0, volume + delta * 200))
-        let value = Int32(volume)
-        if let engine {
-            // The engine can't amplify: 0–100 sets its level, above that stays at full.
-            engine.setVolume(Float(min(1, volume / 100)))
-            return volume / 200
-        }
-        vlc { $0.audio?.volume = value }
+        // The engine can't amplify: 0–100 sets its level, above that stays at full.
+        engine.setVolume(Float(min(1, volume / 100)))
         return volume / 200
     }
     func cancelUpNext() {
@@ -782,24 +559,15 @@ final class VLCPlayerModel: ObservableObject {
         pip?.end()
         pip = nil
         endScrubbing()
-        if let engine {
-            Diagnostics.saveLastPlayback(title: session.item.title, fileName: session.item.file.name, report: engine.fullReport)
-            engine.stop()
-            brightness.end()
-            return
-        }
-        // Stopping VLC can take a moment; do it off the main thread so closing is instant.
-        let box = self.box
-        vlcQueue.async {
-            box.player.stop()
-            box.player.drawable = nil
-        }
+        Diagnostics.saveLastPlayback(title: session.item.title, fileName: session.item.file.name, report: engine.fullReport)
+        engine.stop()
+        brightness.end()
     }
 }
 
-// MARK: - Cinestash Player engine
+// MARK: - Driving the engine
 
-extension VLCPlayerModel {
+extension PlayerModel {
     fileprivate func startEngine(_ engine: CinestashEngine, in view: UIView) {
         (view as? EngineVideoView)?.videoLayer = engine.displayLayer
         let start = resumeAt
@@ -876,7 +644,7 @@ extension VLCPlayerModel {
     }
 
     fileprivate func addEngineSubtitle(_ file: URL, name: String, select: Bool) {
-        guard let engine, let data = try? Data(contentsOf: file) else { return }
+        guard let data = try? Data(contentsOf: file) else { return }
         let cues = SubtitleParser.parse(data, fileName: file.lastPathComponent)
         guard !cues.isEmpty else { return }
         let id = Int32(10_000 + engineSubtitles.count)
@@ -897,7 +665,6 @@ extension VLCPlayerModel {
 
     /// Text subtitles come from the cue store; picture ones ("img:N") are decoded by the engine.
     fileprivate func chooseEngineSubtitle(_ key: String?) {
-        guard let engine else { return }
         if let key, key.hasPrefix("img:"), let number = UInt64(key.dropFirst(4)) {
             activeCues = nil
             engine.selectImageSubtitle(number)
@@ -909,7 +676,6 @@ extension VLCPlayerModel {
     }
 
     fileprivate func updateSubtitleText() {
-        guard let engine else { return }
         let now = engine.currentTime - subtitleDelay
         let useStyling = UserDefaults.standard.object(forKey: SettingsKeys.styledSubtitles) as? Bool ?? true
         let styled = useStyling ? activeCues.flatMap { engine.cueStore.styled($0, at: now) } : nil
@@ -922,7 +688,6 @@ extension VLCPlayerModel {
     }
 
     fileprivate func engineTick() {
-        guard let engine else { return }
         engine.update()
         // Details show when turned on (Settings or the player menu), or by themselves if playback fails.
         let info = showEngineInfo || engine.state == .failed ? engine.diagnostics : nil
@@ -931,33 +696,13 @@ extension VLCPlayerModel {
             guard !engineFailureHandled else { return }
             engineFailureHandled = true
             let reason = engine.errorText ?? "unknown error"
-            if let onEngineFailed {
-                onEngineFailed(engine.currentTime, reason)
-            } else {
-                failureDetail = reason
-                failed = true
-                isBuffering = false
-            }
+            failureDetail = reason
+            failed = true
+            isBuffering = false
+            isPlaying = false
             return
         }
-        let state: VLCMediaPlayerState
-        switch engine.state {
-        case .playing: state = .playing
-        case .paused: state = .paused
-        case .buffering: state = .buffering
-        case .ended: state = .ended
-        case .failed: state = .error
-        }
-        let time = engine.currentTime
-        let length = engine.duration
-        let snapshot = VLCSnapshot(state: state, time: Int32(clamping: Int(time * 1000)),
-                                   fraction: length > 0 ? Float(time / length) : 0, length: length,
-                                   hasVideo: engine.state != .buffering, audio: audioTracks, subtitles: engineSubtitleTracks,
-                                   currentAudio: Int32(clamping: engine.currentAudio ?? 0), currentSubtitle: currentSubtitle)
-        apply(snapshot)
-        // The engine knows exactly when it's waiting for data.
-        let waiting = engine.state == .buffering
-        if isBuffering != waiting { isBuffering = waiting }
+        applyEngineState()
     }
 }
 
@@ -987,12 +732,12 @@ private extension Double {
     }
 }
 
-private struct VLCDrawable: UIViewRepresentable {
-    let model: VLCPlayerModel
+private struct PlayerSurface: UIViewRepresentable {
+    let model: PlayerModel
     func makeUIView(context: Context) -> UIView {
-        let view: UIView = model.engine != nil ? EngineVideoView() : UIView()
+        let view = EngineVideoView()
         view.backgroundColor = .black
-        // VLC renders into this view; it must not swallow taps meant for our controls.
+        // It must not swallow taps meant for our controls.
         view.isUserInteractionEnabled = false
         DispatchQueue.main.async { model.start(in: view) }
         return view
@@ -1011,7 +756,7 @@ private struct RoutePicker: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-struct VLCPlayerScreen: View {
+struct PlayerScreen: View {
     /// Where a picture subtitle goes on screen: its canvas (usually 1920×1080) is scaled to the
     /// video's width and centred on it, so it lines up even when black bars were cropped off.
     static func place(_ cue: ImageCue, video: CGSize, screen: CGSize, fill: Bool, lift: CGFloat) -> CGRect {
@@ -1032,7 +777,7 @@ struct VLCPlayerScreen: View {
         return rect
     }
 
-    @ObservedObject var model: VLCPlayerModel
+    @ObservedObject var model: PlayerModel
     let title: String
     @State private var showControls = true
     @State private var hideTask: Task<Void, Never>?
@@ -1052,7 +797,7 @@ struct VLCPlayerScreen: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 keyboardShortcuts
-                VLCDrawable(model: model).ignoresSafeArea()
+                PlayerSurface(model: model).ignoresSafeArea()
                     .allowsHitTesting(false)
                     // During the end credits the picture shrinks to a corner, next to the Up Next card.
                     .clipShape(RoundedRectangle(cornerRadius: shrinkVideo ? 24 : 0))
@@ -1061,9 +806,9 @@ struct VLCPlayerScreen: View {
                     .animation(.spring(duration: 0.5), value: shrinkVideo)
 
                 // Picture subtitles, placed over the video as they were on the disc.
-                if let engine = model.engine, let cue = model.subtitleImage, let image = cue.image {
+                if let cue = model.subtitleImage, let image = cue.image {
                     GeometryReader { full in
-                        let place = Self.place(cue, video: engine.videoSize, screen: full.size, fill: model.fillScreen,
+                        let place = Self.place(cue, video: model.engine.videoSize, screen: full.size, fill: model.fillScreen,
                                                lift: showControls ? 90 : 0)
                         Image(decorative: image, scale: 1)
                             .resizable()
@@ -1074,16 +819,15 @@ struct VLCPlayerScreen: View {
                     .allowsHitTesting(false)
                 }
 
-                if let engine = model.engine, !shrinkVideo, let styled = model.styledSubtitle {
-                    ASSOverlay(frame: styled, video: engine.videoSize, fill: model.fillScreen, lift: showControls ? 120 : 0)
+                if !shrinkVideo, let styled = model.styledSubtitle {
+                    ASSOverlay(frame: styled, video: model.engine.videoSize, fill: model.fillScreen, lift: showControls ? 120 : 0)
                         .ignoresSafeArea()
                         .allowsHitTesting(false)
                         .accessibilityElement()
                         .accessibilityLabel(styled.events.map(\.plainText).joined(separator: "\n"))
                 }
 
-                // The Cinestash engine's subtitles (VLC draws its own into the picture).
-                if model.engine != nil, !shrinkVideo, let line = model.subtitleText {
+                if !shrinkVideo, let line = model.subtitleText {
                     VStack {
                         Spacer()
                         StyledSubtitle(text: line, style: model.subtitleStyle,
@@ -1157,7 +901,7 @@ struct VLCPlayerScreen: View {
                 if showControls { controls.transition(.opacity) }
 
                 if let note = model.engineNote, showEngineNote, model.engineFeatures.isEmpty {
-                    // A message rather than badges (e.g. why VLC is playing this file).
+                    // A message rather than badges.
                     VStack {
                         Label(note, systemImage: "info.circle")
                             .font(.footnote.weight(.medium))
@@ -1537,10 +1281,8 @@ struct VLCPlayerScreen: View {
                     }
                 }
                 Section {
-                    if model.engine != nil {
-                        Toggle(isOn: Binding(get: { model.nightMode }, set: { model.setNightMode($0) })) {
-                            Label("Night Mode", systemImage: "moon.stars")
-                        }
+                    Toggle(isOn: Binding(get: { model.nightMode }, set: { model.setNightMode($0) })) {
+                        Label("Night Mode", systemImage: "moon.stars")
                     }
                     Button("Audio Sync…", systemImage: "waveform.path") { showAudioSync = true }
                 }
@@ -1559,7 +1301,7 @@ struct VLCPlayerScreen: View {
                     Button("Timing…", systemImage: "clock.arrow.2.circlepath") { showSubtitleTiming = true }
                     Button("Style…", systemImage: "textformat") { showSubtitleStyle = true }
                     Menu("Size") {
-                        ForEach(VLCPlayerModel.subtitleSizes, id: \.value) { size in
+                        ForEach(PlayerModel.subtitleSizes, id: \.value) { size in
                             Button { model.setSubtitleSize(size.value) } label: {
                                 if model.subtitleSize == size.value { Label(size.name, systemImage: "checkmark") } else { Text(size.name) }
                             }
@@ -1574,7 +1316,7 @@ struct VLCPlayerScreen: View {
     private var moreMenu: some View {
         Menu {
             Menu("Playback Speed") {
-                ForEach(VLCPlayerModel.speeds, id: \.self) { speed in
+                ForEach(PlayerModel.speeds, id: \.self) { speed in
                     Button { model.setRate(speed) } label: {
                         if model.rate == speed { Label("\(Self.rateText(speed))×", systemImage: "checkmark") } else { Text("\(Self.rateText(speed))×") }
                     }
@@ -1592,14 +1334,12 @@ struct VLCPlayerScreen: View {
                 }
                 Button(model.session.isEpisode ? "End of Episode" : "End of Movie") { model.setSleepTimer(.endOfEpisode) }
             }
-            if let engine = model.engine {
-                Button(model.showEngineInfo ? "Hide Playback Details" : "Show Playback Details", systemImage: "info.circle") {
-                    model.showEngineInfo.toggle()
-                }
-                Button("Copy Playback Details", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = engine.fullReport
-                    flash("doc.on.doc", "Copied")
-                }
+            Button(model.showEngineInfo ? "Hide Playback Details" : "Show Playback Details", systemImage: "info.circle") {
+                model.showEngineInfo.toggle()
+            }
+            Button("Copy Playback Details", systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = model.engine.fullReport
+                flash("doc.on.doc", "Copied")
             }
             Button(model.fillScreen ? "Fit to Screen" : "Fill Screen",
                    systemImage: model.fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
@@ -1640,7 +1380,7 @@ struct VLCPlayerScreen: View {
 
 /// Nudge subtitles earlier or later when they're out of sync.
 struct SubtitleTimingView: View {
-    @ObservedObject var model: VLCPlayerModel
+    @ObservedObject var model: PlayerModel
 
     var body: some View {
         VStack(spacing: 18) {
@@ -1663,7 +1403,7 @@ struct SubtitleTimingView: View {
 
 /// Moves the sound earlier or later when it doesn't match the picture.
 struct AudioSyncView: View {
-    @ObservedObject var model: VLCPlayerModel
+    @ObservedObject var model: PlayerModel
 
     var body: some View {
         VStack(spacing: 18) {

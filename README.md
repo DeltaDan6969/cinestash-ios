@@ -23,16 +23,17 @@ The "None" rows work as soon as the app builds. With `rclone serve webdav` runni
 - **Home**: a swipeable banner, Continue Watching, Up Next, Recently Watched, and new movies and shows sorted by date added or release date.
 - **Movies / TV Shows**: poster grids with sort (title, date added, release date, rating) and filters (genre, unwatched), movie collections, watched ticks and unwatched-episode counts. Detail pages with backdrop, cast, Resume with time left and season tabs.
 - **Search** across movies, shows, episodes and genres. iPad gets a sidebar.
-- **Two playback engines**:
-  - Apple's AVPlayer for MP4/MOV/M4V: HDR, Dolby Vision, AirPlay, Picture in Picture, playback speed.
-  - VLC for everything else: MKV, AVI, WebM, TS, DTS, TrueHD, AC3, PGS/ASS subtitles, with audio and subtitle track pickers. Gestures (double-tap to skip, swipe for brightness and volume, pinch to fill), speed, sleep timer, AirPlay.
+- **Cinestash Player**, the app's own engine:
+  - Apple's hardware decoders for HDR, Dolby Vision and Dolby Atmos; FFmpeg (built by `scripts/build-ffaudio.sh`) for what they can't take: 10-bit H.264, VC-1, TrueHD, DTS and more.
+  - Audio and subtitle track pickers, styled (ASS) and picture (PGS, VobSub) subtitles, Picture in Picture. Gestures (double-tap to skip, swipe for brightness and volume, pinch to fill), speed, sleep timer.
+  - AirPlay hands the video to Apple's player, so the TV fetches and decodes it itself.
 - **Episodes**: Up Next card with auto-play of the next episode, Skip Intro button.
 - **Subtitles**: `.srt`/`.ass`/`.vtt` files next to the video load automatically; search and download from OpenSubtitles; size and timing controls. Audio and subtitle choices are remembered per show.
 - **Downloads** for offline viewing, with a storage manager.
 - **Sync**: watch progress over iCloud between your devices, and optional **Trakt** scrobbling and history import.
 - **Face ID lock**, **Siri & Shortcuts** ("Continue watching in Cinestash", "Play the next episode of … in Cinestash"), a **Home Screen widget**, and on-device **crash reports** users can share.
 - **Resume** playback at the saved position on any file.
-- **Streams without downloading.** Dropbox, OneDrive and S3 give short-lived direct links. For everything else, a small HTTP server inside the app (on `127.0.0.1`) sits between the player and the cloud. It adds auth headers (Google Drive, Box, WebDAV) or decrypts MEGA's AES-CTR stream on the fly, and handles seek (byte-range) requests. Both players can then jump anywhere in a file instantly.
+- **Streams without downloading.** Dropbox, OneDrive and S3 give short-lived direct links. For everything else, a small HTTP server inside the app (on `127.0.0.1`) sits between the player and the cloud. It adds auth headers (Google Drive, Box, WebDAV) or decrypts MEGA's AES-CTR stream on the fly, and handles seek (byte-range) requests. The player can then jump anywhere in a file instantly.
 - Tokens and passwords are stored in the iOS Keychain, and OAuth tokens refresh automatically, even in the middle of playback.
 
 ## Optional features that need setup
@@ -55,7 +56,7 @@ You need a Mac with **Xcode 16 or newer**.
 ./setup.sh
 ```
 
-The script installs XcodeGen if it's missing, creates `Config/Secrets.xcconfig`, generates `Cinestash.xcodeproj` and opens it. In Xcode, pick your iPhone or a simulator and press **Run**. The first build downloads the VLC framework (~750 MB), so give it a few minutes.
+The script installs XcodeGen if it's missing, creates `Config/Secrets.xcconfig`, generates `Cinestash.xcodeproj` and opens it. In Xcode, pick your iPhone or a simulator and press **Run**.
 
 **Files & iCloud Drive**, **MEGA**, **WebDAV** and **S3** work right away. The cloud sign-ins below are optional: each one appears in the app once its key is filled in.
 
@@ -103,7 +104,7 @@ Cinestash/
   Sources/    One file per storage provider + OAuth (PKCE / loopback)
     Mega/     MEGA API client, crypto (key derivation, RSA, AES-CTR) and a tiny BigUInt
   Library/    File-name parser, TMDB client, folder scanner
-  Player/     Playback coordinator, AVPlayer, VLC player, local streaming proxy + range plans
+  Player/     Playback coordinator, engine, AirPlay player, local streaming proxy + range plans
   UI/         SwiftUI screens
   Assets.xcassets/  App icon and logo
 Design/       Editable app icon source (AppIcon.svg) and preview
@@ -120,14 +121,13 @@ To add another provider, implement the `MediaSource` protocol (`list(folderID:)`
 
 ## Notes for the App Store
 
-- VLCKit is LGPL. Shipping it in an App Store app is common (VLC itself is in the App Store), but read the LGPL obligations, e.g. offering the object files needed to relink.
-- Dolby and DTS audio decoding in VLC is a patent and licensing grey area for commercial apps. Commercial players license these codecs.
+- FFmpeg and AMSMB2 are LGPL. Both are separate frameworks in the app, but read the LGPL obligations before shipping.
+- Dolby and DTS audio decoding in FFmpeg is a patent and licensing grey area for commercial apps. Commercial players license these codecs.
 - Don't advertise or bundle access to copyrighted content. Market the app as a player for the user's own files.
 
 ## Ideas for next steps
 
 - An Apple TV (tvOS) version: the SwiftUI screens and `TVVLCKit` are mostly ready for it.
 - Chromecast (needs the Google Cast SDK and a registered Cast app ID).
-- SMB/NFS clients built into the app (for example the AMSMB2 package), Plex and Jellyfin servers.
 - MEGA public *file* links, plus shares that use RSA-wrapped keys.
 - Automatic intro detection (today Skip Intro jumps a fixed number of seconds).

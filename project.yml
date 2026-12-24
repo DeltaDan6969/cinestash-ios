@@ -13,9 +13,6 @@ configFiles:
   Debug: Config/Secrets.xcconfig
   Release: Config/Secrets.xcconfig
 packages:
-  VLCKitSPM:
-    url: https://github.com/tylerjonesio/vlckit-spm
-    exactVersion: 3.6.0
   GoogleCast:
     url: https://github.com/googlecast/google-cast-ios-sdk
     exactVersion: 4.8.6
@@ -31,7 +28,6 @@ targets:
       - path: Cinestash
       - path: Shared
     dependencies:
-      - package: VLCKitSPM
       - package: GoogleCast
         product: GoogleCastDynamic
       - package: AMSMB2

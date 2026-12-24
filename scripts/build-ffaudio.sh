@@ -82,7 +82,7 @@ if [ ! -f "$PREFIX/lib/libavcodec.a" ]; then
 fi
 
 rm -rf "$OUT" && mkdir -p "$OUT"
-# Only ffa_* is exported, so these FFmpeg symbols never meet VLCKit's own copy of FFmpeg.
+# Only our own functions are exported, so FFmpeg's symbols can't clash with another library's.
 cat > "$WORK/exports.txt" <<'SYMS'
 _ffa_version
 _ffa_open

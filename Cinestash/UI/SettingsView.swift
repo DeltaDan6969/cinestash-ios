@@ -4,11 +4,8 @@ import StoreKit
 struct SettingsView: View {
     @EnvironmentObject private var scanner: LibraryScanner
     @AppStorage(SettingsKeys.tmdbKey) private var tmdbKey = ""
-    @AppStorage(SettingsKeys.enginePreference) private var engine = EnginePreference.automatic.rawValue
     @AppStorage(SettingsKeys.autoPlayNext) private var autoPlayNext = true
-    @AppStorage(SettingsKeys.appleRemux) private var appleRemux = true
     @AppStorage(SettingsKeys.hdrFullBrightness) private var hdrFullBrightness = true
-    @AppStorage(SettingsKeys.cinestashPlayer) private var cinestashPlayer = true
     @AppStorage(SettingsKeys.playerDebugInfo) private var playerDebugInfo = false
     @AppStorage(SettingsKeys.nightMode) private var nightMode = false
     @State private var showPlaybackInfo = false
@@ -311,7 +308,7 @@ struct SettingsView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Link("themoviedb.org", destination: URL(string: "https://www.themoviedb.org")!)
-                    Text("Video playback powered by VLCKit (LGPL) and AVFoundation.")
+                    Text("Video playback powered by FFmpeg and AMSMB2 (LGPL) and AVFoundation.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

@@ -1,7 +1,6 @@
 import SwiftUI
 
 /// How subtitles look: font, colour, outline or box, and how high they sit.
-/// Cinestash Player draws them exactly like this; the VLC fallback gets as close as it can.
 struct SubtitleStyle: Codable, Equatable {
     enum Typeface: String, Codable, CaseIterable, Identifiable {
         case standard, rounded, serif, monospaced
@@ -37,16 +36,6 @@ struct SubtitleStyle: Codable, Equatable {
             case .pink: Color(red: 1, green: 0.6, blue: 0.85)
             }
         }
-        /// For VLC's freetype renderer (0xRRGGBB as a number).
-        var rgb: Int {
-            switch self {
-            case .white: 0xFFFFFF
-            case .yellow: 0xFFE633
-            case .cyan: 0x66E6FF
-            case .green: 0x80FF80
-            case .pink: 0xFF99D9
-            }
-        }
     }
 
     enum Backdrop: String, Codable, CaseIterable, Identifiable {
@@ -80,22 +69,6 @@ struct SubtitleStyle: Codable, Equatable {
         }
     }
 
-    /// Options for the VLC fallback player.
-    var vlcOptions: [String] {
-        var options = [":freetype-color=\(colour.rgb)"]
-        if bold { options.append(":freetype-bold") }
-        switch backdrop {
-        case .box:
-            options += [":freetype-background-opacity=170", ":freetype-background-color=0", ":freetype-outline-thickness=0"]
-        case .outline:
-            options.append(":freetype-outline-thickness=6")
-        case .shadow:
-            options += [":freetype-shadow-opacity=200", ":freetype-outline-thickness=2"]
-        case .none:
-            options += [":freetype-outline-thickness=0", ":freetype-shadow-opacity=0"]
-        }
-        return options
-    }
 }
 
 /// One subtitle line drawn in the chosen style.
@@ -172,7 +145,7 @@ struct SubtitleStyleView: View {
                     }
                 }
             } footer: {
-                Text("Size is in the player's Subtitles menu. The VLC fallback player uses colour, bold and background only.")
+                Text("Size is in the player's Subtitles menu.")
             }
             Section {
                 Toggle("Use the File's Own Styling", isOn: $styledSubtitles)

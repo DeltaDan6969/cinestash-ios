@@ -7,12 +7,6 @@ import os
 
 private let remuxLog = Logger(subsystem: "Cinestash", category: "Remux")
 
-enum EnginePreference: String, CaseIterable, Identifiable {
-    case automatic, alwaysVLC
-    var id: String { rawValue }
-    var title: String { self == .automatic ? "Automatic" : "Always use VLC engine" }
-}
-
 /// What the user asked to play, with display info for "Continue Watching".
 struct PlayableItem {
     let sourceID: UUID
@@ -121,7 +115,7 @@ final class PlaybackCoordinator: ObservableObject {
                     let engine = try await withTimeout(seconds: 25) {
                         try await CinestashEngine.open(url: url, cacheKey: key, log: log)
                     }
-                    presentEngine(engine, url: url, session: playerSession, resumeAt: resume)
+                    presentEngine(engine, session: playerSession, resumeAt: resume)
                 } catch {
                     log.add("Couldn't open: \(error.localizedDescription)")
                     remuxLog.notice("Cinestash Player couldn't open: \(error.localizedDescription, privacy: .public)")
@@ -195,7 +189,7 @@ final class PlaybackCoordinator: ObservableObject {
         if VideoFormats.isNative(item.file.name) {
             // MP4/MOV: the TV reads the file as it is (files on the iPhone are sent by iOS itself).
             let url = local.isFileURL ? local : try await proxy.lanURL(for: local)
-            present(url: url, session: playerSession, resumeAt: resume, forceNative: true, airPlay: true)
+            presentAirPlay(url: url, session: playerSession, resumeAt: resume)
             return true
         }
         do {
@@ -209,7 +203,7 @@ final class PlaybackCoordinator: ObservableObject {
                 stream = chosen
             }
             let lan = RemuxedStream(url: try await proxy.lanURL(for: stream.url), session: stream.session)
-            present(url: local, session: playerSession, resumeAt: resume, remux: lan, forceNative: true, airPlay: true)
+            presentAirPlay(url: local, session: playerSession, resumeAt: resume, remux: lan)
             return true
         } catch {
             // Playing in Cinestash Player now would send only the sound to the TV, so say why
@@ -242,7 +236,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     /// Closes the current player and starts the next episode.
     func playNext(_ next: PlayableItem) {
-        guard let top = Self.topViewController(), top is NativePlayerController || top is UIHostingController<VLCPlayerScreen> else {
+        guard let top = Self.topViewController(), top is NativePlayerController || top is UIHostingController<PlayerScreen> else {
             play(next, fromStart: true)
             return
         }
@@ -391,32 +385,11 @@ final class PlaybackCoordinator: ObservableObject {
 
     // MARK: Presentation
 
-    private var enginePreference: EnginePreference {
-        EnginePreference(rawValue: UserDefaults.standard.string(forKey: SettingsKeys.enginePreference) ?? "") ?? .automatic
-    }
-
-    /// For MKV files with Dolby Vision, HDR or Dolby Atmos: repackages the file on the fly
-    /// so Apple's player (which has Dolby's decoders) can play it. Nil means use VLC.
-    /// Returns the repackaged stream, or (for MKVs) why VLC is used instead.
-    /// Opens an MKV, MP4 or MOV in Cinestash's own player; nil when it's off or can't play this file.
-    /// The engine, or why it couldn't open the file (nil reason when it's simply not used).
-    private func cinestashEngine(for item: PlayableItem, url: URL) async -> (CinestashEngine?, String?) {
-        guard ["mkv", "mp4", "m4v", "mov"].contains(VideoFormats.ext(item.file.name)), enginePreference == .automatic,
-              UserDefaults.standard.object(forKey: SettingsKeys.cinestashPlayer) as? Bool ?? true else { return (nil, nil) }
-        let key = item.progressKey
-        do {
-            return (try await withTimeout(seconds: 25) { try await CinestashEngine.open(url: url, cacheKey: key) }, nil)
-        } catch {
-            remuxLog.notice("Cinestash Player skipped: \(error.localizedDescription, privacy: .public)")
-            return (nil, error.localizedDescription)
-        }
-    }
-
     /// Plays with Cinestash's own engine, inside the usual player screen. Problems are shown
     /// on screen (with playback details) rather than handed to another player.
-    private func presentEngine(_ engine: CinestashEngine, url: URL, session: PlayerSession, resumeAt: Double) {
+    private func presentEngine(_ engine: CinestashEngine, session: PlayerSession, resumeAt: Double) {
         let item = session.item
-        let model = VLCPlayerModel(url: url, session: session, resumeAt: resumeAt, engine: engine,
+        let model = PlayerModel(session: session, resumeAt: resumeAt, engine: engine,
                                    onProgress: { [weak self] position, duration in
                                        self?.saveProgress(for: item, position: position, duration: duration)
                                    },
@@ -429,37 +402,10 @@ final class PlaybackCoordinator: ObservableObject {
                 self?.play(item)
             }
         }
-        let host = UIHostingController(rootView: VLCPlayerScreen(model: model, title: item.title))
+        let host = UIHostingController(rootView: PlayerScreen(model: model, title: item.title))
         host.view.backgroundColor = .black
         host.modalPresentationStyle = .fullScreen
         Self.topViewController()?.present(host, animated: true)
-    }
-
-    private func appleRemux(for item: PlayableItem, sourceURL: URL, memoryKey: String) async -> (RemuxedStream?, String?) {
-        guard VideoFormats.ext(item.file.name) == "mkv" else { return (nil, nil) }
-        let enabled = UserDefaults.standard.object(forKey: SettingsKeys.appleRemux) as? Bool ?? true
-        guard enabled else { return (nil, "“Dolby Vision & Atmos for MKV” is off in Settings.") }
-        guard enginePreference == .automatic else { return (nil, "Settings say to always use the VLC engine.") }
-        do {
-            var stream = try await openRemux(sourceURL: sourceURL, cacheKey: item.progressKey)
-            guard !stream.session.plan.features.isEmpty else {
-                return (nil, nil)   // standard-range video with regular audio: nothing to gain over VLC
-            }
-            // Use the audio track picked last time for this show or movie.
-            if let name = TrackMemory.load(memoryKey).audio,
-               let track = stream.session.plan.audioChoices.first(where: { $0.title == name }),
-               track.number != stream.session.plan.audioTrack,
-               let chosen = try? await openRemux(sourceURL: sourceURL, cacheKey: item.progressKey, audioTrack: track.number,
-                                                 cueStore: stream.session.plan.cueStore) {
-                stream = chosen
-            }
-            return (stream, nil)
-        } catch RemuxError.unsupported(let what) where what.hasPrefix("video codec") {
-            return (nil, nil)   // not HEVC (e.g. H.264): never HDR, VLC is the right player
-        } catch {
-            remuxLog.notice("Apple player repackaging skipped: \(error.localizedDescription, privacy: .public)")
-            return (nil, "Reason: \(error.localizedDescription)")
-        }
     }
 
     /// Finds `hev1`/`dvhe` video labels in an MP4 that Apple's player won't show.
@@ -497,83 +443,56 @@ final class PlaybackCoordinator: ObservableObject {
         }
     }
 
-    private func present(url: URL, session: PlayerSession, resumeAt: Double, remux: RemuxedStream? = nil,
-                         forceVLC: Bool = false, vlcReason: String? = nil, forceNative: Bool = false, airPlay: Bool = false) {
+    /// Apple's player, which AirPlay needs: the TV fetches and decodes the stream itself.
+    private func presentAirPlay(url: URL, session: PlayerSession, resumeAt: Double, remux: RemuxedStream? = nil) {
         let item = session.item
-        let useNative = !forceVLC && (forceNative || remux != nil
-            || (enginePreference == .automatic && VideoFormats.isNative(item.file.name)))
         let onProgress: (Double, Double) -> Void = { [weak self] position, duration in
             self?.saveProgress(for: item, position: position, duration: duration)
         }
         let onPlayNext: (PlayableItem) -> Void = { [weak self] next in self?.playNext(next) }
 
-        let controller: UIViewController
-        if useNative {
-            // Apple's player can refuse the main playlist; the media playlist on its own plays.
-            let mediaPlaylist = remux.map { $0.url.deletingLastPathComponent().appendingPathComponent("media.m3u8") }
-            let native = NativePlayerController(url: mediaPlaylist ?? url, session: session, resumeAt: resumeAt,
-                                                onProgress: onProgress, onPlayNext: onPlayNext)
-            native.formatBadge = remux?.session.plan.features ?? []
-            if let remux {
-                native.retryURL = remux.url
-                native.playlistInfo = remux.session.plan.playlistSummary
-            }
-            native.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
-
-            // Subtitles: files next to the video, plus text tracks inside a repackaged MKV.
-            var choices = session.sidecarSubtitles.map {
-                SubtitleChoice(id: "file:\($0.id)", title: SubtitleChoice.title(forFile: $0.name), origin: .sidecar($0))
-            }
-            if let plan = remux?.session.plan {
-                choices += plan.subtitleTracks.map { SubtitleChoice(id: "mkv:\($0.number)", title: $0.title, origin: .embedded($0.number)) }
-            }
-            let audioChoices = remux?.session.plan.audioChoices ?? []
-            let cueStore = remux?.session.plan.cueStore ?? SubtitleCueStore()
-            native.configureTracks(
-                subtitles: choices, cueStore: cueStore,
-                loadSidecar: { [weak self] file in await self?.localSubtitle(file, sourceID: item.sourceID) },
-                audio: audioChoices.count > 1 ? audioChoices : [], currentAudio: remux?.session.plan.audioTrack,
-                switchAudio: { [weak self] track in
-                    guard let self else { return nil }
-                    guard var switched = try? await self.openRemux(sourceURL: url, cacheKey: item.progressKey, audioTrack: track, cueStore: cueStore).url
-                    else { return nil }
-                    // On AirPlay the TV fetches the stream, so it needs the Wi-Fi address.
-                    if airPlay, let lan = try? await LocalStreamProxy.shared.lanURL(for: switched) { switched = lan }
-                    return switched.deletingLastPathComponent().appendingPathComponent("media.m3u8")
-                })
-            // If Apple's player can't handle the video, carry on in VLC.
-            native.onFailed = { [weak self, weak native] position, detail in
-                let resume = position > 1 ? position : resumeAt
-                if let detail { remuxLog.error("Apple player failed: \(detail, privacy: .public)") }
-                let reason = detail.flatMap { $0.hasSuffix("so VLC took over.") ? $0 : nil }
-                    ?? "Apple's player stopped with an error, so VLC took over." + (detail.map { " Details: \($0)" } ?? "")
-                native?.dismiss(animated: false) {
-                    self?.present(url: url, session: session, resumeAt: resume, forceVLC: true, vlcReason: reason)
-                }
-            }
-            if airPlay {
-                // The TV couldn't play the stream: say so rather than quietly mirroring this screen.
-                native.onFailed = { [weak self, weak native] _, detail in
-                    if let detail { remuxLog.error("AirPlay failed: \(detail, privacy: .public)") }
-                    native?.dismiss(animated: true) {
-                        self?.errorDetails = detail
-                        self?.errorMessage = "The TV couldn't play this video over AirPlay. Turn AirPlay off (Control Center) to play it on this device instead."
-                    }
-                }
-            }
-            controller = native
-        } else {
-            let model = VLCPlayerModel(url: url, session: session, resumeAt: resumeAt,
-                                       onProgress: onProgress, onPlayNext: onPlayNext)
-            model.loadSidecar = { [weak self] file in await self?.localSubtitle(file, sourceID: item.sourceID) }
-            model.engineNote = vlcReason.map { "Playing with VLC: HDR and Dolby Vision show in standard range. \($0)" }
-            model.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
-            let host = UIHostingController(rootView: VLCPlayerScreen(model: model, title: item.title))
-            host.view.backgroundColor = .black
-            controller = host
+        // Apple's player can refuse the main playlist; the media playlist on its own plays.
+        let mediaPlaylist = remux.map { $0.url.deletingLastPathComponent().appendingPathComponent("media.m3u8") }
+        let native = NativePlayerController(url: mediaPlaylist ?? url, session: session, resumeAt: resumeAt,
+                                            onProgress: onProgress, onPlayNext: onPlayNext)
+        native.formatBadge = remux?.session.plan.features ?? []
+        if let remux {
+            native.retryURL = remux.url
+            native.playlistInfo = remux.session.plan.playlistSummary
         }
-        controller.modalPresentationStyle = .fullScreen
-        Self.topViewController()?.present(controller, animated: true)
+        native.onEnded = { [weak self] position, duration in self?.playbackEnded(item, position: position, duration: duration) }
+
+        // Subtitles: files next to the video, plus text tracks inside a repackaged MKV.
+        var choices = session.sidecarSubtitles.map {
+            SubtitleChoice(id: "file:\($0.id)", title: SubtitleChoice.title(forFile: $0.name), origin: .sidecar($0))
+        }
+        if let plan = remux?.session.plan {
+            choices += plan.subtitleTracks.map { SubtitleChoice(id: "mkv:\($0.number)", title: $0.title, origin: .embedded($0.number)) }
+        }
+        let audioChoices = remux?.session.plan.audioChoices ?? []
+        let cueStore = remux?.session.plan.cueStore ?? SubtitleCueStore()
+        native.configureTracks(
+            subtitles: choices, cueStore: cueStore,
+            loadSidecar: { [weak self] file in await self?.localSubtitle(file, sourceID: item.sourceID) },
+            audio: audioChoices.count > 1 ? audioChoices : [], currentAudio: remux?.session.plan.audioTrack,
+            switchAudio: { [weak self] track in
+                guard let self else { return nil }
+                guard var switched = try? await self.openRemux(sourceURL: url, cacheKey: item.progressKey, audioTrack: track, cueStore: cueStore).url
+                else { return nil }
+                // On AirPlay the TV fetches the stream, so it needs the Wi-Fi address.
+                if let lan = try? await LocalStreamProxy.shared.lanURL(for: switched) { switched = lan }
+                return switched.deletingLastPathComponent().appendingPathComponent("media.m3u8")
+            })
+        // The TV couldn't play the stream: say so rather than quietly mirroring this screen.
+        native.onFailed = { [weak self, weak native] _, detail in
+            if let detail { remuxLog.error("AirPlay failed: \(detail, privacy: .public)") }
+            native?.dismiss(animated: true) {
+                self?.errorDetails = detail
+                self?.errorMessage = "The TV couldn't play this video over AirPlay. Turn AirPlay off (Control Center) to play it on this device instead."
+            }
+        }
+        native.modalPresentationStyle = .fullScreen
+        Self.topViewController()?.present(native, animated: true)
     }
 
     static func topViewController() -> UIViewController? {
@@ -956,10 +875,10 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             }
             // Give the screen a moment to switch into HDR before measuring it.
             // Dolby Vision profiles 4 and 7 (dual layer, from Blu-rays) can't be decoded by Apple
-            // devices. Repackaged MKVs are converted already; anything else goes straight to VLC.
+            // devices. Repackaged MKVs are converted already; anything else can't be shown.
             if let profile = format.dolbyVisionProfile, profile == 4 || profile == 7,
                let self, self.formatBadge.isEmpty {
-                self.failOver(note: "Apple devices can't play Dolby Vision profile \(profile) in this kind of file, so VLC took over.")
+                self.failOver(note: "Apple devices can't play Dolby Vision profile \(profile) in this kind of file.")
                 return
             }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -982,7 +901,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
             facts.append(String(format: "%.0fs loaded", buffered))
             facts.append(String(format: "position %.0fs", self.player?.currentTime().seconds ?? 0))
             if let waiting = self.player?.reasonForWaitingToPlay { facts.append("waiting: \(waiting.rawValue)") }
-            self.failOver(note: "Apple's player showed no picture after 10 seconds (\(facts.joined(separator: ", "))), so VLC took over.")
+            self.failOver(note: "Apple's player showed no picture after 10 seconds (\(facts.joined(separator: ", ")).")
         }
     }
 
@@ -1140,7 +1059,7 @@ final class NativePlayerController: AVPlayerViewController, UIGestureRecognizerD
     private func failOver(_ reported: NSError? = nil, note: String? = nil) {
         guard let onFailed, !failedOver else { return }
         if note == nil, let retry = retryURL, let player {
-            // Try once more, skipping the main playlist, before handing over to VLC.
+            // Try once more, skipping the main playlist, before giving up.
             retryURL = nil
             firstFailure = failureDetail(reported)
             let now = player.currentTime().seconds
