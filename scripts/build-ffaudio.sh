@@ -112,6 +112,7 @@ _ffv_send
 _ffv_frame
 _ffv_copy
 _ffv_is_hardware
+_ffv_effort
 _ffv_flush
 _ffv_close
 SYMS

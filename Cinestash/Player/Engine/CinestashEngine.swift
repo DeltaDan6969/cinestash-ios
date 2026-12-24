@@ -68,6 +68,8 @@ final class CinestashEngine {
     private var observers: [NSObjectProtocol] = []
     /// Set once the first picture has been shown, so a later decoder failure can try plain HDR10.
     private var triedPlainHEVC = false
+    /// Set once FFmpeg has taken over from Apple's decoder.
+    private var softwareVideo: SoftVideoSpec?
     private var inBackground = false
     private var resumeAt: Double?
     private var lastRecovery: Date?
@@ -382,7 +384,7 @@ final class CinestashEngine {
         let codec = CMFormatDescriptionGetMediaSubType(setup.video.format)
         let fourCC = String(bytes: (0 ..< 4).map { UInt8(truncatingIfNeeded: codec >> (24 - 8 * $0)) }, encoding: .ascii) ?? "?"
         var videoName = fourCC
-        if let soft = setup.video.soft { videoName = soft.label + " (FFmpeg)" }
+        if let soft = softwareVideo ?? setup.video.soft { videoName = soft.label + " (FFmpeg)" }
         var lines = [
             "State: \(state)  ·  wants to play: \(wantsToPlay)  ·  clock rate: \(synchronizer.rate)",
             String(format: "Time %.2f s  ·  queued up to %.2f s (%.2f s ahead)", now, status.level.bufferedUntil,
@@ -394,6 +396,7 @@ final class CinestashEngine {
             "Audio \(audioSetup?.track.codecID ?? "none"): \(describe(audioRenderer.status)), "
                 + "takes more: \(audioRenderer.isReadyForMoreMediaData)",
         ]
+        if status.slowdowns > 0 { lines.append("Left out frames to keep up: \(status.slowdowns) times since the last seek") }
         if status.level.videoFull { lines.append("Video renderer is full") }
         if status.level.audioFull { lines.append("Audio renderer is full") }
         if bufferingSeconds > 0 { lines.append(String(format: "Waiting for data for %.0f s", bufferingSeconds)) }
@@ -456,6 +459,15 @@ final class CinestashEngine {
             feeder.usePlainHEVC()
             restart(at: currentTime)
             errorText = "Dolby Vision wasn't accepted by the decoder (\(detail)); playing its HDR10 picture."
+            return
+        }
+        // Anything else it won't take is decoded by FFmpeg. Not Dolby Vision, which only Apple's decoder shows properly.
+        if !setup.video.isDolbyVision, setup.video.soft == nil, softwareVideo == nil, let spec = setup.softwareFallback {
+            softwareVideo = spec
+            thumbnails = nil
+            log.add("Switching to the software \(spec.label) decoder")
+            feeder.useSoftwareVideo(spec)
+            restart(at: currentTime)
             return
         }
         state = .failed

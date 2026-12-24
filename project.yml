@@ -7,6 +7,8 @@ options:
 include:
   - path: widget.yml
     enable: ${CINESTASH_WIDGET}
+  - path: tests.yml
+    enable: ${CINESTASH_TESTS}
 configFiles:
   Debug: Config/Secrets.xcconfig
   Release: Config/Secrets.xcconfig
