@@ -36,7 +36,6 @@ struct CinestashTVApp: App {
                 .environmentObject(scanner)
                 .environmentObject(player)
                 .preferredColorScheme(.dark)
-                .tint(.orange)
         }
         .modelContainer(container)
     }
