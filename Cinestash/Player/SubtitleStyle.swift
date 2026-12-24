@@ -105,6 +105,7 @@ struct StyledSubtitle: View {
 }
 
 /// Settings → Subtitle Style, and the player's Subtitles → Style… sheet.
+#if !os(tvOS)
 struct SubtitleStyleView: View {
     @AppStorage(SettingsKeys.styledSubtitles) private var styledSubtitles = true
     @Binding var style: SubtitleStyle
@@ -169,3 +170,4 @@ struct SubtitleStyleSettings: View {
     @State private var style = SubtitleStyle.saved
     var body: some View { SubtitleStyleView(style: $style) }
 }
+#endif

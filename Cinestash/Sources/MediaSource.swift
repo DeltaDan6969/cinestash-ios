@@ -38,6 +38,9 @@ final class SourceRegistry: ObservableObject {
         if let cached = cache[account.id] { return cached }
         let source: MediaSource
         switch account.kind {
+        #if os(tvOS)
+        case .files: throw SourceError.notConfigured("Apple TV has no Files app.")
+        #else
         case .files:
             let files = try FilesSource(config: account.config)
             if let fresh = files.refreshedBookmark {
@@ -47,6 +50,7 @@ final class SourceRegistry: ObservableObject {
                 try? context.save()
             }
             source = files
+        #endif
         case .webDAV:
             source = try WebDAVSource(accountID: account.id, config: account.config)
         case .googleDrive:
@@ -99,6 +103,7 @@ final class SourceRegistry: ObservableObject {
 
     // MARK: Adding accounts
 
+    #if !os(tvOS)
     func addOAuthAccount(kind: SourceKind) async throws -> SourceAccount {
         let config = try OAuthProviders.config(for: kind)
         let tokens = try await OAuthSignIn().signIn(with: config)
@@ -112,6 +117,7 @@ final class SourceRegistry: ObservableObject {
         try context.save()
         return account
     }
+    #endif
 
     func addWebDAV(url: String, username: String, password: String) async throws -> SourceAccount {
         var trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)

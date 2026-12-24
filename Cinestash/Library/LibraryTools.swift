@@ -1,47 +1,6 @@
 import SwiftUI
 import SwiftData
 
-// MARK: - Edited details
-
-/// Titles, years and descriptions typed in by the user. Kept across library refreshes.
-enum DetailOverrides {
-    private static let key = "detailOverrides"
-
-    private static var all: [String: [String: String]] {
-        get { UserDefaults.standard.dictionary(forKey: key) as? [String: [String: String]] ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: key) }
-    }
-
-    static func values(for item: LibraryItem) -> [String: String]? { all[item.key] }
-
-    static func set(_ item: LibraryItem, title: String?, year: Int?, overview: String?) {
-        var entry: [String: String] = [:]
-        entry["title"] = title
-        entry["year"] = year.map(String.init)
-        entry["overview"] = overview
-        var entries = all
-        entries[item.key] = entry.isEmpty ? nil : entry
-        all = entries
-        apply(to: item)
-    }
-
-    static func clear(_ item: LibraryItem) {
-        var entries = all
-        entries[item.key] = nil
-        all = entries
-    }
-
-    static func apply(to item: LibraryItem) {
-        guard let entry = all[item.key] else { return }
-        if let title = entry["title"], !title.isEmpty {
-            item.title = title
-            if item.kind == .episode { item.showTitle = title }
-        }
-        if let year = entry["year"].flatMap(Int.init) { item.year = year }
-        if let overview = entry["overview"] { item.overview = overview }
-    }
-}
-
 /// The copy of a film to play when there are several (e.g. always the 4K one).
 enum PreferredVersion {
     private static let key = "preferredVersions"

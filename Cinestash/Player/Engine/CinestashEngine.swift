@@ -61,6 +61,12 @@ final class CinestashEngine {
     /// The video's pixel size, for "fill screen".
     var videoSize: CGSize { CGSize(width: setup.video.width, height: setup.video.height) }
 
+    /// What the TV should switch its picture mode to; nil when FFmpeg makes the picture.
+    var displayFormat: (format: CMVideoFormatDescription, frameRate: Float)? {
+        guard setup.video.soft == nil, setup.video.frameDurationNs > 0 else { return nil }
+        return (setup.video.format, Float(1e9 / Double(setup.video.frameDurationNs)))
+    }
+
     private(set) var state: State = .buffering
     private(set) var errorText: String?
     private var wantsToPlay = true

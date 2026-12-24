@@ -97,6 +97,7 @@ enum OAuthProviders {
     }
 }
 
+#if !os(tvOS)
 /// Runs the browser sign-in sheet and exchanges the code for tokens.
 @MainActor
 final class OAuthSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
@@ -234,6 +235,7 @@ final class CallbackWaiter {
         continuation.resume(with: result)
     }
 }
+#endif
 
 enum OAuthTokenEndpoint {
     private struct Response: Decodable {

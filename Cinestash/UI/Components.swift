@@ -129,15 +129,6 @@ struct EmptyStateView: View {
     }
 }
 
-extension LibraryItem {
-    func playable() -> PlayableItem {
-        PlayableItem(sourceID: sourceID, file: remoteItem,
-                     title: kind == .episode ? (showTitle ?? title) : title,
-                     subtitle: kind == .episode ? displayTitle : year.map(String.init),
-                     artworkPath: posterPath)
-    }
-}
-
 /// Paste-and-check field for the TMDB key. Saving verifies the key with TMDB and,
 /// if it works, starts fetching posters straight away.
 struct ArtworkKeyEditor: View {

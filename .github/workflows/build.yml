@@ -5,6 +5,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A newer push replaces the run in progress: Mac minutes aren't free.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-26
@@ -47,3 +52,19 @@ jobs:
           DEVICE=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone[^(]*\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')
           xcodebuild test -project Cinestash.xcodeproj -scheme Cinestash \
             -destination "platform=iOS Simulator,id=$DEVICE" CODE_SIGNING_ALLOWED=NO
+
+  apple-tv:
+    runs-on: macos-26
+    env:
+      CINESTASH_TV: "YES"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig
+          xcodegen generate
+      - name: Build for Apple TV Simulator
+        run: |
+          xcodebuild build -project Cinestash.xcodeproj -scheme CinestashTV \
+            -destination 'generic/platform=tvOS Simulator' CODE_SIGNING_ALLOWED=NO

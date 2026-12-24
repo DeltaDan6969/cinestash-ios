@@ -57,8 +57,10 @@ final class PlexSource: MediaSource {
         }
     }
 
-    static func makePin() async throws -> Pin {
-        try await HTTP.json(Pin.self, request(URL(string: "https://plex.tv/api/v2/pins?strong=true")!, token: nil, method: "POST"))
+    /// - short: a four-letter code to type in at plex.tv/link, for the Apple TV.
+    static func makePin(short: Bool = false) async throws -> Pin {
+        let url = URL(string: "https://plex.tv/api/v2/pins" + (short ? "" : "?strong=true"))!
+        return try await HTTP.json(Pin.self, request(url, token: nil, method: "POST"))
     }
 
     /// The account's token once the user has signed in on Plex's page.

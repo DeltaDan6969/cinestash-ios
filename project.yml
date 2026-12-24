@@ -7,6 +7,8 @@ options:
 include:
   - path: widget.yml
     enable: ${CINESTASH_WIDGET}
+  - path: tv.yml
+    enable: ${CINESTASH_TV}
   - path: tests.yml
     enable: ${CINESTASH_TESTS}
 configFiles:
