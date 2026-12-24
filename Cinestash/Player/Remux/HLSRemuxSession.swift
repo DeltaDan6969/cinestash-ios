@@ -21,7 +21,17 @@ struct HTTPByteSource: RemuxByteSource {
         let session = URLSession(configuration: config)
         var request = URLRequest(url: url)
         request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-        let (_, response) = try await session.data(for: request)
+        // A dropped connection on the very first request is often just a stale one: try twice more, like reads do.
+        var attempt = 0
+        let response: URLResponse
+        while true {
+            do { (_, response) = try await session.data(for: request); break }
+            catch {
+                attempt += 1
+                if Task.isCancelled || attempt >= 3 { throw error }
+                try await Task.sleep(nanoseconds: UInt64(attempt) * 700_000_000)
+            }
+        }
         guard let http = response as? HTTPURLResponse else { throw RemuxError.badResponse(0) }
         guard http.statusCode == 206, let range = http.value(forHTTPHeaderField: "Content-Range"),
               let size = range.split(separator: "/").last.flatMap({ Int64($0) }), size > 0 else {

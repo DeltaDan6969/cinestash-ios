@@ -3,15 +3,12 @@ import AVFoundation
 import CoreMedia
 
 /// Reads the file ahead of the playhead and hands frames to the renderers, off the main thread.
+/// Three tasks run side by side: one reads the file into a video and an audio queue, and one
+/// for each queue decodes (where needed) and feeds its renderer.
 final class EngineFeeder: @unchecked Sendable {
     struct Status {
-        /// Latest presentation time (seconds) of the video queued for the decoder.
-        var bufferedUntil: Double = 0
-        /// Every frame to the end of the file has been queued.
-        var finished = false
+        var level = BufferLevel()
         var error: String?
-        /// A renderer has all it will take for now ("video" or "audio"), so there's enough to play.
-        var rendererFull: String?
         var videoFrames = 0
         var audioFrames = 0
     }
@@ -19,7 +16,8 @@ final class EngineFeeder: @unchecked Sendable {
     /// How far ahead of the playhead frames are queued.
     private static let queueAhead = 5.0
 
-    /// How many parts are read ahead: about 12 s, up to 4 parts and roughly 280 MB.
+    /// How many parts are read ahead: about 12 s, up to 4 parts and roughly 200 MB
+    /// (the frames already cut out wait in `StreamQueue`).
     private let readAhead: Int
     /// The part being played from; reads far from it are dropped.
     private var readIndex = 0
@@ -55,7 +53,7 @@ final class EngineFeeder: @unchecked Sendable {
         self.imageCues = imageCues
         self.log = log
         let average = Double(setup.chunks.reduce(0) { $0 + $1.byteCount }) / Double(max(1, setup.chunks.count))
-        readAhead = max(2, min(4, Int(280e6 / max(1, average))))
+        readAhead = max(2, min(4, Int(200e6 / max(1, average))))
     }
 
     var status: Status { lock.withLock { current } }
@@ -93,7 +91,8 @@ final class EngineFeeder: @unchecked Sendable {
     func start(atNs target: Int64) {
         let gen: Int = lock.withLock {
             generation += 1
-            current = Status(bufferedUntil: Double(target) / 1e9)
+            let at = Double(target) / 1e9
+            current = Status(level: BufferLevel(bufferedUntil: at, videoReadUntil: at, audioUntil: at, hasAudio: audio != nil))
             loggedFull = []
             return generation
         }
@@ -182,8 +181,9 @@ final class EngineFeeder: @unchecked Sendable {
         }
     }
 
-    /// One start or seek's reading state.
-    private final class Pass {
+    /// One start or seek's state. The video task alone changes the video parts, and the audio task the audio parts.
+    private final class Pass: @unchecked Sendable {
+        let queue: StreamQueue<MKVFrame>
         let gen: Int
         let target: Int64
         let videoRenderer: AVSampleBufferVideoRenderer
@@ -219,6 +219,7 @@ final class EngineFeeder: @unchecked Sendable {
              softVideo: SoftVideoDecoder?, night: NightProcessor?, audioOffsetNs: Int64,
              imageTrack: MKVTrack?, imageDecoder: SoftSubtitleDecoder?,
              tracks: [UInt64: MKVTrack], wanted: Set<UInt64>) {
+            queue = StreamQueue(startingAt: Double(target) / 1e9, hasAudio: audio != nil)
             self.gen = gen
             self.target = target
             self.videoRenderer = videoRenderer
@@ -285,60 +286,109 @@ final class EngineFeeder: @unchecked Sendable {
                         synchronizer: synchronizer, audio: audio, plain: plain, downmix: downmix, softVideo: softVideo,
                         night: night && audio?.decoder != nil ? NightProcessor() : nil, audioOffsetNs: audioOffsetNs,
                         imageTrack: imageTrack, imageDecoder: imageDecoder, tracks: tracks, wanted: wanted)
-        if let demuxer = setup.demuxer {
-            await runDemux(demuxer, pass)
-        } else {
-            await runChunks(pass)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                let complete: Bool
+                if let demuxer = self.setup.demuxer {
+                    complete = await self.runDemux(demuxer, pass)
+                } else {
+                    complete = await self.runChunks(pass)
+                }
+                // After an error or a seek the queues stay open; the other tasks stop by themselves.
+                guard complete else { return }
+                self.update(pass.gen) { $0.level.readerFull = true }
+                pass.queue.end()
+            }
+            group.addTask { await self.runVideo(pass) }
+            group.addTask { await self.runAudio(pass) }
         }
+        if isCurrent(gen), status.level.finished { log.add("Reached the end of the file") }
+    }
+
+    /// Changes the status, unless another start or seek has taken over.
+    private func update(_ gen: Int, _ change: (inout Status) -> Void) {
+        lock.withLock { if generation == gen { change(&current) } }
+    }
+
+    /// The next frame in a queue, waiting for the reader if needed. Nil at the end or if this read was cancelled.
+    private func nextFrame(_ kind: StreamQueue<MKVFrame>.Kind, _ p: Pass) async -> MKVFrame? {
+        while isCurrent(p.gen) {
+            switch p.queue.next(kind) {
+            case .frame(let frame): return unpacked(frame, p)
+            case .ended: return nil
+            case .empty:
+                if status.error != nil { return nil }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+        return nil
+    }
+
+    private func runVideo(_ p: Pass) async {
+        while let frame = await nextFrame(.video, p) {
+            guard await feedVideo(frame, p) else { return }
+        }
+        await finishVideo(p)
+    }
+
+    private func runAudio(_ p: Pass) async {
+        if let audio = p.audio {
+            while let frame = await nextFrame(.audio, p) {
+                guard await feedAudio(frame, audio: audio, p) else { return }
+            }
+        }
+        await finishAudio(p)
     }
 
     /// MKV and MP4: parts of about 4 s read straight from the file.
-    private func runChunks(_ p: Pass) async {
+    private func runChunks(_ p: Pass) async -> Bool {
         let chunks = setup.chunks
         var index = chunks.lastIndex { $0.startNs <= p.target } ?? 0
         log.add("Reading from part \(index) of \(chunks.count), \(readAhead) parts ahead")
+        var loggedPart = false
         while index < chunks.count {
-            guard isCurrent(p.gen) else { return }
+            guard isCurrent(p.gen) else { return false }
             let data: Data
             lock.withLock { readIndex = index }
             do {
                 data = try await chunkData(index)
             } catch {
-                guard isCurrent(p.gen) else { return }
-                lock.withLock { current.error = "Couldn't read the file: \(error.localizedDescription)" }
-                return
+                guard isCurrent(p.gen) else { return false }
+                update(p.gen) { $0.error = "Couldn't read the file: \(error.localizedDescription)" }
+                return false
             }
             for ahead in 1 ... readAhead where index + ahead < chunks.count { prefetch(index + ahead) }
 
             let frames = setup.chunks[index].samples.map { Self.mp4Frames($0, in: data, ranges: setup.chunks[index].ranges, wanted: p.wanted) }
                 ?? MatroskaReader.frames(in: data, scale: setup.header.timestampScale, tracks: p.wanted)
-            if !p.sentVideo {
+            if !loggedPart {
+                loggedPart = true
                 let videoCount = frames.filter { $0.track == setup.video.trackNumber }.count
                 let keyframes = frames.filter { $0.track == setup.video.trackNumber && $0.keyframe }.count
                 log.add("Part \(index): \(frames.count) frames (\(videoCount) video, \(keyframes) keyframes)")
             }
             for frame in frames {
-                guard await feed(frame, p) else { return }
+                guard await queue(frame, p) else { return false }
             }
             index += 1
         }
-        await finish(p)
+        return true
     }
 
     /// Other containers, read by FFmpeg packet by packet.
-    private func runDemux(_ demuxer: FFDemuxer, _ p: Pass) async {
+    private func runDemux(_ demuxer: FFDemuxer, _ p: Pass) async -> Bool {
         await demuxer.seek(toNs: p.target)
         log.add(String(format: "Reading with FFmpeg from %.1f s", Double(p.target) / 1e9))
         var lastTimes: [Int: Int64] = [:]
         var count = 0
         while true {
-            guard isCurrent(p.gen) else { return }
+            guard isCurrent(p.gen) else { return false }
             let gen = p.gen
             let (packets, ended, error) = await demuxer.read(48, isCurrent: { [weak self] in self?.isCurrent(gen) ?? false })
-            guard isCurrent(p.gen) else { return }
+            guard isCurrent(p.gen) else { return false }
             if let error {
-                lock.withLock { current.error = "Couldn't read the file: \(error)" }
-                return
+                update(p.gen) { $0.error = "Couldn't read the file: \(error)" }
+                return false
             }
             for packet in packets {
                 let number = UInt64(packet.stream + 1)
@@ -354,78 +404,73 @@ final class EngineFeeder: @unchecked Sendable {
                     log.add(String(format: "Video packet at %.2f s (%ld bytes, keyframe: %@)", Double(time) / 1e9,
                                    packet.data.count, packet.keyframe ? "yes" : "no"))
                 }
-                guard await feed(frame, p) else { return }
+                guard await queue(frame, p) else { return false }
             }
             if ended { break }
         }
-        await finish(p)
+        return true
     }
 
-    /// The end of the file: the last pictures and sound held in the decoders.
-    private func finish(_ p: Pass) async {
-        guard isCurrent(p.gen) else { return }
+    /// The end of the video: the last pictures held in the decoder.
+    private func finishVideo(_ p: Pass) async {
+        guard isCurrent(p.gen), status.error == nil else { return }
         if let soft = p.softVideo {
             for picture in soft.decode(nil, ptsNs: nil, dtsNs: nil, keyframe: false) {
                 guard await enqueuePicture(picture, p) else { return }
             }
         }
+        update(p.gen) { $0.level.videoFinished = true }
+    }
+
+    /// The end of the sound: the last block held back.
+    private func finishAudio(_ p: Pass) async {
+        guard isCurrent(p.gen), status.error == nil else { return }
         if p.pendingFrames > 0, let audio = p.audio {
             let out = SoftAudioDecoder.Output(pcm: p.pending, frames: p.pendingFrames, channels: p.pendingShape.channels,
                                               sampleRate: p.pendingShape.rate, mask: p.pendingShape.mask)
             if let sample = makePCMSample(out, atNs: p.pendingStartNs, audio: audio) {
-                guard await waitForRoom(p.audioRenderer.isReadyForMoreMediaData, pts: Double(p.pendingStartNs) / 1e9,
-                                        synchronizer: p.synchronizer, generation: p.gen, name: "audio",
-                                        ready: { p.audioRenderer.isReadyForMoreMediaData }) else { return }
-                p.audioRenderer.enqueue(sample)
+                guard await waitForRoom(.audio, pts: Double(p.pendingStartNs) / 1e9, p),
+                      enqueueAudio(sample, p) else { return }
             }
             p.pending = Data()
             p.pendingFrames = 0
         }
-        if isCurrent(p.gen) {
-            lock.withLock { current.finished = true }
-            log.add("Reached the end of the file")
-        }
+        update(p.gen) { $0.level.audioFinished = true }
     }
 
-    /// Hands one frame to its decoder or renderer. Returns false if this read was cancelled.
-    private func feed(_ input: MKVFrame, _ p: Pass) async -> Bool {
-        var frame = input
-        if let track = p.tracks[input.track], track.hasContentEncoding {
-            frame = MKVFrame(track: input.track, timeNs: input.timeNs, keyframe: input.keyframe,
-                             data: track.decodedFrame(input.data), durationNs: input.durationNs,
-                             dtsNs: input.dtsNs, ptsKnown: input.ptsKnown)
-            guard !frame.data.isEmpty else { return true }
-        }
-        let video = setup.video
-        if frame.track == video.trackNumber {
-            if let soft = p.softVideo {
-                let pictures = soft.decode(frame.data, ptsNs: frame.ptsKnown ? frame.timeNs : nil, dtsNs: frame.dtsNs,
-                                           keyframe: frame.keyframe)
-                for picture in pictures {
-                    guard await enqueuePicture(picture, p) else { return false }
+    /// Undoes the track's compression or header stripping, if it has any.
+    private func unpacked(_ input: MKVFrame, _ p: Pass) -> MKVFrame {
+        guard let track = p.tracks[input.track], track.hasContentEncoding else { return input }
+        return MKVFrame(track: input.track, timeNs: input.timeNs, keyframe: input.keyframe,
+                        data: track.decodedFrame(input.data), durationNs: input.durationNs,
+                        dtsNs: input.dtsNs, ptsKnown: input.ptsKnown)
+    }
+
+    /// Reader: puts a video or audio frame in its queue, waiting while both are well filled, and
+    /// stores subtitles straight away. Returns false if this read was cancelled.
+    private func queue(_ input: MKVFrame, _ p: Pass) async -> Bool {
+        let isVideo = input.track == setup.video.trackNumber
+        if isVideo || input.track == p.audio?.track.number {
+            var waited = false
+            while p.queue.isFull(now: clock(p)) {
+                guard isCurrent(p.gen) else { return false }
+                if !waited {
+                    waited = true
+                    update(p.gen) { $0.level.readerFull = true }
                 }
-                return true
+                try? await Task.sleep(nanoseconds: 20_000_000)
             }
-            guard let sample = makeVideoSample(frame, video: video, plain: p.plain, hidden: frame.timeNs < p.target - 1_000_000)
-            else {
-                if !p.sentVideo { log.add("Couldn't wrap a video frame (\(frame.data.count) bytes)") }
-                return true
+            guard isCurrent(p.gen) else { return false }
+            p.queue.add(input, bytes: input.data.count, at: Double(input.timeNs) / 1e9, to: isVideo ? .video : .audio)
+            let readUntil = p.queue.videoUntil
+            update(p.gen) {
+                $0.level.videoReadUntil = readUntil
+                $0.level.readerFull = false
             }
-            let pts = Double(frame.timeNs) / 1e9
-            let renderer = p.videoRenderer
-            guard await waitForRoom(renderer.isReadyForMoreMediaData, pts: pts, synchronizer: p.synchronizer,
-                                    generation: p.gen, name: "video", ready: { renderer.isReadyForMoreMediaData }) else { return false }
-            renderer.enqueue(sample)
-            if !p.sentVideo {
-                p.sentVideo = true
-                log.add(String(format: "First video frame sent (%.2f s, keyframe: %@)", pts, frame.keyframe ? "yes" : "no"))
-            }
-            noteVideo(until: pts + Double(video.frameDurationNs) / 1e9, p)
             return true
         }
-        if let audio = p.audio, frame.track == audio.track.number {
-            return await feedAudio(frame, audio: audio, p)
-        }
+        let frame = unpacked(input, p)
+        guard !frame.data.isEmpty else { return true }
         if let imageTrack = p.imageTrack, frame.track == imageTrack.number {
             if let cue = p.imageDecoder?.decode(frame.data, ptsNs: frame.timeNs, durationNs: frame.durationNs) {
                 imageCues.add(imageTrack.number, cue)
@@ -439,12 +484,62 @@ final class EngineFeeder: @unchecked Sendable {
         return true
     }
 
+    /// The playhead, or the start point until the clock is running.
+    private func clock(_ p: Pass) -> Double {
+        let now = p.synchronizer.currentTime().seconds
+        return now.isFinite ? now : Double(p.target) / 1e9
+    }
+
+    /// Hands one video frame to its decoder. Returns false if this read was cancelled.
+    private func feedVideo(_ frame: MKVFrame, _ p: Pass) async -> Bool {
+        guard !frame.data.isEmpty else { return true }
+        let video = setup.video
+        if let soft = p.softVideo {
+            let pictures = soft.decode(frame.data, ptsNs: frame.ptsKnown ? frame.timeNs : nil, dtsNs: frame.dtsNs,
+                                       keyframe: frame.keyframe)
+            for picture in pictures {
+                guard await enqueuePicture(picture, p) else { return false }
+            }
+            return true
+        }
+        guard let sample = makeVideoSample(frame, video: video, plain: p.plain, hidden: frame.timeNs < p.target - 1_000_000)
+        else {
+            if !p.sentVideo { log.add("Couldn't wrap a video frame (\(frame.data.count) bytes)") }
+            return true
+        }
+        let pts = Double(frame.timeNs) / 1e9
+        guard await waitForRoom(.video, pts: pts, p), enqueueVideo(sample, p) else { return false }
+        if !p.sentVideo {
+            p.sentVideo = true
+            log.add(String(format: "First video frame sent (%.2f s, keyframe: %@)", pts, frame.keyframe ? "yes" : "no"))
+        }
+        noteVideo(until: pts + Double(video.frameDurationNs) / 1e9, p)
+        return true
+    }
+
     private func noteVideo(until end: Double, _ p: Pass) {
         p.newestVideo = max(p.newestVideo, end)
         let newest = p.newestVideo
+        update(p.gen) {
+            $0.level.bufferedUntil = newest
+            $0.videoFrames += 1
+        }
+    }
+
+    // Handing over happens under the lock, so nothing from before a seek arrives after its flush.
+    private func enqueueVideo(_ sample: CMSampleBuffer, _ p: Pass) -> Bool {
         lock.withLock {
-            current.bufferedUntil = newest
-            current.videoFrames += 1
+            guard generation == p.gen else { return false }
+            p.videoRenderer.enqueue(sample)
+            return true
+        }
+    }
+
+    private func enqueueAudio(_ sample: CMSampleBuffer, _ p: Pass) -> Bool {
+        lock.withLock {
+            guard generation == p.gen else { return false }
+            p.audioRenderer.enqueue(sample)
+            return true
         }
     }
 
@@ -467,10 +562,7 @@ final class EngineFeeder: @unchecked Sendable {
                                                        formatDescription: format, sampleTiming: &timing,
                                                        sampleBufferOut: &sample) == noErr, let sample else { return true }
         let pts = Double(picture.ptsNs) / 1e9
-        let renderer = p.videoRenderer
-        guard await waitForRoom(renderer.isReadyForMoreMediaData, pts: pts, synchronizer: p.synchronizer,
-                                generation: p.gen, name: "video", ready: { renderer.isReadyForMoreMediaData }) else { return false }
-        renderer.enqueue(sample)
+        guard await waitForRoom(.video, pts: pts, p), enqueueVideo(sample, p) else { return false }
         if !p.sentVideo {
             p.sentVideo = true
             log.add(String(format: "First decoded picture sent (%.2f s, %ld×%ld)", pts,
@@ -481,6 +573,7 @@ final class EngineFeeder: @unchecked Sendable {
     }
 
     private func feedAudio(_ frame: MKVFrame, audio: EngineAudio, _ p: Pass) async -> Bool {
+        guard !frame.data.isEmpty else { return true }
         let startNs: Int64
         let made: CMSampleBuffer?
         if let decoder = audio.decoder {
@@ -488,7 +581,7 @@ final class EngineFeeder: @unchecked Sendable {
             // with the file's times again only after a gap.
             guard var out = decoder.decode(frame.data) else { return true }
             if let night = p.night { out = night.process(out) }
-            if p.downmix { out = SoftAudioDecoder.downmixToStereo(out) }
+            out = p.downmix ? SoftAudioDecoder.downmixToStereo(out) : SoftAudioDecoder.limitPeaks(out)
             let lengthNs = Int64(Double(out.frames) * 1e9 / Double(out.sampleRate))
             let pieceNs: Int64
             if let next = p.nextDecodedNs, abs(frame.timeNs - next) < 500_000_000 {
@@ -540,13 +633,12 @@ final class EngineFeeder: @unchecked Sendable {
             return true
         }
         guard let sample = made else { return true }
-        let renderer = p.audioRenderer
         let shownNs = audio.decoder != nil ? startNs : startNs + p.audioOffsetNs
-        guard await waitForRoom(renderer.isReadyForMoreMediaData, pts: Double(shownNs) / 1e9,
-                                synchronizer: p.synchronizer, generation: p.gen, name: "audio",
-                                ready: { renderer.isReadyForMoreMediaData }) else { return false }
-        renderer.enqueue(sample)
-        lock.withLock { current.audioFrames += 1 }
+        guard await waitForRoom(.audio, pts: Double(shownNs) / 1e9, p), enqueueAudio(sample, p) else { return false }
+        update(p.gen) {
+            $0.level.audioUntil = max($0.level.audioUntil, Double(shownNs) / 1e9)
+            $0.audioFrames += 1
+        }
         if !p.sentAudio {
             p.sentAudio = true
             log.add(String(format: "First audio frame sent (%.2f s, %ld bytes)", Double(startNs) / 1e9, frame.data.count))
@@ -556,27 +648,27 @@ final class EngineFeeder: @unchecked Sendable {
 
     /// Waits until the renderer takes more and the frame is within `queueAhead` of the playhead.
     /// Returns false if this read was cancelled meanwhile.
-    private func waitForRoom(_ initiallyReady: Bool, pts: Double, synchronizer: AVSampleBufferRenderSynchronizer,
-                             generation gen: Int, name: String, ready: () -> Bool) async -> Bool {
-        var isReady = initiallyReady
+    private func waitForRoom(_ kind: StreamQueue<MKVFrame>.Kind, pts: Double, _ p: Pass) async -> Bool {
+        let full: WritableKeyPath<Status, Bool> = kind == .video ? \.level.videoFull : \.level.audioFull
+        var waited = false
         while true {
-            guard isCurrent(gen) else { return false }
-            let now = synchronizer.currentTime().seconds
-            if isReady && (!now.isFinite || pts - now < Self.queueAhead) {
-                lock.withLock { if current.rendererFull != nil { current.rendererFull = nil } }
+            guard isCurrent(p.gen) else { return false }
+            let isReady = kind == .video ? p.videoRenderer.isReadyForMoreMediaData : p.audioRenderer.isReadyForMoreMediaData
+            if isReady && pts - clock(p) < Self.queueAhead {
+                if waited { update(p.gen) { $0[keyPath: full] = false } }
                 return true
             }
             // While paused for buffering, Apple's renderers only take a second or two before
-            // saying they're full. That's enough to start: say so, or playback never begins.
+            // saying they're full: say so, or playback never begins.
+            if !waited {
+                waited = true
+                update(p.gen) { $0[keyPath: full] = true }
+            }
             if !isReady {
-                let first: Bool = lock.withLock {
-                    current.rendererFull = name
-                    return loggedFull.insert(name).inserted
-                }
-                if first { log.add("\(name.capitalized) renderer full") }
+                let name = kind == .video ? "Video" : "Audio"
+                if lock.withLock({ loggedFull.insert(name).inserted }) { log.add("\(name) renderer full") }
             }
             try? await Task.sleep(nanoseconds: 20_000_000)
-            isReady = ready()
         }
     }
 

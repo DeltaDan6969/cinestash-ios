@@ -20,6 +20,11 @@ final class LibraryScanner: ObservableObject {
     /// failed lookup left out.
     static let metadataVersion = 6
     private var scanTask: Task<Void, Never>?
+    /// True while the running task lists folders (not just fetching artwork).
+    private var runningFullScan = false
+    /// A rescan asked for while a full scan was already running: run it once that one ends,
+    /// so a file added part-way through is still picked up.
+    private var rescanRequested = false
 
     init(registry: SourceRegistry, context: ModelContext) {
         self.registry = registry
@@ -47,19 +52,48 @@ final class LibraryScanner: ObservableObject {
     // MARK: Scanning
 
     /// Scans on launch / when returning to the app, but only if it's been a while.
+    /// Folders from the Files app are read on the phone, so they're checked again after 10 minutes;
+    /// cloud sources only after `interval`.
     func scanIfStale(olderThan interval: TimeInterval = 6 * 3600) {
         let folders = (try? context.fetch(FetchDescriptor<LibraryFolder>())) ?? []
-        let stale = folders.contains { ($0.lastScanned ?? .distantPast).timeIntervalSinceNow < -interval }
+        let filesSources = Set(((try? context.fetch(FetchDescriptor<SourceAccount>())) ?? []).filter { $0.kind == .files }.map(\.id))
+        let stale = folders.contains { folder in
+            let limit = filesSources.contains(folder.sourceID) ? min(interval, 10 * 60) : interval
+            return (folder.lastScanned ?? .distantPast).timeIntervalSinceNow < -limit
+        }
         if stale { scanAll() } else { fetchArtworkOnly() }
     }
 
     func scanAll() {
-        guard !isScanning else { return }
+        if isScanning {
+            if runningFullScan {
+                rescanRequested = true
+                return
+            }
+            // Only artwork was being fetched: stop that and look at the folders now (the scan fetches artwork after).
+            let previous = scanTask
+            previous?.cancel()
+            scanTask = Task {
+                await previous?.value
+                await self.startFullScan()
+            }
+            return
+        }
+        Task { await startFullScan() }
+    }
+
+    private func startFullScan() async {
         isScanning = true
+        runningFullScan = true
         notice = nil
-        scanTask = Task {
-            await runFullScan()
-            finish()
+        let task = Task { await runFullScan() }
+        scanTask = task
+        await task.value
+        runningFullScan = false
+        finish()
+        if rescanRequested {
+            rescanRequested = false
+            scanAll()
         }
     }
 
@@ -68,10 +102,12 @@ final class LibraryScanner: ObservableObject {
         guard !isScanning else { return [] }
         let before = Set(((try? context.fetch(FetchDescriptor<LibraryItem>())) ?? []).map(\.key))
         isScanning = true
+        runningFullScan = true
         notice = nil
         let task = Task { await runFullScan() }
         scanTask = task
         await task.value
+        runningFullScan = false
         finish()
         return ((try? context.fetch(FetchDescriptor<LibraryItem>())) ?? []).filter { !before.contains($0.key) }
     }

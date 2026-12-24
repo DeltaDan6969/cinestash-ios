@@ -183,7 +183,9 @@ final class PlaybackCoordinator: ObservableObject {
         } else {
             let source = try registry.source(id: item.sourceID)
             let request = try await source.playbackRequest(for: item.file)
-            local = try await LocalStreamProxy.shared.localURL(for: request)
+            // A file on this iPhone (a Files folder) is read directly: sending it through the local
+            // web server first could drop the connection part-way ("The network connection was lost").
+            local = request.url.isFileURL ? request.url : try await LocalStreamProxy.shared.localURL(for: request)
         }
         let progress = progressRecord(for: item)
         let resume = fromStart || progress.isWatched ? 0 : (progress.isInProgress ? progress.position : 0)

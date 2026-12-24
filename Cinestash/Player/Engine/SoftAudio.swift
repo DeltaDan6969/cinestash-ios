@@ -1,5 +1,6 @@
 import Foundation
 import AudioToolbox
+import AVFoundation
 import CoreMedia
 
 /// Sound decoded in software through FFAudio.framework (FFmpeg's decoders, built by
@@ -86,7 +87,26 @@ final class SoftAudioDecoder: @unchecked Sendable {
     /// True when this track's sound is decoded here (rather than by Apple's decoder).
     static func canDecode(_ track: MKVTrack) -> Bool {
         if Kind(codecID: track.codecID) != nil { return isAvailable }
-        return codecLibrary != nil && codec(for: track) != nil
+        return codecLibrary != nil && (codec(for: track) != nil || surroundCodec(for: track) != nil)
+    }
+
+    /// Dolby Digital (Plus) surround heard on the iPhone's own speaker or wired headphones is decoded
+    /// here, so it gets the same fold-down to stereo and peak limiting as DTS. Apple's decoder let loud
+    /// scenes go past full scale there (crackling). AirPlay, Bluetooth and AirPods keep Apple's decoder,
+    /// for surround on the TV and spatial audio.
+    static func surroundCodec(for t: MKVTrack) -> Codec? {
+        guard t.channels > 2, ["A_AC3", "A_EAC3"].contains(t.codecID), playsOnDeviceOutput else { return nil }
+        let rate = Int(t.sampleRate > 0 ? t.sampleRate : 48_000)
+        let name = t.codecID == "A_AC3" ? "ac3" : "eac3"
+        return Codec(name: name, extra: t.codecPrivate, sampleRate: rate, channels: t.channels, bits: 0,
+                     blockAlign: 0, label: label(forFFmpeg: name))
+    }
+
+    /// Sound is going to the built-in speaker, earpiece or wired headphones only.
+    static var playsOnDeviceOutput: Bool {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let local: Set<AVAudioSession.Port> = [.builtInSpeaker, .builtInReceiver, .headphones]
+        return !outputs.isEmpty && outputs.allSatisfy { local.contains($0.portType) }
     }
 
     /// FFmpeg's decoder for codecs Apple can't play from an MKV/MP4 sample.
@@ -238,7 +258,7 @@ final class SoftAudioDecoder: @unchecked Sendable {
     /// The right decoder for a track, if it's one decoded here.
     static func make(for track: MKVTrack) -> SoftAudioDecoder? {
         if Kind(codecID: track.codecID) != nil { return SoftAudioDecoder(codecID: track.codecID, codecPrivate: track.codecPrivate) }
-        return codec(for: track).flatMap { SoftAudioDecoder(codec: $0) }
+        return (codec(for: track) ?? surroundCodec(for: track)).flatMap { SoftAudioDecoder(codec: $0) }
     }
 
     deinit {
@@ -321,6 +341,12 @@ final class SoftAudioDecoder: @unchecked Sendable {
             }
             index += 1
         }
+        // Adding the channels together can go past full scale; clipping that is heard as crackling.
+        // Turn the mix down so it rarely does (about -3.5 dB from 5.1), and round off what's left
+        // smoothly instead of cutting it flat.
+        let sum = max(left.reduce(0, +), right.reduce(0, +))
+        let gain: Float = sum > 0 ? min(1, 1.6 / sum) : 1
+        for c in 0 ..< channels { left[c] *= gain; right[c] *= gain }
         var stereo = [Float](repeating: 0, count: out.frames * 2)
         out.pcm.withUnsafeBytes { raw in
             let input = raw.bindMemory(to: Float.self)
@@ -332,12 +358,38 @@ final class SoftAudioDecoder: @unchecked Sendable {
                     l += v * left[c]
                     r += v * right[c]
                 }
-                stereo[frame * 2] = max(-1, min(1, l))
-                stereo[frame * 2 + 1] = max(-1, min(1, r))
+                stereo[frame * 2] = softLimit(l)
+                stereo[frame * 2 + 1] = softLimit(r)
             }
         }
         let pcm = stereo.withUnsafeBufferPointer { Data(buffer: $0) }
         return Output(pcm: pcm, frames: out.frames, channels: 2, sampleRate: out.sampleRate, mask: 0x3)
+    }
+
+    /// Decoders can put out peaks past full scale, which the speaker clips (crackling). Rounds
+    /// them off smoothly; sound that stays below 0.8 is passed on untouched.
+    static func limitPeaks(_ out: Output) -> Output {
+        var loud = false
+        out.pcm.withUnsafeBytes { raw in
+            for v in raw.bindMemory(to: Float.self) where abs(v) > 0.8 { loud = true; break }
+        }
+        guard loud else { return out }
+        var samples = [Float](repeating: 0, count: out.pcm.count / MemoryLayout<Float>.size)
+        out.pcm.withUnsafeBytes { raw in
+            let input = raw.bindMemory(to: Float.self)
+            for i in 0 ..< samples.count { samples[i] = softLimit(input[i]) }
+        }
+        let pcm = samples.withUnsafeBufferPointer { Data(buffer: $0) }
+        return Output(pcm: pcm, frames: out.frames, channels: out.channels, sampleRate: out.sampleRate, mask: out.mask)
+    }
+
+    /// Leaves sound up to 0.8 as it is and bends louder peaks smoothly towards 1, so they never clip.
+    @inline(__always) static func softLimit(_ x: Float) -> Float {
+        let a = abs(x)
+        guard a > 0.8 else { return x }
+        let over = (a - 0.8) / 0.2
+        let y = 0.8 + 0.2 * (over / (1 + over))   // approaches 1, never reaches past it
+        return x < 0 ? -y : y
     }
 
     static func channelName(_ channels: Int) -> String {
