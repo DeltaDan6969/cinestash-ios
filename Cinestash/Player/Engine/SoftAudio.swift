@@ -1,5 +1,6 @@
 import Foundation
 import AudioToolbox
+import AVFoundation
 import CoreMedia
 
 /// Sound decoded in software through FFAudio.framework (FFmpeg's decoders, built by
@@ -86,7 +87,26 @@ final class SoftAudioDecoder: @unchecked Sendable {
     /// True when this track's sound is decoded here (rather than by Apple's decoder).
     static func canDecode(_ track: MKVTrack) -> Bool {
         if Kind(codecID: track.codecID) != nil { return isAvailable }
-        return codecLibrary != nil && codec(for: track) != nil
+        return codecLibrary != nil && (codec(for: track) != nil || surroundCodec(for: track) != nil)
+    }
+
+    /// Dolby Digital (Plus) surround heard on the iPhone's own speaker or wired headphones is decoded
+    /// here, so it gets the same fold-down to stereo and peak limiting as DTS. Apple's decoder let loud
+    /// scenes go past full scale there (crackling). AirPlay, Bluetooth and AirPods keep Apple's decoder,
+    /// for surround on the TV and spatial audio.
+    static func surroundCodec(for t: MKVTrack) -> Codec? {
+        guard t.channels > 2, ["A_AC3", "A_EAC3"].contains(t.codecID), playsOnDeviceOutput else { return nil }
+        let rate = Int(t.sampleRate > 0 ? t.sampleRate : 48_000)
+        let name = t.codecID == "A_AC3" ? "ac3" : "eac3"
+        return Codec(name: name, extra: t.codecPrivate, sampleRate: rate, channels: t.channels, bits: 0,
+                     blockAlign: 0, label: label(forFFmpeg: name))
+    }
+
+    /// Sound is going to the built-in speaker, earpiece or wired headphones only.
+    static var playsOnDeviceOutput: Bool {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let local: Set<AVAudioSession.Port> = [.builtInSpeaker, .builtInReceiver, .headphones]
+        return !outputs.isEmpty && outputs.allSatisfy { local.contains($0.portType) }
     }
 
     /// FFmpeg's decoder for codecs Apple can't play from an MKV/MP4 sample.
@@ -238,7 +258,7 @@ final class SoftAudioDecoder: @unchecked Sendable {
     /// The right decoder for a track, if it's one decoded here.
     static func make(for track: MKVTrack) -> SoftAudioDecoder? {
         if Kind(codecID: track.codecID) != nil { return SoftAudioDecoder(codecID: track.codecID, codecPrivate: track.codecPrivate) }
-        return codec(for: track).flatMap { SoftAudioDecoder(codec: $0) }
+        return (codec(for: track) ?? surroundCodec(for: track)).flatMap { SoftAudioDecoder(codec: $0) }
     }
 
     deinit {
