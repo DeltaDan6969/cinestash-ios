@@ -39,7 +39,14 @@ final class SourceRegistry: ObservableObject {
         let source: MediaSource
         switch account.kind {
         case .files:
-            source = try FilesSource(config: account.config)
+            let files = try FilesSource(config: account.config)
+            if let fresh = files.refreshedBookmark {
+                var config = account.config
+                config.bookmark = fresh
+                account.config = config
+                try? context.save()
+            }
+            source = files
         case .webDAV:
             source = try WebDAVSource(accountID: account.id, config: account.config)
         case .googleDrive:

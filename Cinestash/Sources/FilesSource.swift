@@ -4,6 +4,9 @@ import Foundation
 /// connected in Files, or any cloud app that ships a Files extension.
 final class FilesSource: MediaSource {
     private let root: URL
+    /// Set when iOS says the saved bookmark is out of date: a fresh one to save in its place,
+    /// so the folder keeps working after it's moved or its storage app updates it.
+    private(set) var refreshedBookmark: Data?
 
     init(config: SourceConfig) throws {
         guard let bookmark = config.bookmark else { throw SourceError.notConfigured("Missing folder.") }
@@ -11,14 +14,28 @@ final class FilesSource: MediaSource {
         root = try URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
         // Keep access for the lifetime of the app session.
         _ = root.startAccessingSecurityScopedResource()
+        if stale { refreshedBookmark = try? root.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) }
     }
 
     func list(folderID: String?) async throws -> [RemoteItem] {
         let folder = folderID.map { URL(fileURLWithPath: $0) } ?? root
         return try await Task.detached(priority: .userInitiated) { () throws -> [RemoteItem] in
             let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .nameKey]
-            let urls = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
-                                                                   options: [.skipsHiddenFiles])
+            // Folders from a storage app in Files (a server, USB drive or cloud app) are a local copy that
+            // only updates when someone asks for it. A coordinated read asks the app to fetch the folder
+            // again, so new files show up without having to add the folder again.
+            var listed: [URL]?
+            var listError: Error?
+            var coordinationError: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: folder, options: [.immediatelyAvailableMetadataOnly],
+                                           error: &coordinationError) { url in
+                do { listed = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys,
+                                                                         options: [.skipsHiddenFiles]) }
+                catch { listError = error }
+            }
+            if let listError { throw listError }
+            let urls = try listed ?? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
+                                                                             options: [.skipsHiddenFiles])
             return urls.map { url in
                 let values = try? url.resourceValues(forKeys: Set(keys))
                 var name = values?.name ?? url.lastPathComponent
