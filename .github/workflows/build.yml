@@ -75,3 +75,16 @@ jobs:
             -destination 'generic/platform=tvOS Simulator' -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO
       - name: Check translations
         run: scripts/check-translations.py build/dd
+      - name: Check it starts
+        run: |
+          ID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("tvOS")) | .value[]][0].udid')
+          xcrun simctl boot "$ID" && xcrun simctl bootstatus "$ID" >/dev/null
+          APP=$(ls -d build/dd/Build/Products/Debug-appletvsimulator/Cinestash.app)
+          BUNDLE=$(defaults read "$PWD/$APP/Info" CFBundleIdentifier)
+          xcrun simctl install "$ID" "$APP"
+          xcrun simctl launch "$ID" "$BUNDLE" -AppleLanguages '(de)'
+          sleep 12
+          xcrun simctl io "$ID" screenshot tv.png
+          xcrun simctl spawn "$ID" launchctl list | grep -F "$BUNDLE"
+          sips -s format jpeg -s formatOptions 50 -Z 960 tv.png --out tv.jpg >/dev/null
+          echo "SHOT $(base64 -i tv.jpg)"

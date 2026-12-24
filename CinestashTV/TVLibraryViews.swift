@@ -42,6 +42,7 @@ struct TVHomeView: View {
     @Query(sort: \LibraryItem.addedAt, order: .reverse) private var items: [LibraryItem]
     @Query(sort: \PlaybackProgress.updatedAt, order: .reverse) private var progress: [PlaybackProgress]
     @State private var show: TVShow?
+    @State private var movie: LibraryItem?
 
     private var watching: [(LibraryItem, PlaybackProgress)] {
         let byKey = Dictionary(items.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
@@ -70,7 +71,7 @@ struct TVHomeView: View {
                     }
                     let movies = items.filter { $0.kind == .movie }.oneVersionEach().prefix(20)
                     if !movies.isEmpty {
-                        shelf("New Movies") { ForEach(movies) { TVMoviePoster(item: $0) } }
+                        shelf("New Movies") { ForEach(movies) { TVMoviePoster(item: $0, movie: $movie) } }
                     }
                     let shows = TVShow.group(items).prefix(20)
                     if !shows.isEmpty {
@@ -82,6 +83,7 @@ struct TVHomeView: View {
                 .padding(.vertical, 40)
             }
             .navigationDestination(item: $show) { TVShowView(show: $0) }
+            .navigationDestination(item: $movie) { TVMovieView(item: $0) }
         }
     }
 
@@ -98,11 +100,11 @@ struct TVHomeView: View {
 
 struct TVMoviePoster: View {
     let item: LibraryItem
-    @State private var open = false
+    /// The film to open: the screen shows it, as destinations inside lazy rows and grids are ignored.
+    @Binding var movie: LibraryItem?
 
     var body: some View {
-        TVPoster(title: item.title, subtitle: item.year.map(String.init), path: item.posterPath) { open = true }
-            .navigationDestination(isPresented: $open) { TVMovieView(item: item) }
+        TVPoster(title: item.title, subtitle: item.year.map(String.init), path: item.posterPath) { movie = item }
     }
 }
 
@@ -127,6 +129,7 @@ struct TVGridView: View {
     let kind: LibraryKind
     @Query(sort: \LibraryItem.title) private var items: [LibraryItem]
     @State private var show: TVShow?
+    @State private var movie: LibraryItem?
     @State private var search = ""
 
     private func matches(_ title: String) -> Bool { search.isEmpty || title.localizedCaseInsensitiveContains(search) }
@@ -136,7 +139,7 @@ struct TVGridView: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 44)], spacing: 60) {
                     if kind == .movie {
-                        ForEach(items.filter { $0.kind == .movie && matches($0.title) }.oneVersionEach()) { TVMoviePoster(item: $0) }
+                        ForEach(items.filter { $0.kind == .movie && matches($0.title) }.oneVersionEach()) { TVMoviePoster(item: $0, movie: $movie) }
                     } else {
                         ForEach(TVShow.group(items).filter { matches($0.title) }) { s in
                             TVPoster(title: s.title, subtitle: nil, path: s.poster) { show = s }
@@ -147,6 +150,7 @@ struct TVGridView: View {
             }
             .searchable(text: $search)
             .navigationDestination(item: $show) { TVShowView(show: $0) }
+            .navigationDestination(item: $movie) { TVMovieView(item: $0) }
         }
     }
 }
