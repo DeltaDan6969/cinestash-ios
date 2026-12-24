@@ -25,6 +25,7 @@ targets:
       path: CinestashWidget/Info.plist
       properties:
         CFBundleDisplayName: Cinestash
+        CFBundleLocalizations: [en, es, fr, de]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CinestashAppGroup: $(CINESTASH_APP_GROUP)

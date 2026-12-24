@@ -8,11 +8,11 @@ struct GlassTabContainer: View {
 
         var title: String {
             switch self {
-            case .home: "Home"
-            case .movies: "Movies"
-            case .shows: "TV Shows"
-            case .sources: "Sources"
-            case .search: "Search"
+            case .home: String(localized: "Home")
+            case .movies: String(localized: "Movies")
+            case .shows: String(localized: "TV Shows")
+            case .sources: String(localized: "Sources")
+            case .search: String(localized: "Search")
             }
         }
 

@@ -103,7 +103,7 @@ struct SearchView: View {
                     Section("Movies") {
                         ForEach(movies) { item in
                             NavigationLink(value: item) {
-                                row(title: item.title, subtitle: castHit(item).map { "With \($0)" } ?? item.infoLine,
+                                row(title: item.title, subtitle: castHit(item).map { String(localized: "With \($0)") } ?? item.infoLine,
                                     poster: item.posterPath, watched: watch.isWatched(item))
                             }
                             .simultaneousGesture(TapGesture().onEnded { remember(q) })
@@ -115,7 +115,7 @@ struct SearchView: View {
                         ForEach(shows) { show in
                             NavigationLink(value: show) {
                                 row(title: show.title,
-                                    subtitle: (castByShow[show.id] ?? nil).map { "With \($0)" } ?? "\(show.episodeCount) episodes",
+                                    subtitle: (castByShow[show.id] ?? nil).map { String(localized: "With \($0)") } ?? String(localized: "\(show.episodeCount) episodes"),
                                     poster: show.posterPath, watched: false)
                             }
                             .simultaneousGesture(TapGesture().onEnded { remember(q) })
@@ -130,7 +130,7 @@ struct SearchView: View {
                             HStack {
                                 Button { onlineEntry = entry } label: {
                                     row(title: entry.title,
-                                        subtitle: [entry.year.map(String.init), entry.kind == .movie ? "Movie" : "TV Show"]
+                                        subtitle: [entry.year.map(String.init), entry.kind == .movie ? String(localized: "Movie") : String(localized: "TV Show")]
                                             .compactMap { $0 }.joined(separator: " · "),
                                         poster: entry.posterPath, watched: false)
                                 }
@@ -163,8 +163,8 @@ struct SearchView: View {
             }
             .overlay {
                 if q.isEmpty && recents.isEmpty && libraryGenres.isEmpty {
-                    EmptyStateView(symbol: "magnifyingglass", title: "Search your library",
-                                   message: "Find movies, shows and episodes by title, actor, genre or year.")
+                    EmptyStateView(symbol: "magnifyingglass", title: String(localized: "Search your library"),
+                                   message: String(localized: "Find movies, shows and episodes by title, actor, genre or year."))
                 } else if movies.isEmpty && shows.isEmpty && episodeHits.isEmpty && online.isEmpty {
                     ContentUnavailableView.search(text: q)
                 }

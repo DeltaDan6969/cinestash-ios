@@ -328,12 +328,12 @@ final class DownloadManager: ObservableObject {
             let limit = Int64(limitGB) * 1_000_000_000
             let inUse = usedBytes
             if inUse + needed > limit {
-                return "Downloads would go over your \(limitGB) GB limit. Delete some downloads or raise the limit in Settings."
+                return String(localized: "Downloads would go over your \(limitGB) GB limit. Delete some downloads or raise the limit in Settings.")
             }
         }
         let free = freeBytes
         if free > 0 && needed + 1_000_000_000 > free {
-            return "Not enough free space on this device (\(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) needed)."
+            return String(localized: "Not enough free space on this device (\(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) needed).")
         }
         return nil
     }
@@ -597,7 +597,7 @@ final class DownloadManager: ObservableObject {
                 ContinuedDownloads.shared.report(record.key, written: record.bytes, expected: record.expectedBytes)
             }
             let more = state.othersCount > 0 ? " · \(state.othersCount) more" : ""
-            ContinuedDownloads.shared.describe(title: "Downloading \(state.title)", detail: state.detail + more)
+            ContinuedDownloads.shared.describe(title: String(localized: "Downloading \(state.title)"), detail: state.detail + more)
             DownloadActivityController.shared.end(finished: false)
             return
         }
@@ -614,12 +614,12 @@ final class DownloadManager: ObservableObject {
         if let mega = error as? MegaError { return mega.localizedDescription }
         if error is CocoaError || (error as NSError).domain == NSCocoaErrorDomain || (error as NSError).domain == NSPOSIXErrorDomain {
             // A file problem on the phone (e.g. the part-downloaded file went missing): not the user's to read.
-            return "The download was interrupted. Tap Retry to try again."
+            return String(localized: "The download was interrupted. Tap Retry to try again.")
         }
         if let url = error as? URLError {
             switch url.code {
             case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost:
-                return "The connection dropped. Tap Retry to carry on where it stopped."
+                return String(localized: "The connection dropped. Tap Retry to carry on where it stopped.")
             default: break
             }
         }
@@ -718,11 +718,11 @@ enum DownloadError: LocalizedError {
         case .badResponse(let status, let upstream): code = Int(upstream ?? "") ?? status ?? 0
         }
         switch code {
-        case 509: return "MEGA's transfer quota is used up. Free accounts can transfer a limited amount every few hours; try again later."
-        case 401, 403: return "The cloud refused access to this file. Try signing in to the source again."
-        case 404: return "This file is no longer in the cloud."
-        case 0: return "The server sent an unexpected response."
-        case let code: return "The cloud returned error \(code). Tap Retry to continue where it stopped."
+        case 509: return String(localized: "MEGA's transfer quota is used up. Free accounts can transfer a limited amount every few hours; try again later.")
+        case 401, 403: return String(localized: "The cloud refused access to this file. Try signing in to the source again.")
+        case 404: return String(localized: "This file is no longer in the cloud.")
+        case 0: return String(localized: "The server sent an unexpected response.")
+        case let code: return String(localized: "The cloud returned error \(code). Tap Retry to continue where it stopped.")
         }
     }
 }

@@ -1,0 +1,75 @@
+# The Apple TV app. Included only when CINESTASH_TV=YES, so iPhone release builds are unaffected.
+# It shares the library, sources and player engine with the iPhone app; only the screens are its own.
+targets:
+  CinestashTV:
+    type: application
+    platform: tvOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: CinestashTV
+      - path: Shared/Localizable.xcstrings
+      - path: Cinestash/Core
+      - path: Cinestash/Sources
+        excludes: [FilesSource.swift]
+      - path: Cinestash/Library/FileNameParser.swift
+      - path: Cinestash/Library/LibraryItemHelpers.swift
+      - path: Cinestash/Library/LibraryScanner.swift
+      - path: Cinestash/Library/TMDBClient.swift
+      - path: Cinestash/Player/Engine
+        excludes: [HDRBrightness.swift]
+      - path: Cinestash/Player/Remux
+      - path: Cinestash/Player/ASSScript.swift
+      - path: Cinestash/Player/ASSView.swift
+      - path: Cinestash/Player/LocalStreamProxy.swift
+      - path: Cinestash/Player/MP4SampleEntryFix.swift
+      - path: Cinestash/Player/PlayableItem.swift
+      - path: Cinestash/Player/ProxyPlan.swift
+      - path: Cinestash/Player/SkipMarkers.swift
+      - path: Cinestash/Player/SubtitleStyle.swift
+      - path: Cinestash/Player/Subtitles.swift
+    dependencies:
+      - package: AMSMB2
+    postBuildScripts:
+      # Built by FFAUDIO_TV=1 scripts/build-ffaudio.sh. Without it only Apple's formats play.
+      - name: Embed FFmpeg decoders
+        basedOnDependencyAnalysis: false
+        script: |
+          FW="$SRCROOT/Vendor/FFAudio-tvOS/FFAudio.framework"
+          if [ "$PLATFORM_NAME" != "appletvos" ] || [ ! -f "$FW/FFAudio" ]; then
+            echo "FFAudio.framework not built for Apple TV"
+            exit 0
+          fi
+          DEST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          mkdir -p "$DEST" && rm -rf "$DEST/FFAudio.framework" && cp -R "$FW" "$DEST/"
+          if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ] && [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]; then
+            codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DEST/FFAudio.framework"
+          fi
+    scheme: {}
+    settings:
+      base:
+        # The same ID as the iPhone app, so both can be one App Store listing.
+        PRODUCT_BUNDLE_IDENTIFIER: $(CINESTASH_BUNDLE_ID)
+        PRODUCT_NAME: Cinestash
+        PRODUCT_MODULE_NAME: CinestashTV
+        DEVELOPMENT_TEAM: $(CINESTASH_TEAM_ID)
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "3"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
+    info:
+      path: CinestashTV/Info.plist
+      properties:
+        CFBundleDisplayName: Cinestash
+        CFBundleLocalizations: [en, es, fr, de]
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UIBackgroundModes: [audio]
+        NSLocalNetworkUsageDescription: Cinestash connects to media servers and network drives on your local network.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        CinestashTMDBKey: $(TMDB_API_KEY)

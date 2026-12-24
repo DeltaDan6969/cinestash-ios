@@ -6,3 +6,4 @@ DerivedData/
 .DS_Store
 /build/
 Vendor/FFAudio.framework/
+Vendor/FFAudio-tvOS/

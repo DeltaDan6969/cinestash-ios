@@ -5,6 +5,8 @@ struct SubtitleCue: Equatable {
     let start: Double
     let end: Double
     let text: String
+    /// Styled subtitles: the line with its styling, for `ASSOverlay`.
+    var styled: ASSLine? = nil
 }
 
 /// A subtitle choice offered in Apple's player.
@@ -31,7 +33,7 @@ struct SubtitleChoice: Identifiable {
         for part in parts.dropFirst().dropLast().suffix(3) {
             let lower = part.lowercased()
             if ["forced", "sdh", "cc", "hi"].contains(lower) {
-                flags.append(lower == "forced" ? "Forced" : "SDH")
+                flags.append(lower == "forced" ? String(localized: "Forced") : String(localized: "SDH"))
             } else if (2...3).contains(lower.count), let named = Locale.current.localizedString(forLanguageCode: lower) {
                 language = named
             }
@@ -47,6 +49,35 @@ struct SubtitleChoice: Identifiable {
 final class SubtitleCueStore: @unchecked Sendable {
     private let lock = NSLock()
     private var cues: [String: [SubtitleCue]] = [:]
+    private var scripts: [String: ASSScript] = [:]
+    /// Lines already worked out, so a line that stays up isn't read again ten times a second.
+    private var events: [String: [ASSEvent]] = [:]
+
+    /// The styles a styled subtitle track uses.
+    func setScript(_ id: String, _ script: ASSScript) { lock.withLock { scripts[id] = script } }
+
+    /// The styled lines showing at `time`; nil when this track has no styling.
+    func styled(_ id: String, at time: Double) -> ASSFrame? {
+        lock.withLock {
+            guard let script = scripts[id], let list = cues[id] else { return nil }
+            // Signs can stay up for minutes under many other lines, so look at everything that has started.
+            var high = list.count, low = 0
+            while low < high {
+                let mid = (low + high) / 2
+                if list[mid].start <= time { low = mid + 1 } else { high = mid }
+            }
+            var showing: [ASSEvent] = []
+            for cue in list[..<low] where cue.end > time {
+                guard let line = cue.styled else { continue }
+                let key = "\(cue.start)|\(cue.end)|\(line.style)|\(line.layer)|\(line.text)"
+                if events.count > 500 { events = [:] }
+                let made = events[key] ?? [ASSEvent(line, start: cue.start, end: cue.end, script: script)]
+                events[key] = made
+                showing += made
+            }
+            return ASSFrame(script: script, events: showing, time: time)
+        }
+    }
 
     func set(_ id: String, _ list: [SubtitleCue]) {
         lock.withLock { cues[id] = list.sorted { $0.start < $1.start } }
@@ -56,7 +87,7 @@ final class SubtitleCueStore: @unchecked Sendable {
         guard !list.isEmpty else { return }
         lock.withLock {
             var current = cues[id] ?? []
-            for cue in list where !current.contains(where: { $0.start == cue.start && $0.text == cue.text }) {
+            for cue in list where !current.contains(where: { $0.start == cue.start && $0.text == cue.text && $0.styled == cue.styled }) {
                 let index = current.firstIndex { $0.start > cue.start } ?? current.count
                 current.insert(cue, at: index)
             }
@@ -152,8 +183,11 @@ enum SubtitleParser {
             let endIndex = format.firstIndex(of: "end") ?? 2
             let textIndex = format.firstIndex(of: "text") ?? (fieldCount - 1)
             guard fields.count > textIndex, let start = time(fields[startIndex]), let end = time(fields[endIndex]) else { continue }
-            let clean = cleanASSText(fields[textIndex...].joined(separator: ","))
-            if !clean.isEmpty { cues.append(SubtitleCue(start: start, end: end, text: clean)) }
+            let raw = fields[textIndex...].joined(separator: ",")
+            let clean = cleanASSText(raw)
+            if !clean.isEmpty {
+                cues.append(SubtitleCue(start: start, end: end, text: clean, styled: ASSLine(fields: fields, format: format, text: raw)))
+            }
         }
         return cues.sorted { $0.start < $1.start }
     }
@@ -189,15 +223,20 @@ enum SubtitleParser {
     static func cue(fromMKV frame: MKVFrame, codecID: String, defaultDurationNs: Int64) -> SubtitleCue? {
         let raw = String(decoding: frame.data, as: UTF8.self)
         let text: String
+        var styled: ASSLine?
         switch codecID {
-        case "S_TEXT/ASS", "S_TEXT/SSA", "S_ASS", "S_SSA": text = mkvASSBlockText(raw)
+        case let id where isStyled(id):
+            text = mkvASSBlockText(raw)
+            styled = ASSLine(mkvBlock: raw)
         default: text = stripTags(raw)
         }
         guard !text.isEmpty else { return nil }
         let start = Double(frame.timeNs) / 1e9
         let length = frame.durationNs > 0 ? frame.durationNs : (defaultDurationNs > 0 ? defaultDurationNs : 4_000_000_000)
-        return SubtitleCue(start: start, end: start + Double(length) / 1e9, text: text)
+        return SubtitleCue(start: start, end: start + Double(length) / 1e9, text: text, styled: styled)
     }
+
+    static func isStyled(_ codecID: String) -> Bool { ["S_TEXT/ASS", "S_TEXT/SSA", "S_ASS", "S_SSA"].contains(codecID) }
 
     static let textCodecs: Set<String> = ["S_TEXT/UTF8", "S_TEXT/ASCII", "S_TEXT/ASS", "S_TEXT/SSA", "S_ASS", "S_SSA", "S_TEXT/WEBVTT"]
 }

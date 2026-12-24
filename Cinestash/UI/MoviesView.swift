@@ -45,7 +45,7 @@ struct MoviesView: View {
         let grouped = Dictionary(grouping: movies.oneVersionEach().filter { $0.collectionID != nil }, by: { $0.collectionID! })
         return grouped.compactMap { id, items in
             guard items.count >= 2, let first = items.first else { return nil }
-            return MovieCollection(id: id, name: first.collectionName ?? "Collection",
+            return MovieCollection(id: id, name: first.collectionName ?? String(localized: "Collection"),
                                    posterPath: first.collectionPosterPath ?? first.posterPath,
                                    backdropPath: first.collectionBackdropPath)
         }
@@ -128,11 +128,11 @@ struct MoviesView: View {
             }
             .overlay {
                 if movies.isEmpty {
-                    EmptyStateView(symbol: "film", title: "No movies yet",
-                                   message: "Add a folder with movies to your library from the Sources tab.")
+                    EmptyStateView(symbol: "film", title: String(localized: "No movies yet"),
+                                   message: String(localized: "Add a folder with movies to your library from the Sources tab."))
                 } else if filtered.isEmpty {
-                    EmptyStateView(symbol: "line.3.horizontal.decrease.circle", title: "Nothing matches",
-                                   message: "Try clearing the filters.")
+                    EmptyStateView(symbol: "line.3.horizontal.decrease.circle", title: String(localized: "Nothing matches"),
+                                   message: String(localized: "Try clearing the filters."))
                 }
             }
             .toolbar {
@@ -237,7 +237,7 @@ struct FilterSummary: View {
                 chip(genre) { self.genre = nil }
             }
             if unwatchedOnly {
-                chip("Unwatched") { unwatchedOnly = false }
+                chip(String(localized: "Unwatched")) { unwatchedOnly = false }
             }
             Spacer()
         }
@@ -419,11 +419,11 @@ struct MovieDetailView: View {
                 if !collectionMates.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         if let id = item.collectionID {
-                            NavigationLink(value: MovieCollection(id: id, name: item.collectionName ?? "Collection",
+                            NavigationLink(value: MovieCollection(id: id, name: item.collectionName ?? String(localized: "Collection"),
                                                                   posterPath: item.collectionPosterPath ?? item.posterPath,
                                                                   backdropPath: item.collectionBackdropPath)) {
                                 HStack(spacing: 4) {
-                                    Text(item.collectionName ?? "Collection").font(.title3.bold())
+                                    Text(item.collectionName ?? String(localized: "Collection")).font(.title3.bold())
                                     Image(systemName: "chevron.right").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
                                 }
                             }
@@ -571,7 +571,7 @@ struct CollectionDetailView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(details?.name ?? collection.name).font(.largeTitle.bold())
                 Text(details?.parts.isEmpty == false
-                     ? "You have \(ownedCount) of \(all.count) · \(watchedCount) watched"
+                     ? String(localized: "You have \(ownedCount) of \(all.count) · \(watchedCount) watched")
                      : "\(ownedCount) movies · \(watchedCount) watched")
                     .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                 if ownedCount > 0 {
@@ -597,7 +597,7 @@ struct CollectionDetailView: View {
                     case .missing(let part):
                         Button { missingEntry = Watchlist.entry(part: part) } label: {
                             PosterCard(title: part.title,
-                                       subtitle: "\(index + 1) · " + (part.release_date.map { String($0.prefix(4)) } ?? "") + " · Not in library",
+                                       subtitle: "\(index + 1) · " + (part.release_date.map { String($0.prefix(4)) } ?? "") + String(localized: " · Not in library"),
                                        posterPath: part.poster_path)
                                 .opacity(0.45)
                                 .overlay(alignment: .topTrailing) {

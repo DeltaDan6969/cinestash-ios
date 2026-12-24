@@ -77,6 +77,8 @@ final class StreamQueue<Frame>: @unchecked Sendable {
         }
     }
 
+    func isEmpty(_ kind: Kind) -> Bool { lock.withLock { kind == .video ? video.isEmpty : audio.isEmpty } }
+
     /// No more frames are coming.
     func end() { lock.withLock { ended = true } }
 
@@ -119,4 +121,20 @@ struct BufferLevel {
 
     /// Too little video left to carry on.
     func isRunningDry(now: Double) -> Bool { !videoFinished && bufferedUntil - now < 0.25 }
+}
+
+/// How much work the software video decoder does. Phones decode most formats faster than they
+/// play, but some (4K, 10-bit, high frame rates) can fall behind: then the frames nothing else
+/// depends on are left out, so the picture gets a little less smooth instead of the film stopping.
+enum DecodeEffort: Int32 {
+    case full = 0, skipFrames = 1, skipFramesAndFilter = 2
+
+    /// - ahead: seconds of decoded video ahead of the playhead.
+    /// - limited: decoding is what's holding things up (frames are waiting, and the renderer took the last one at once).
+    func next(ahead: Double, playing: Bool, limited: Bool) -> DecodeEffort {
+        guard playing, limited else { return ahead > 0.7 || !playing ? .full : self }
+        if ahead < 0.6 { return .skipFramesAndFilter }
+        if ahead < 1.2 { return self == .skipFramesAndFilter && ahead < 1 ? self : .skipFrames }
+        return ahead > 2 ? .full : self == .skipFramesAndFilter ? .skipFrames : self
+    }
 }

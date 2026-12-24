@@ -74,7 +74,7 @@ final class TraktService: ObservableObject {
         } catch SourceError.cancelled {
             // closed the sign-in sheet
         } catch {
-            status = "Couldn't connect: \(error.localizedDescription)"
+            status = String(localized: "Couldn't connect: \(error.localizedDescription)")
         }
     }
 
@@ -173,7 +173,7 @@ final class TraktService: ObservableObject {
             let seasons: [Season]?
         }
         guard ProfileStore.isMain else { return }
-        status = "Importing your Trakt history…"
+        status = String(localized: "Importing your Trakt history…")
         do {
             let movies = try JSONDecoder().decode([MovieEntry].self, from: try await request("/sync/watched/movies"))
             let shows = try JSONDecoder().decode([ShowEntry].self, from: try await request("/sync/watched/shows"))
@@ -205,9 +205,9 @@ final class TraktService: ObservableObject {
                 count += 1
             }
             try? context.save()
-            status = count > 0 ? "Marked \(count) items as watched from Trakt." : "Your library matches your Trakt history."
+            status = count > 0 ? String(localized: "Marked \(count) items as watched from Trakt.") : String(localized: "Your library matches your Trakt history.")
         } catch {
-            status = "Couldn't import from Trakt: \(error.localizedDescription)"
+            status = String(localized: "Couldn't import from Trakt: \(error.localizedDescription)")
         }
     }
 }

@@ -7,16 +7,25 @@ options:
 include:
   - path: widget.yml
     enable: ${CINESTASH_WIDGET}
+  - path: tv.yml
+    enable: ${CINESTASH_TV}
+  - path: tests.yml
+    enable: ${CINESTASH_TESTS}
 configFiles:
   Debug: Config/Secrets.xcconfig
   Release: Config/Secrets.xcconfig
+settings:
+  base:
+    # Lists the text in the app, for scripts/check-translations.py.
+    SWIFT_EMIT_LOC_STRINGS: YES
 packages:
-  VLCKitSPM:
-    url: https://github.com/tylerjonesio/vlckit-spm
-    exactVersion: 3.6.0
   GoogleCast:
     url: https://github.com/googlecast/google-cast-ios-sdk
     exactVersion: 4.8.6
+  # LGPL: linked as a separate framework, which the licence needs.
+  AMSMB2:
+    url: https://github.com/amosavian/AMSMB2
+    exactVersion: 4.0.3
 targets:
   Cinestash:
     type: application
@@ -25,9 +34,9 @@ targets:
       - path: Cinestash
       - path: Shared
     dependencies:
-      - package: VLCKitSPM
       - package: GoogleCast
         product: GoogleCastDynamic
+      - package: AMSMB2
     postBuildScripts:
       # TrueHD/DTS decoders for Cinestash Player, built by scripts/build-ffaudio.sh (Codemagic does
       # this). Without them the app still builds and works; those soundtracks use another player.
@@ -69,6 +78,7 @@ targets:
       properties:
         CFBundleDisplayName: Cinestash
         ITSAppUsesNonExemptEncryption: false
+        CFBundleLocalizations: [en, es, fr, de]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

@@ -1,0 +1,17 @@
+# Unit tests. Included only when CINESTASH_TESTS=YES (GitHub's Tests job), so release builds never see them.
+targets:
+  CinestashTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: CinestashTests
+    dependencies:
+      - target: Cinestash
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(CINESTASH_BUNDLE_ID).tests
+  Cinestash:
+    scheme:
+      testTargets: [CinestashTests]
