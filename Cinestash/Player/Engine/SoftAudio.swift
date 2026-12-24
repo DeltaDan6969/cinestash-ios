@@ -321,6 +321,12 @@ final class SoftAudioDecoder: @unchecked Sendable {
             }
             index += 1
         }
+        // Adding the channels together can go past full scale; clipping that is heard as crackling.
+        // Turn the mix down so it rarely does (about -3.5 dB from 5.1), and round off what's left
+        // smoothly instead of cutting it flat.
+        let sum = max(left.reduce(0, +), right.reduce(0, +))
+        let gain: Float = sum > 0 ? min(1, 1.6 / sum) : 1
+        for c in 0 ..< channels { left[c] *= gain; right[c] *= gain }
         var stereo = [Float](repeating: 0, count: out.frames * 2)
         out.pcm.withUnsafeBytes { raw in
             let input = raw.bindMemory(to: Float.self)
@@ -332,12 +338,21 @@ final class SoftAudioDecoder: @unchecked Sendable {
                     l += v * left[c]
                     r += v * right[c]
                 }
-                stereo[frame * 2] = max(-1, min(1, l))
-                stereo[frame * 2 + 1] = max(-1, min(1, r))
+                stereo[frame * 2] = softLimit(l)
+                stereo[frame * 2 + 1] = softLimit(r)
             }
         }
         let pcm = stereo.withUnsafeBufferPointer { Data(buffer: $0) }
         return Output(pcm: pcm, frames: out.frames, channels: 2, sampleRate: out.sampleRate, mask: 0x3)
+    }
+
+    /// Leaves sound up to 0.8 as it is and bends louder peaks smoothly towards 1, so they never clip.
+    @inline(__always) static func softLimit(_ x: Float) -> Float {
+        let a = abs(x)
+        guard a > 0.8 else { return x }
+        let over = (a - 0.8) / 0.2
+        let y = 0.8 + 0.2 * (over / (1 + over))   // approaches 1, never reaches past it
+        return x < 0 ? -y : y
     }
 
     static func channelName(_ channels: Int) -> String {
