@@ -147,6 +147,16 @@ workflows:
             exit 1
           fi
 
+      - name: Check every library is inside the app
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # Stops here, before the upload, if the app would close at launch on a real device.
+          CHECK="$(mktemp -d)"
+          unzip -q build/ios/ipa/*.ipa -d "$CHECK"
+          scripts/check-libraries.sh "$CHECK"/Payload/*.app
+
     artifacts:
       - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
