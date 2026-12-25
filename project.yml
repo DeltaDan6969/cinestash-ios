@@ -37,6 +37,8 @@ targets:
       - package: GoogleCast
         product: GoogleCastDynamic
       - package: AMSMB2
+        # Without this the app has no copy of the library and closes at launch on a real device.
+        embed: true
     postBuildScripts:
       # TrueHD/DTS decoders for Cinestash Player, built by scripts/build-ffaudio.sh (Codemagic does
       # this). Without them the app still builds and works; those soundtracks use another player.

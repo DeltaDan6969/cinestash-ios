@@ -36,6 +36,8 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/dd \
             CODE_SIGNING_ALLOWED=NO
+      - name: Check every library is inside the app
+        run: scripts/check-libraries.sh build/dd/Build/Products/Debug-iphonesimulator/Cinestash.app
       - name: Check translations
         run: |
           scripts/check-translations.py build/dd
@@ -73,6 +75,8 @@ jobs:
         run: |
           xcodebuild build -project Cinestash.xcodeproj -scheme CinestashTV \
             -destination 'generic/platform=tvOS Simulator' -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO
+      - name: Check every library is inside the app
+        run: scripts/check-libraries.sh build/dd/Build/Products/Debug-appletvsimulator/Cinestash.app
       - name: Check translations
         run: scripts/check-translations.py build/dd
       - name: Check it starts
@@ -81,6 +85,8 @@ jobs:
           xcrun simctl boot "$ID" && xcrun simctl bootstatus "$ID" >/dev/null
           APP=$(ls -d build/dd/Build/Products/Debug-appletvsimulator/Cinestash.app)
           BUNDLE=$(defaults read "$PWD/$APP/Info" CFBundleIdentifier)
+          # The app must run from its own copies of libraries, as on a real device.
+          rm -rf build/dd/Build/Products/*/PackageFrameworks
           xcrun simctl install "$ID" "$APP"
           xcrun simctl launch "$ID" "$BUNDLE" -AppleLanguages '(de)'
           sleep 12
