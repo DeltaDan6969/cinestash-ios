@@ -49,7 +49,7 @@ final class DownloadActivityController {
         guard let activity else { return }
         self.activity = nil
         var paused = activity.content.state
-        paused.detail = "Paused · open Cinestash to carry on"
+        paused.detail = String(localized: "Paused · open Cinestash to carry on")
         await activity.end(ActivityContent(state: paused, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(15 * 60)))
     }
 
@@ -65,7 +65,7 @@ final class DownloadActivityController {
         var final = activity.content.state
         final.finished = true
         final.fraction = 1
-        final.detail = "Downloads finished"
+        final.detail = String(localized: "Downloads finished")
         Task { await activity.end(ActivityContent(state: final, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(30))) }
     }
 }

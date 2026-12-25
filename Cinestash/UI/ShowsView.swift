@@ -111,11 +111,11 @@ struct ShowsView: View {
             }
             .overlay {
                 if episodes.isEmpty {
-                    EmptyStateView(symbol: "tv", title: "No TV shows yet",
-                                   message: "Add a folder with episodes (named like Show.S01E01.mkv) to your library.")
+                    EmptyStateView(symbol: "tv", title: String(localized: "No TV shows yet"),
+                                   message: String(localized: "Add a folder with episodes (named like Show.S01E01.mkv) to your library."))
                 } else if shown.isEmpty {
-                    EmptyStateView(symbol: "line.3.horizontal.decrease.circle", title: "Nothing matches",
-                                   message: "Try clearing the filters.")
+                    EmptyStateView(symbol: "line.3.horizontal.decrease.circle", title: String(localized: "Nothing matches"),
+                                   message: String(localized: "Try clearing the filters."))
                 }
             }
             .toolbar {
@@ -161,7 +161,7 @@ struct ShowDetailView: View {
     /// "Next episode: S03E04 · Fri 12 Jan" when TMDB knows one is coming.
     private var nextAiring: String? {
         guard let next = details?.next_episode_to_air, let date = TMDBClient.date(next.air_date) else { return nil }
-        var text = "Next episode"
+        var text = String(localized: "Next episode")
         if let s = next.season_number, let e = next.episode_number { text += String(format: " S%02dE%02d", s, e) }
         let day = Calendar.current.isDateInToday(date) ? "today"
             : Calendar.current.isDateInTomorrow(date) ? "tomorrow"

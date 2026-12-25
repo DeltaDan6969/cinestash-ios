@@ -67,11 +67,11 @@ enum BackgroundRefresh {
             let show = first.showTitle ?? first.title
             let content = UNMutableNotificationContent()
             if sorted.count == 1 {
-                content.title = "New episode of \(show)"
+                content.title = String(localized: "New episode of \(show)")
                 content.body = first.displayTitle
             } else {
                 content.title = "\(sorted.count) new episodes of \(show)"
-                content.body = "\(sorted[0].displayTitle) and more are ready to watch."
+                content.body = String(localized: "\(sorted[0].displayTitle) and more are ready to watch.")
             }
             content.sound = .default
             content.threadIdentifier = first.showGroupKey
@@ -82,7 +82,7 @@ enum BackgroundRefresh {
         let movies = items.filter { $0.kind == .movie }
         if let movie = movies.first {
             let content = UNMutableNotificationContent()
-            content.title = movies.count == 1 ? "New movie added" : "\(movies.count) new movies added"
+            content.title = movies.count == 1 ? String(localized: "New movie added") : String(localized: "\(movies.count) new movies added")
             content.body = movies.count == 1 ? movie.title
                 : movies.prefix(3).map(\.title).joined(separator: ", ") + (movies.count > 3 ? "…" : "")
             content.sound = .default

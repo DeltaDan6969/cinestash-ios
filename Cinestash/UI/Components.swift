@@ -94,11 +94,11 @@ struct PosterCard: View {
     private var accessibilityStatus: String {
         var parts: [String] = []
         if let subtitle { parts.append(subtitle) }
-        if offline { parts.append("Downloaded") }
+        if offline { parts.append(String(localized: "Downloaded")) }
         if watched {
-            parts.append("Watched")
+            parts.append(String(localized: "Watched"))
         } else if let progress, progress > 0 {
-            parts.append("\(Int(progress * 100)) percent watched")
+            parts.append(String(localized: "\(Int(progress * 100)) percent watched"))
         }
         return parts.joined(separator: ", ")
     }
@@ -126,15 +126,6 @@ struct EmptyStateView: View {
         } description: {
             Text(message)
         }
-    }
-}
-
-extension LibraryItem {
-    func playable() -> PlayableItem {
-        PlayableItem(sourceID: sourceID, file: remoteItem,
-                     title: kind == .episode ? (showTitle ?? title) : title,
-                     subtitle: kind == .episode ? displayTitle : year.map(String.init),
-                     artworkPath: posterPath)
     }
 }
 
@@ -181,15 +172,15 @@ struct ArtworkKeyEditor: View {
                 guard let client = TMDBClient() else { throw SourceError.badResponse }
                 try await client.verify()
                 succeeded = true
-                result = "Key works. Fetching posters…"
+                result = String(localized: "Key works. Fetching posters…")
                 scanner.refreshMetadata()
             } catch {
                 tmdbKey = previous
                 succeeded = false
                 if case SourceError.http(let code, _) = error, code == 401 {
-                    result = "TMDB rejected this key. Copy the “API Key” or the “API Read Access Token” from your TMDB API settings."
+                    result = String(localized: "TMDB rejected this key. Copy the “API Key” or the “API Read Access Token” from your TMDB API settings.")
                 } else {
-                    result = "Couldn't reach TMDB: \(error.localizedDescription)"
+                    result = String(localized: "Couldn't reach TMDB: \(error.localizedDescription)")
                 }
             }
         }

@@ -10,6 +10,8 @@ final class EngineFeeder: @unchecked Sendable {
         var level = BufferLevel()
         var error: String?
         var videoFrames = 0
+        /// Times the software decoder had to start leaving frames out.
+        var slowdowns = 0
         var audioFrames = 0
     }
 
@@ -38,6 +40,8 @@ final class EngineFeeder: @unchecked Sendable {
     private var audio: EngineAudio?
     private var synchronizer: AVSampleBufferRenderSynchronizer?
     private var plainHEVC = false
+    /// Set once Apple's decoder has refused the video: FFmpeg decodes it instead.
+    private var softwareVideo: SoftVideoSpec?
     /// Night mode: decoded sound gets its loud parts evened out and dialogue lifted.
     private var nightMode = false
     /// Audio shifted against the picture (positive: sound later), for files that are out of sync.
@@ -73,6 +77,9 @@ final class EngineFeeder: @unchecked Sendable {
 
     /// Play the HDR10 picture of a Dolby Vision stream from now on.
     func usePlainHEVC() { lock.withLock { plainHEVC = true } }
+
+    /// Decode the video with FFmpeg from the next start on.
+    func useSoftwareVideo(_ spec: SoftVideoSpec) { lock.withLock { softwareVideo = spec } }
 
     /// Takes effect from the next start or seek.
     func setNightMode(_ on: Bool) { lock.withLock { nightMode = on } }
@@ -210,6 +217,9 @@ final class EngineFeeder: @unchecked Sendable {
         var pendingShape: (channels: Int, rate: Int, mask: UInt64) = (0, 0, 0)
         var lastAudioBlockNs: Int64 = .min
         var newestVideo: Double
+        var effort = DecodeEffort.full
+        /// The renderer made the last picture wait: decoding is comfortably ahead.
+        var videoWaited = false
         var sentVideo = false
         var sentAudio = false
         var lastPictureFormat: CMVideoFormatDescription?
@@ -243,7 +253,7 @@ final class EngineFeeder: @unchecked Sendable {
         let (videoRenderer, audioRenderer, audio, synchronizer, plain, imageNumber) = lock.withLock {
             (self.videoRenderer, self.audioRenderer, self.audio, self.synchronizer, self.plainHEVC, self.imageTrack)
         }
-        let (night, audioOffsetNs) = lock.withLock { (self.nightMode, self.audioOffsetNs) }
+        let (night, audioOffsetNs, softwareVideo) = lock.withLock { (self.nightMode, self.audioOffsetNs, self.softwareVideo) }
         guard let videoRenderer, let audioRenderer, let synchronizer else { return }
         let video = setup.video
         var wanted: Set<UInt64> = [video.trackNumber]
@@ -260,7 +270,7 @@ final class EngineFeeder: @unchecked Sendable {
         }
 
         var softVideo: SoftVideoDecoder?
-        if let spec = video.soft {
+        if let spec = softwareVideo ?? video.soft {
             softVideo = SoftVideoDecoder(spec: spec, width: video.width, height: video.height, frameDurationNs: video.frameDurationNs)
             guard let softVideo else {
                 lock.withLock { current.error = "Couldn't start the \(spec.label) decoder" }
@@ -495,6 +505,7 @@ final class EngineFeeder: @unchecked Sendable {
         guard !frame.data.isEmpty else { return true }
         let video = setup.video
         if let soft = p.softVideo {
+            adjustEffort(soft, p)
             let pictures = soft.decode(frame.data, ptsNs: frame.ptsKnown ? frame.timeNs : nil, dtsNs: frame.dtsNs,
                                        keyframe: frame.keyframe)
             for picture in pictures {
@@ -515,6 +526,19 @@ final class EngineFeeder: @unchecked Sendable {
         }
         noteVideo(until: pts + Double(video.frameDurationNs) / 1e9, p)
         return true
+    }
+
+    /// Leaves out frames while software decoding can't keep up, and goes back to all of them once it can.
+    private func adjustEffort(_ soft: SoftVideoDecoder, _ p: Pass) {
+        let next = p.effort.next(ahead: p.newestVideo - clock(p), playing: p.synchronizer.rate > 0,
+                                 limited: !p.videoWaited && !p.queue.isEmpty(.video))
+        guard next != p.effort else { return }
+        if p.effort == .full {
+            update(p.gen) { $0.slowdowns += 1 }
+            log.add("Decoding can't keep up: leaving out some frames")
+        }
+        p.effort = next
+        soft.set(next)
     }
 
     private func noteVideo(until end: Double, _ p: Pass) {
@@ -662,6 +686,7 @@ final class EngineFeeder: @unchecked Sendable {
             guard isCurrent(p.gen) else { return false }
             let isReady = kind == .video ? p.videoRenderer.isReadyForMoreMediaData : p.audioRenderer.isReadyForMoreMediaData
             if isReady && pts - clock(p) < Self.queueAhead {
+                if kind == .video { p.videoWaited = waited }
                 if waited { update(p.gen) { $0[keyPath: full] = false } }
                 return true
             }

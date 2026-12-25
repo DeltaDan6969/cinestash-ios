@@ -51,12 +51,8 @@ enum AppConfig {
 
 enum SettingsKeys {
     static let tmdbKey = "tmdbKey"
-    static let enginePreference = "enginePreference"
-    static let appleRemux = "appleRemux"
     /// Turn the screen up to full brightness while HDR or Dolby Vision video plays.
     static let hdrFullBrightness = "hdrFullBrightness"
-    /// Play MKV files with Cinestash's own engine (hardware decoding, Dolby Vision, Atmos).
-    static let cinestashPlayer = "cinestashPlayer"
     /// Show the Cinestash Player's loading details and log over the picture.
     static let playerDebugInfo = "showPlaybackDetails"
     /// Night mode: evens out loud and quiet parts and lifts dialogue.
@@ -66,6 +62,8 @@ enum SettingsKeys {
     static let openSubtitlesUser = "openSubtitlesUser"
     static let subtitleLanguages = "subtitleLanguages"
     static let subtitleScale = "subtitleScale"
+    /// Draw styled (ASS) subtitles the way the file says, not in the user's subtitle style.
+    static let styledSubtitles = "styledSubtitles"
     static let autoPlayNext = "autoPlayNext"
     static let skipIntroSeconds = "skipIntroSeconds"
     static let iCloudSync = "iCloudSync"

@@ -1,0 +1,171 @@
+# Codemagic CI/CD for Cinestash (iOS)
+# Keys checked against docs.codemagic.io on 2026-12-16.
+# Secrets live only in Codemagic's encrypted settings, never in this file.
+
+workflows:
+  ios-release:
+    name: iOS release (TestFlight)
+    instance_type: mac_mini_m2
+    max_build_duration: 60   # VLCKit SPM resolve downloads ~750 MB
+
+    integrations:
+      app_store_connect: Rotalight App Store   # Existing team App Store Connect API key (Team settings > Team integrations > Developer Portal)
+
+    environment:
+      xcode: latest
+      ios_signing:
+        # App Store profiles for the app and its widget extension, by their Codemagic reference names
+        # (Team settings > codemagic.yaml settings > Code signing identities).
+        provisioning_profiles:
+          - cinestash_app_store          # com.cinestash.app (iCloud key-value + App Group)
+          - cinestash_widget_app_store   # com.cinestash.app.widget (App Group)
+        certificates:
+          - rotalight_distribution
+      vars:
+        # Not secret: identifiers only.
+        CINESTASH_BUNDLE_ID: com.cinestash.app
+        CINESTASH_TEAM_ID: JJPEBM5C3C
+        CINESTASH_APP_GROUP: group.com.cinestash.app
+        CINESTASH_ENTITLEMENTS: Cinestash/Cinestash.entitlements
+        CINESTASH_WIDGET: "YES"   # read by XcodeGen to include widget.yml
+        APP_STORE_APPLE_ID: 6848381529
+        XCODE_PROJECT: Cinestash.xcodeproj
+        XCODE_SCHEME: Cinestash
+      groups:
+        # GOOGLE_CLIENT_ID, DROPBOX_APP_KEY, MICROSOFT_CLIENT_ID, BOX_CLIENT_ID, BOX_CLIENT_SECRET,
+        # TMDB_API_KEY, OPENSUBTITLES_API_KEY, TRAKT_CLIENT_ID, TRAKT_CLIENT_SECRET, CINESTASH_PRIVACY_URL,
+        # OMDB_API_KEY (optional: IMDb / Rotten Tomatoes / Metacritic scores)
+        - cinestash_secrets
+
+    # No `triggering` section: builds start manually only ("Start new build").
+    # To also build on tags like v1.2.0, uncomment and create the webhook in Codemagic:
+    # triggering:
+    #   events:
+    #     - tag
+    #   tag_patterns:
+    #     - pattern: 'v*'
+    #       include: true
+
+    scripts:
+      - name: Write Config/Secrets.xcconfig from environment
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # xcconfig treats "//" as a comment start, so refuse values containing it.
+          # Same names as Config/Secrets.example.xcconfig. Only bundle ID and team ID are required.
+          # CINESTASH_PRIVACY_URL must be written as https:/$()/example.com/... for the same reason.
+          VARS=(CINESTASH_BUNDLE_ID CINESTASH_TEAM_ID GOOGLE_CLIENT_ID DROPBOX_APP_KEY
+                MICROSOFT_CLIENT_ID BOX_CLIENT_ID BOX_CLIENT_SECRET TMDB_API_KEY OMDB_API_KEY
+                OPENSUBTITLES_API_KEY TRAKT_CLIENT_ID TRAKT_CLIENT_SECRET
+                CINESTASH_APP_GROUP CINESTASH_ENTITLEMENTS CINESTASH_PRIVACY_URL)
+          for v in "${VARS[@]}"; do
+            case "${!v:-}" in
+              *//*) echo "ERROR: $v contains '//' which xcconfig would treat as a comment"; exit 1 ;;
+            esac
+          done
+          : "${CINESTASH_BUNDLE_ID:?CINESTASH_BUNDLE_ID is required}"
+          : "${CINESTASH_TEAM_ID:?CINESTASH_TEAM_ID is required}"
+          mkdir -p Config
+          for v in "${VARS[@]}"; do
+            echo "$v = ${!v:-}"
+          done > Config/Secrets.xcconfig
+          # Names only, so the log shows which settings are filled in without printing values.
+          for v in "${VARS[@]}"; do [ -n "${!v:-}" ] && echo "  set:   $v" || echo "  empty: $v"; done
+          echo "Wrote Config/Secrets.xcconfig (values not printed)"
+
+      - name: Install XcodeGen
+        script: brew install xcodegen
+
+      - name: Set build number (latest TestFlight / App Store build + 1)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # TestFlight-only builds are invisible to get-latest-app-store-build-number,
+          # so check both and use the higher. A lookup that finds nothing counts as 0,
+          # but its output stays in the log so a real API error is visible.
+          latest() {
+            local out
+            if out=$(app-store-connect "$1" "$APP_STORE_APPLE_ID" 2>&1); then
+              out=$(echo "$out" | tail -n 1 | tr -d '[:space:]')
+              [[ "$out" =~ ^[0-9]+$ ]] && { echo "$out"; return; }
+            fi
+            echo "  $1 returned no build number: $out" >&2
+            echo 0
+          }
+          TESTFLIGHT=$(latest get-latest-testflight-build-number)
+          APP_STORE=$(latest get-latest-app-store-build-number)
+          echo "Latest TestFlight build: $TESTFLIGHT, latest App Store build: $APP_STORE"
+          LATEST_BUILD_NUMBER=$(( TESTFLIGHT > APP_STORE ? TESTFLIGHT : APP_STORE ))
+          NEW_BUILD_NUMBER=$((LATEST_BUILD_NUMBER + 1))
+          # project.yml pins CURRENT_PROJECT_VERSION ("1") and Info.plist reads CFBundleVersion from it.
+          # project.yml has no VERSIONING_SYSTEM, so agvtool can't be used; rewrite the value in the
+          # CI checkout only (not committed) before XcodeGen generates the project.
+          # widget.yml (the widget extension) gets the same number: App Store Connect requires an
+          # extension's CFBundleVersion to match its app's.
+          grep -q 'CURRENT_PROJECT_VERSION:' project.yml || { echo "CURRENT_PROJECT_VERSION not found in project.yml"; exit 1; }
+          for f in project.yml widget.yml; do
+            [ -f "$f" ] || continue
+            sed -i '' -E "s/(CURRENT_PROJECT_VERSION:[[:space:]]*)\"?[0-9]+\"?/\1\"${NEW_BUILD_NUMBER}\"/" "$f"
+            grep -H 'CURRENT_PROJECT_VERSION:' "$f"
+          done
+          echo "Build number set to $NEW_BUILD_NUMBER"
+
+      - name: Build TrueHD and DTS decoders (FFAudio.framework)
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # FFmpeg's audio decoders only (LGPL); a few minutes. If this fails the app still builds,
+          # just without TrueHD/DTS in Cinestash Player, so don't stop the build over it.
+          scripts/build-ffaudio.sh || echo "WARNING: FFAudio.framework not built; TrueHD/DTS disabled in this build"
+
+      - name: Generate Xcode project
+        script: |
+          cd "$CM_BUILD_DIR"
+          echo "CINESTASH_WIDGET=$CINESTASH_WIDGET"
+          xcodegen generate
+
+      - name: Resolve Swift packages
+        script: |
+          cd "$CM_BUILD_DIR"
+          xcodebuild -resolvePackageDependencies -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME"
+
+      - name: Set up code signing settings on Xcode project
+        script: xcode-project use-profiles
+
+      - name: Build signed .ipa
+        script: |
+          cd "$CM_BUILD_DIR"
+          if ! xcode-project build-ipa \
+            --project "$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME"; then
+            # The summary above hides the compiler's messages: print them from the full log.
+            echo "===== Compiler errors ====="
+            grep -h -B2 -A6 -E "error:|Stack dump|Assertion failed|Please submit a bug report" /tmp/xcodebuild_logs/*.log | head -300
+            exit 1
+          fi
+
+      - name: Check every library is inside the app
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # Stops here, before the upload, if the app would close at launch on a real device.
+          CHECK="$(mktemp -d)"
+          unzip -q build/ios/ipa/*.ipa -d "$CHECK"
+          scripts/check-libraries.sh "$CHECK"/Payload/*.app
+
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+
+    publishing:
+      app_store_connect:
+        auth: integration
+        # Upload only: the build reaches internal TestFlight testers as soon as Apple has
+        # processed it. Set to true to also send it for external beta review, which needs the
+        # Test Information (feedback email, contact details) filled in on App Store Connect.
+        submit_to_testflight: false

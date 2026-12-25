@@ -12,18 +12,18 @@ final class HomeLayout: ObservableObject {
 
     /// The built-in rows, in their default order.
     static let builtIn: [(id: String, title: String)] = [
-        ("favourites", "Favourites"),
-        ("continue", "Continue Watching"),
-        ("upNext", "Up Next"),
-        ("recent", "Recently Watched"),
-        ("watchlist", "Watchlist"),
-        ("because", "Because You Watched…"),
-        ("newMovies", "New Movies"),
-        ("newShows", "New TV Shows"),
-        ("premium", "Unwatched in 4K & HDR"),
-        ("short", "Short on Time"),
-        ("topRated", "Top Rated in Your Library"),
-        ("downloaded", "Downloaded"),
+        ("favourites", String(localized: "Favourites")),
+        ("continue", String(localized: "Continue Watching")),
+        ("upNext", String(localized: "Up Next")),
+        ("recent", String(localized: "Recently Watched")),
+        ("watchlist", String(localized: "Watchlist")),
+        ("because", String(localized: "Because You Watched…")),
+        ("newMovies", String(localized: "New Movies")),
+        ("newShows", String(localized: "New TV Shows")),
+        ("premium", String(localized: "Unwatched in 4K & HDR")),
+        ("short", String(localized: "Short on Time")),
+        ("topRated", String(localized: "Top Rated in Your Library")),
+        ("downloaded", String(localized: "Downloaded")),
     ]
 
     @Published private(set) var rows: [Row] = []

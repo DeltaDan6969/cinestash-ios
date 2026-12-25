@@ -1,0 +1,25 @@
+name: Decoders
+
+# Only when the FFmpeg parts change: they take a few minutes to build.
+on:
+  push:
+    paths: [scripts/build-ffaudio.sh, "Vendor/FFAudio/**", .github/workflows/decoders.yml]
+
+jobs:
+  build:
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        tv: ["0", "1"]
+    name: ${{ matrix.tv == '1' && 'Apple TV' || 'iPhone' }}
+    env:
+      FFAUDIO_TV: ${{ matrix.tv }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/build-ffaudio.sh
+      - name: Check platform
+        run: |
+          FW=$(ls -d Vendor/FFAudio.framework Vendor/FFAudio-tvOS/FFAudio.framework 2>/dev/null | head -1)
+          xcrun vtool -show-build "$FW/FFAudio"
+          xcrun vtool -show-build "$FW/FFAudio" | grep -q "platform $([ "$FFAUDIO_TV" = 1 ] && echo TVOS || echo IOS)"

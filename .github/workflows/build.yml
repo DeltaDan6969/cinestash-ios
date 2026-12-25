@@ -5,6 +5,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A newer push replaces the run in progress: Mac minutes aren't free.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-26
@@ -29,4 +34,63 @@ jobs:
             -project Cinestash.xcodeproj \
             -scheme Cinestash \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/dd \
             CODE_SIGNING_ALLOWED=NO
+      - name: Check every library is inside the app
+        run: scripts/check-libraries.sh build/dd/Build/Products/Debug-iphonesimulator/Cinestash.app
+      - name: Check translations
+        run: |
+          scripts/check-translations.py build/dd
+          ls -d build/dd/Build/Products/*/Cinestash.app/*.lproj
+
+  tests:
+    runs-on: macos-26
+    env:
+      CINESTASH_TESTS: "YES"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig
+          xcodegen generate
+      - name: Run tests on an iPhone simulator
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone[^(]*\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')
+          xcodebuild test -project Cinestash.xcodeproj -scheme Cinestash \
+            -destination "platform=iOS Simulator,id=$DEVICE" CODE_SIGNING_ALLOWED=NO
+
+  apple-tv:
+    runs-on: macos-26
+    env:
+      CINESTASH_TV: "YES"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          cp Config/Secrets.example.xcconfig Config/Secrets.xcconfig
+          xcodegen generate
+      - name: Build for Apple TV Simulator
+        run: |
+          xcodebuild build -project Cinestash.xcodeproj -scheme CinestashTV \
+            -destination 'generic/platform=tvOS Simulator' -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO
+      - name: Check every library is inside the app
+        run: scripts/check-libraries.sh build/dd/Build/Products/Debug-appletvsimulator/Cinestash.app
+      - name: Check translations
+        run: scripts/check-translations.py build/dd
+      - name: Check it starts
+        run: |
+          ID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("tvOS")) | .value[]][0].udid')
+          xcrun simctl boot "$ID" && xcrun simctl bootstatus "$ID" >/dev/null
+          APP=$(ls -d build/dd/Build/Products/Debug-appletvsimulator/Cinestash.app)
+          BUNDLE=$(defaults read "$PWD/$APP/Info" CFBundleIdentifier)
+          # The app must run from its own copies of libraries, as on a real device.
+          rm -rf build/dd/Build/Products/*/PackageFrameworks
+          xcrun simctl install "$ID" "$APP"
+          xcrun simctl launch "$ID" "$BUNDLE" -AppleLanguages '(de)'
+          sleep 12
+          xcrun simctl io "$ID" screenshot tv.png
+          xcrun simctl spawn "$ID" launchctl list | grep -F "$BUNDLE"
+          sips -s format jpeg -s formatOptions 50 -Z 960 tv.png --out tv.jpg >/dev/null
+          echo "SHOT $(base64 -i tv.jpg)"

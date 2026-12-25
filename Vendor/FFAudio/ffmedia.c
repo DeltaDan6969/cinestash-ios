@@ -471,6 +471,15 @@ FFM_EXPORT int ffv_copy(void *handle, uint8_t *y, int yStride, uint8_t *uv, int 
     return 0;
 }
 
+/// Cuts the decoding work when it can't keep up. 0: everything. 1: leave out frames no other frame
+/// needs. 2: also skip the smoothing filter (a little blockier, much faster).
+FFM_EXPORT void ffv_effort(void *handle, int level) {
+    FFV *v = handle;
+    if (!v) return;
+    v->ctx->skip_frame = level >= 1 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+    v->ctx->skip_loop_filter = level >= 2 ? AVDISCARD_ALL : level >= 1 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+}
+
 FFM_EXPORT int ffv_is_hardware(void *handle) { FFV *v = handle; return v ? v->hardware : 0; }
 
 FFM_EXPORT void ffv_flush(void *handle) {
