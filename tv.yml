@@ -29,6 +29,8 @@ targets:
       - path: Cinestash/Player/Subtitles.swift
     dependencies:
       - package: AMSMB2
+        # Without this the app has no copy of the library and closes at launch on a real device.
+        embed: true
     postBuildScripts:
       # Built by FFAUDIO_TV=1 scripts/build-ffaudio.sh. Without it only Apple's formats play.
       - name: Embed FFmpeg decoders
