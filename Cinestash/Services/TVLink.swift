@@ -39,7 +39,9 @@ struct TVLink: Identifiable, Equatable {
     }
 
     /// Accounts the TV can use (folders on this iPhone can't be reached from the TV).
-    static func canSend(_ kind: SourceKind) -> Bool { kind != .files }
+    static func canSend(_ kind: SourceKind) -> Bool {
+        [SourceKind.googleDrive, .dropbox, .oneDrive, .box, .mega, .webDAV, .s3].contains(kind)
+    }
 
     /// Builds what the TV needs for one account. Box hands out single-use refresh tokens, so the
     /// TV gets its own sign-in rather than a copy of this iPhone's.
@@ -89,6 +91,8 @@ struct TVLink: Identifiable, Equatable {
                          "secretKey": Keychain.get(String.self, for: "s3.\(id)") ?? ""]
         case .files:
             throw SourceError.notConfigured("Folders on this iPhone can't be sent to the TV.")
+        default:
+            throw SourceError.notConfigured("This kind of source can't be sent to the TV yet.")
         }
         return out
     }
