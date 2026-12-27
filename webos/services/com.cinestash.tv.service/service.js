@@ -16,6 +16,7 @@ var crypto = require('crypto');
 var os = require('os');
 var stream = require('stream');
 var clouds = require('./clouds');
+var mkv = require('./mkv');
 
 var SERVICE_ID = 'com.cinestash.tv.service';
 var PORT = 9310;
@@ -281,6 +282,8 @@ function proxyURL(target, headers, path, req, res) {
     out['content-type'] = mimeTypes[ext] || up.headers['content-type'] || 'application/octet-stream';
     if (!out['accept-ranges'] && up.statusCode === 206) out['accept-ranges'] = 'bytes';
     res.writeHead(up.statusCode, out);
+    var tap = subtitleTap(req);
+    if (tap) up.on('data', function (c) { try { tap.write(c); } catch (e) {} });
     up.pipe(res);
   });
   req.on('close', function () { if (upstream && upstream.abort) upstream.abort(); });
@@ -323,9 +326,106 @@ function proxyMega(info, path, req, res) {
         done(null, chunk.length ? chunk : undefined);
       }
     });
+    var tap = subtitleTap(req);
+    if (tap) dropper.on('data', function (c) { try { tap.write(c); } catch (e) {} });
     up.pipe(clouds.megaDecipher(info.mega, aligned)).pipe(dropper).pipe(res);
   });
   req.on('close', function () { if (upstream && upstream.abort) upstream.abort(); });
+}
+
+// MARK: - Reading part of a file (for subtitles inside MKVs)
+
+var targets = {};   // source|path -> { target, at }: cloud download links, reused for 5 minutes
+
+function fileTarget(src, path, cb) {
+  if (src.type === 'webdav') return cb(null, { url: joinURL(src.url, path), headers: davHeaders(src) });
+  if (src.type === 's3') return cb(null, { url: s3Link(src, path), headers: {} });
+  var k = src.id + '|' + path, t = targets[k];
+  if (t && Date.now() - t.at < 5 * 60 * 1000) return cb(null, t.target);
+  clouds.playback(src, path, function (err, info) {
+    if (err) return cb(err);
+    var target = info.mega ? { mega: info } : { url: info.redirect || info.url, headers: info.redirect ? {} : (info.headers || {}) };
+    targets[k] = { target: target, at: Date.now() };
+    cb(null, target);
+  });
+}
+
+/// Fetches length bytes from start. cb(err, buffer); the buffer is shorter at the end of the file.
+function readRange(src, path, start, length, cb) {
+  fileTarget(src, path, function (err, t) {
+    if (err) return cb(err);
+    var end = start + length - 1, aligned = start, url, headers = {};
+    if (t.mega) {
+      if (start >= t.mega.size) return cb(null, Buffer.alloc(0));
+      end = Math.min(end, t.mega.size - 1);
+      aligned = start - start % 16;
+      url = t.mega.link + '/' + aligned + '-' + end;
+    } else {
+      url = t.url;
+      Object.keys(t.headers || {}).forEach(function (h) { headers[h] = t.headers[h]; });
+      headers.Range = 'bytes=' + start + '-' + end;
+    }
+    var finished = false;
+    function done(e, b) { if (!finished) { finished = true; cb(e, b); } }
+    var upstream = request('GET', url, headers, null, function (e, res) {
+      if (e) return done(e.message || String(e));
+      if (res.statusCode === 416) { res.resume(); return done(null, Buffer.alloc(0)); }
+      if (res.statusCode >= 400) { res.resume(); delete targets[src.id + '|' + path]; return done('Storage answered ' + res.statusCode); }
+      // A server that ignores Range sends the whole file: only accept that near the start.
+      var skip = !t.mega && res.statusCode === 200 ? start : 0;
+      if (skip > 8 * 1048576) { res.resume(); if (upstream && upstream.abort) upstream.abort(); return done('This storage can\'t send part of a file.'); }
+      var body = t.mega ? res.pipe(clouds.megaDecipher(t.mega.mega, aligned)) : res;
+      var chunks = [], got = 0, want = skip + (start - aligned) + length;
+      body.on('data', function (c) {
+        chunks.push(c); got += c.length;
+        if (got >= want) { if (upstream && upstream.abort) upstream.abort(); finish(); }
+      });
+      body.on('end', finish);
+      body.on('error', function () { finish(); });
+      function finish() {
+        var all = Buffer.concat(chunks);
+        done(null, all.slice(skip + (start - aligned), skip + (start - aligned) + length));
+      }
+    });
+  });
+}
+
+// MARK: - Subtitles inside MKV files
+
+var subFiles = {};   // source|path -> { info, error, waiting, lines: { track: { key: line } }, cache, used }
+
+function subFile(src, path, cb) {
+  var k = src.id + '|' + path, f = subFiles[k];
+  if (f && (f.info || f.error)) { f.used = Date.now(); return cb(f.error, f); }
+  if (f) return f.waiting.push(cb);
+  // Keep a handful of files.
+  var keys = Object.keys(subFiles);
+  if (keys.length > 6) {
+    keys.sort(function (a, b) { return (subFiles[a].used || 0) - (subFiles[b].used || 0); });
+    delete subFiles[keys[0]];
+  }
+  f = subFiles[k] = { waiting: [cb], lines: {}, cache: {}, used: Date.now() };
+  mkv.open(function (start, length, done) { readRange(src, path, start, length, done); }, function (err, info) {
+    f.error = err || null;
+    f.info = info || null;
+    if (err) setTimeout(function () { if (subFiles[k] === f) delete subFiles[k]; }, 60000);
+    f.waiting.splice(0).forEach(function (w) { w(f.error, f); });
+  });
+}
+
+function addLine(f, line) {
+  var t = f.lines[line.track] = f.lines[line.track] || {};
+  t[line.s + '|' + line.text] = { s: line.s, e: line.e, text: line.text };
+}
+
+/// For the player's video requests: a tap that collects subtitle lines from MKVs whose track list
+/// is already known (the app asks for it as soon as a video opens).
+function subtitleTap(req) {
+  var u = urlLib.parse(req.url, true);
+  if (!/\.mkv$/i.test(u.query.path || '')) return null;
+  var f = subFiles[u.query.source + '|' + u.query.path];
+  if (!f || !f.info || !f.info.tracks.length) return null;
+  return new mkv.Tap(f.info, function (line) { addLine(f, line); });
 }
 
 // MARK: - Receiving accounts from the iPhone app
@@ -334,7 +434,82 @@ function proxyMega(info, path, req, res) {
 // QR code on screen holds its address and a one-off key; the iPhone encrypts the accounts with
 // that key (AES-256-GCM), so nobody else on the Wi-Fi can read or fake them.
 
-var pair = null;   // { id, key, server, received, timer }
+var pair = null;   // { id, key, received, timer }
+var lan = null;    // the home-network server: pairing while the page is open, then linked iPhones
+var links = [];    // [{ id, key (Buffer), name }] from the app; a linked iPhone can use the remote and swap progress
+var events = [];   // for the app: { type: 'key' | 'text' | 'progress' | 'link', ... }
+var waiting = [];  // /events requests waiting for something to happen
+var snapshot = { items: {} };   // the TV's watch progress, kept up to date by the app
+var seenNonces = [];
+
+function pushEvent(e) {
+  events.push(e);
+  if (events.length > 200) events.splice(0, events.length - 200);
+  waiting.splice(0).forEach(function (w) { clearTimeout(w.timer); sendJSON(w.res, 200, { events: events.splice(0) }); });
+}
+
+function seal(key, obj) {
+  var iv = crypto.randomBytes(12);
+  var c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  var body = Buffer.concat([c.update(Buffer.from(JSON.stringify(obj), 'utf8')), c.final()]);
+  return Buffer.concat([iv, body, c.getAuthTag()]).toString('base64');
+}
+function open(key, text) {
+  var box = text && Buffer.from(String(text), 'base64');
+  if (!box || box.length <= 28) return null;
+  try {
+    var d = crypto.createDecipheriv('aes-256-gcm', key, box.slice(0, 12));
+    d.setAuthTag(box.slice(box.length - 16));
+    return { nonce: box.slice(0, 12).toString('hex'),
+             value: JSON.parse(Buffer.concat([d.update(box.slice(12, box.length - 16)), d.final()]).toString('utf8')) };
+  } catch (e) { return null; }
+}
+function readBody(req, cb) {
+  var chunks = [], total = 0;
+  req.on('data', function (c) { total += c.length; if (total < 2e6) chunks.push(c); });
+  req.on('end', function () {
+    try { cb(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { cb(null); }
+  });
+}
+
+/// A message from a linked iPhone: a remote button, typed text, or its watch progress.
+function linkHandle(id, req, res) {
+  var link = links.filter(function (l) { return l.id === id; })[0];
+  if (!link || req.method !== 'POST') { res.writeHead(404); return res.end(); }
+  readBody(req, function (body) {
+    var got = open(link.key, body && body.box);
+    var msg = got && got.value;
+    // Stale or replayed messages are ignored.
+    if (!msg || Math.abs(Date.now() - (msg.t || 0)) > 5 * 60 * 1000 || seenNonces.indexOf(got.nonce) >= 0) {
+      return sendJSON(res, 400, { error: 'This iPhone needs linking again.' });
+    }
+    seenNonces.push(got.nonce);
+    if (seenNonces.length > 500) seenNonces.splice(0, 250);
+    var reply = { ok: true };
+    if (msg.type === 'hello') reply.name = 'Cinestash on the TV';
+    else if (msg.type === 'key' && typeof msg.key === 'string') pushEvent({ type: 'key', key: msg.key.slice(0, 20) });
+    else if (msg.type === 'text' && typeof msg.text === 'string') pushEvent({ type: 'text', text: msg.text.slice(0, 200) });
+    else if (msg.type === 'progress' && msg.items && typeof msg.items === 'object') {
+      pushEvent({ type: 'progress', items: msg.items });
+      reply.items = snapshot.items;
+    }
+    sendJSON(res, 200, { box: seal(link.key, reply) });
+  });
+}
+
+function lanHandle(req, res) {
+  var path = req.url.split('?')[0];
+  var m = /^\/link\/([\w-]+)$/.exec(path);
+  if (m) return linkHandle(m[1], req, res);
+  return pairHandle(req, res);
+}
+
+function ensureLan(cb) {
+  if (lan) return cb(null);
+  var server = http.createServer(lanHandle);
+  server.on('error', function (e) { if (lan === server) lan = null; cb(e.message); });
+  server.listen(PAIR_PORT, '0.0.0.0', function () { lan = server; cb(null); });
+}
 
 function lanAddresses() {
   var out = [];
@@ -373,43 +548,39 @@ function fromPhone(a) {
 function pairHandle(req, res) {
   var m = /^\/pair\/([\w-]+)$/.exec(req.url.split('?')[0]);
   if (!pair || req.method !== 'POST' || !m || m[1] !== pair.id) { res.writeHead(404); return res.end(); }
-  var chunks = [], total = 0;
-  req.on('data', function (c) { total += c.length; if (total < 2e6) chunks.push(c); });
-  req.on('end', function () {
+  readBody(req, function (body) {
     if (!pair) { res.writeHead(410); return res.end(); }
-    var body;
-    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (e) { body = null; }
-    var box = body && body.box && Buffer.from(String(body.box), 'base64');
-    var payload = null;
-    if (box && box.length > 28) {
-      try {
-        var d = crypto.createDecipheriv('aes-256-gcm', pair.key, box.slice(0, 12));
-        d.setAuthTag(box.slice(box.length - 16));
-        payload = JSON.parse(Buffer.concat([d.update(box.slice(12, box.length - 16)), d.final()]).toString('utf8'));
-      } catch (e) { payload = null; }
-    }
+    var got = open(pair.key, body && body.box);
+    var payload = got && got.value;
     if (!payload || !Array.isArray(payload.accounts)) return sendJSON(res, 400, { error: 'This code has changed. Scan the code on the TV again.' });
     var added = payload.accounts.map(fromPhone).filter(Boolean);
     pair.received = pair.received.concat(added);
-    sendJSON(res, 200, { ok: true, added: added.length });
+    var reply = { ok: true, added: added.length };
+    // "Keep this iPhone linked": a lasting key for the remote and shared progress, sent back
+    // encrypted with the code's key so only that iPhone can read it.
+    if (payload.link) {
+      var l = { id: crypto.randomBytes(8).toString('hex'), key: crypto.randomBytes(32),
+                name: String(payload.link.name || 'iPhone').slice(0, 60) };
+      links.push(l);
+      pushEvent({ type: 'link', link: { id: l.id, key: l.key.toString('base64'), name: l.name, at: Date.now() } });
+      reply.link = seal(pair.key, { id: l.id, key: l.key.toString('base64') });
+    }
+    sendJSON(res, 200, reply);
   });
 }
 
 function pairStop() {
   if (!pair) return;
   clearTimeout(pair.timer);
-  try { pair.server.close(); } catch (e) {}
   pair = null;
 }
 
 function pairStart(cb) {
   if (pair) return cb(null);
-  var p = { id: crypto.randomBytes(6).toString('hex'), key: crypto.randomBytes(32), received: [] };
-  p.server = http.createServer(pairHandle);
-  p.server.on('error', function (e) { if (pair === p) pair = null; cb(e.message); });
-  p.server.listen(PAIR_PORT, '0.0.0.0', function () {
-    pair = p;
-    p.timer = setTimeout(pairStop, 20 * 60 * 1000);
+  ensureLan(function (err) {
+    if (err) return cb(err);
+    pair = { id: crypto.randomBytes(6).toString('hex'), key: crypto.randomBytes(32), received: [] };
+    pair.timer = setTimeout(pairStop, 20 * 60 * 1000);
     cb(null);
   });
 }
@@ -445,6 +616,30 @@ function handle(req, res) {
 
   // New tokens (and MEGA sessions) for the app to save.
   if (u.pathname === '/updates') return sendJSON(res, 200, { updates: clouds.takeUpdates() });
+  // Linked iPhones, from the app's storage. Listening starts once there is at least one.
+  if (u.pathname === '/links' && req.method === 'POST') {
+    return readBody(req, function (body) {
+      links = ((body && body.links) || []).filter(function (l) { return l && l.id && l.key; })
+        .map(function (l) { return { id: String(l.id), key: Buffer.from(String(l.key), 'base64'), name: l.name || '' }; })
+        .filter(function (l) { return l.key.length === 32; });
+      if (!links.length) return sendJSON(res, 200, { ok: true, listening: !!lan });
+      ensureLan(function (err) { sendJSON(res, 200, { ok: !err, listening: !!lan, error: err || undefined }); });
+    });
+  }
+  if (u.pathname === '/progress' && req.method === 'POST') {
+    return readBody(req, function (body) {
+      if (body && body.items && typeof body.items === 'object') snapshot = { items: body.items };
+      sendJSON(res, 200, { ok: true });
+    });
+  }
+  if (u.pathname === '/events') {
+    if (events.length) return sendJSON(res, 200, { events: events.splice(0) });
+    var w = { res: res };
+    w.timer = setTimeout(function () { waiting = waiting.filter(function (x) { return x !== w; }); sendJSON(res, 200, { events: [] }); }, 25000);
+    waiting.push(w);
+    req.on('close', function () { clearTimeout(w.timer); waiting = waiting.filter(function (x) { return x !== w; }); });
+    return;
+  }
 
   if (u.pathname === '/mega/login' && req.method === 'POST') {
     return readJSON(req, function (body) {
@@ -483,6 +678,30 @@ function handle(req, res) {
     return fn(src, u.query.path || '/', function (err, items) {
       if (err) return sendJSON(res, 502, { error: err });
       sendJSON(res, 200, { items: items });
+    });
+  }
+
+  if (u.pathname === '/subs/tracks' || u.pathname === '/subs/lines') {
+    var ss = sources[u.query.source];
+    if (!ss) return sendJSON(res, 404, { error: 'Unknown source' });
+    var sp = u.query.path || '/';
+    if (!/\.mkv$/i.test(sp)) return sendJSON(res, 200, { tracks: [], lines: [] });
+    return subFile(ss, sp, function (err, f) {
+      if (err) return sendJSON(res, 200, { tracks: [], lines: [], error: err });
+      if (u.pathname === '/subs/tracks') {
+        return sendJSON(res, 200, { tracks: f.info.tracks.map(mkv.describe), index: f.info.hasIndex });
+      }
+      var track = +u.query.track, from = +u.query.from || 0, to = +u.query.to || from + 120000;
+      function reply(e) {
+        var t = f.lines[track] || {};
+        var lines = Object.keys(t).map(function (k) { return t[k]; })
+          .filter(function (l) { return l.e >= from && l.s < to; })
+          .sort(function (a, b) { return a.s - b.s; });
+        sendJSON(res, 200, { lines: lines, index: f.info.hasIndex, error: e || undefined });
+      }
+      if (!f.info.cues[track]) return reply();
+      mkv.linesBetween(f.info, track, from, to, function (start, length, done) { readRange(ss, sp, start, length, done); },
+        f.cache, function (e, lines) { (lines || []).forEach(function (l) { l.track = track; addLine(f, l); }); reply(e); });
     });
   }
 
@@ -549,4 +768,4 @@ if (Service) {
   startServer(function (port) { console.log('Cinestash service on http://127.0.0.1:' + port + ' token ' + TOKEN); });
 }
 
-module.exports = { proxyMega: proxyMega, handle: handle, fromPhone: fromPhone, s3Presign: s3Presign, decodeXML: decodeXML, tag: tag, blocks: blocks };
+module.exports = { readRange: readRange, subFiles: subFiles, proxyMega: proxyMega, handle: handle, fromPhone: fromPhone, s3Presign: s3Presign, decodeXML: decodeXML, tag: tag, blocks: blocks };

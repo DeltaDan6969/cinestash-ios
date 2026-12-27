@@ -70,6 +70,7 @@ struct RootView: View {
                 scanner.scanIfStale()
                 AppServices.shared.sync.pull()
                 Task { await AppServices.shared.trakt.importWatchlist() }
+                Task { await LinkedTVs.shared.syncProgress(context: AppServices.shared.container.mainContext) }
             case .background:
                 lock.lockIfEnabled()
                 BackgroundRefresh.schedule()

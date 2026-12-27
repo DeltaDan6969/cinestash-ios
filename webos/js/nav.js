@@ -4,7 +4,8 @@
    the focus to the item last used in it. */
 (function () {
   var KEY = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, OK: 13, BACK: 461, ESC: 27, BACKSPACE: 8,
-              PLAY: 415, PAUSE: 19, STOP: 413, FF: 417, RW: 412, PLAYPAUSE: 179 };
+              PLAY: 415, PAUSE: 19, STOP: 413, FF: 417, RW: 412, PLAYPAUSE: 179,
+              RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406 };
   CS.KEY = KEY;
   var current = null;
   var handlers = [];     // overriding key handlers (dialogs, player), last one first
@@ -122,11 +123,32 @@
     e.preventDefault();
   });
 
-  // Magic Remote pointer: focus follows it.
+  // Magic Remote pointer: focus follows it, the scroll wheel moves up and down, and clicking
+  // works as OK. webOS says when the pointer appears or hides (cursorStateChange).
   document.addEventListener('mouseover', function (e) {
     var el = e.target.closest && e.target.closest('.f');
     if (el && layer().contains(el)) focus(el, true);
   });
+  document.addEventListener('cursorStateChange', function (e) {
+    var shown = e.detail && e.detail.visibility;
+    document.body.classList.toggle('pointer', !!shown);
+  });
+  document.addEventListener('mousemove', function () { document.body.classList.add('pointer'); });
+  document.addEventListener('keydown', function (e) {
+    if (e.keyCode >= 37 && e.keyCode <= 40) document.body.classList.remove('pointer');
+  }, true);
+  var wheelAt = 0;
+  document.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    var now = Date.now();
+    if (now - wheelAt < 120 || !e.deltaY) return;
+    wheelAt = now;
+    for (var i = handlers.length - 1; i >= 0; i--) {
+      var fake = { keyCode: e.deltaY > 0 ? KEY.DOWN : KEY.UP, preventDefault: function () {} };
+      if (handlers[i](fake) === true) return;
+    }
+    move(e.deltaY > 0 ? 'down' : 'up');
+  }, { passive: false });
 
   CS.nav = {
     focus: focus,

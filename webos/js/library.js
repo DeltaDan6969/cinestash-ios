@@ -6,8 +6,21 @@
   var folders = S.get('folders', []);
   var items = S.get('items', {});
   var shows = S.get('shows', {});
-  var progress = S.get('progress', {});
+  // Profiles: each has its own watch progress. The first one ('main') keeps the original key.
+  var profiles = S.get('profiles', [{ id: 'main', name: 'Me', color: 0 }]);
+  var profileID = S.get('profile', 'main');
+  if (!profiles.some(function (p) { return p.id === profileID; })) profileID = profiles[0].id;
+  function progressKey() { return profileID === 'main' ? 'progress' : 'progress.' + profileID; }
+  var progress = S.get(progressKey(), {});
   var listeners = [];
+  function profile() { return profiles.filter(function (p) { return p.id === profileID; })[0] || profiles[0]; }
+  var KIDS_GENRES = ['Family', 'Animation', 'Kids'];
+  /// A kids' profile sees only films and shows that TMDB lists as family, animation or kids.
+  function allowed(x) {
+    if (!profile().kids) return true;
+    var g = x.genres || (x.show && shows[x.show] && shows[x.show].genres) || [];
+    return g.some(function (n) { return KIDS_GENRES.indexOf(n) >= 0; });
+  }
   var scanning = false;
 
   function save(which) {
@@ -15,7 +28,7 @@
     if (!which || which === 'folders') S.set('folders', folders);
     if (!which || which === 'items') S.set('items', items);
     if (!which || which === 'shows') S.set('shows', shows);
-    if (!which || which === 'progress') S.set('progress', progress);
+    if (!which || which === 'progress') S.set(progressKey(), progress);
   }
   function changed(what) { listeners.forEach(function (fn) { fn(what); }); }
 
@@ -119,7 +132,8 @@
     movies.forEach(function (item) {
       chain = chain.then(function () {
         status();
-        return CS.tmdb.findMovie(item.title, item.year).then(function (m) {
+        var find = item.fixedID ? CS.tmdb.movieDetails(item.fixedID, item.title, item.year) : CS.tmdb.findMovie(item.title, item.year);
+        return find.then(function (m) {
           item.tmdbTried = true;
           if (m) Object.assign(item, m);
         }, function () {});
@@ -128,7 +142,8 @@
     showList.forEach(function (show) {
       chain = chain.then(function () {
         status();
-        return CS.tmdb.findShow(show.title, show.year).then(function (s) {
+        var find = show.fixedID ? CS.tmdb.showDetails(show.fixedID, show.title) : CS.tmdb.findShow(show.title, show.year);
+        return find.then(function (s) {
           show.tmdbTried = true;
           if (s) Object.assign(show, s);
         }, function () {});
@@ -215,6 +230,9 @@
       if (scanning) return Promise.resolve();
       scanning = true;
       var errors = [];
+      var before = {};
+      Object.keys(items).forEach(function (k) { before[k] = true; });
+      errors.added = 0;
       var chain = CS.api.ensureRegistered();
       folders.forEach(function (f) {
         chain = chain.then(function () {
@@ -222,6 +240,7 @@
         });
       });
       return chain.then(function () {
+        errors.added = Object.keys(items).filter(function (k) { return !before[k]; }).length;
         cleanShows();
         save('items'); save('shows');
         changed('items');
@@ -244,10 +263,99 @@
       return CS.library.scan();
     },
 
+    /// "Fix match": use this TMDB entry for a film (kind 'movie', an item key) or a show (a show key).
+    applyMatch: function (kind, key, tmdbID) {
+      if (kind === 'movie') {
+        var item = items[key];
+        if (!item) return Promise.reject(new Error('This film is no longer in the library.'));
+        return CS.tmdb.movieDetails(tmdbID, item.title, item.year).then(function (m) {
+          ['overview', 'poster', 'backdrop', 'runtime', 'rating', 'genres', 'cast', 'collection'].forEach(function (f) { item[f] = null; });
+          Object.assign(item, m);
+          item.fixedID = tmdbID;
+          item.tmdbTried = true;
+          save('items');
+          changed('items');
+          return item;
+        });
+      }
+      var show = shows[key];
+      if (!show) return Promise.reject(new Error('This show is no longer in the library.'));
+      return CS.tmdb.showDetails(tmdbID, show.title).then(function (d) {
+        Object.assign(show, d);
+        show.fixedID = tmdbID;
+        show.tmdbTried = true;
+        Object.keys(items).forEach(function (k) {
+          var i = items[k];
+          if (i.show === key) { i.tmdbTried = false; i.title = 'Episode ' + i.episode; i.still = null; i.overview = null; }
+        });
+        return fetchDetails();
+      }).then(function () { save('items'); save('shows'); changed('items'); return show; });
+    },
+
+    /// Genres in the library, most common first: [{ name, count }].
+    genres: function (list) {
+      var counts = {};
+      list.forEach(function (x) { (x.genres || []).forEach(function (g) { counts[g] = (counts[g] || 0) + 1; }); });
+      return Object.keys(counts).map(function (g) { return { name: g, count: counts[g] }; })
+        .sort(function (a, b) { return b.count - a.count || a.name.localeCompare(b.name); });
+    },
+    /// Film series with at least two films here: [{ name, movies }], films in release order.
+    collections: function () {
+      var groups = {};
+      CS.library.movies().forEach(function (m) { if (m.collection) (groups[m.collection] = groups[m.collection] || []).push(m); });
+      return Object.keys(groups).filter(function (n) { return groups[n].length > 1; }).map(function (n) {
+        return { name: n, movies: groups[n].sort(function (a, b) { return (a.year || 0) - (b.year || 0); }) };
+      }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    },
+    /// The film watched most recently, and unwatched films sharing its genres.
+    becauseYouWatched: function () {
+      var last = Object.keys(progress).filter(function (k) { return items[k] && items[k].kind === 'movie' && (items[k].genres || []).length; })
+        .sort(function (a, b) { return progress[b].at - progress[a].at; })[0];
+      if (!last) return null;
+      var seed = items[last];
+      var list = CS.library.movies().filter(function (m) { return m !== seed && !CS.library.isWatched(m.key); })
+        .map(function (m) {
+          var shared = (m.genres || []).filter(function (g) { return seed.genres.indexOf(g) >= 0; }).length;
+          return { m: m, score: shared * 10 + (m.rating || 0) + (m.collection && m.collection === seed.collection ? 30 : 0) };
+        })
+        .filter(function (x) { return x.score >= 10; })
+        .sort(function (a, b) { return b.score - a.score; })
+        .map(function (x) { return x.m; });
+      return list.length ? { title: seed.title, movies: list.slice(0, 20) } : null;
+    },
+
+    // MARK: Profiles
+    profiles: function () { return profiles.slice(); },
+    profile: profile,
+    allowed: allowed,
+    useProfile: function (id) {
+      if (!profiles.some(function (p) { return p.id === id; })) return;
+      profileID = id;
+      S.set('profile', id);
+      progress = S.get(progressKey(), {});
+      changed('items');
+    },
+    saveProfile: function (p) {
+      if (!p.id) { p.id = 'p' + Date.now().toString(36); p.color = profiles.length % 6; profiles.push(p); }
+      else profiles = profiles.map(function (x) { return x.id === p.id ? Object.assign(x, p) : x; });
+      S.set('profiles', profiles);
+      changed('profiles');
+      return p;
+    },
+    deleteProfile: function (id) {
+      if (id === 'main' || profiles.length < 2) return;
+      profiles = profiles.filter(function (p) { return p.id !== id; });
+      S.set('profiles', profiles);
+      S.remove ? S.remove('progress.' + id) : S.set('progress.' + id, {});
+      if (profileID === id) CS.library.useProfile(profiles[0].id);
+      changed('profiles');
+    },
+
     item: function (key) { return items[key] || null; },
+    allItems: function () { return Object.keys(items).map(function (k) { return items[k]; }); },
     show: function (key) { return shows[key] || null; },
     movies: function () {
-      return Object.keys(items).map(function (k) { return items[k]; }).filter(function (i) { return i.kind === 'movie'; });
+      return Object.keys(items).map(function (k) { return items[k]; }).filter(function (i) { return i.kind === 'movie' && allowed(i); });
     },
     shows: function () {
       var latest = {};
@@ -255,7 +363,7 @@
         var i = items[k];
         if (i.show) latest[i.show] = Math.max(latest[i.show] || 0, i.added || 0);
       });
-      return Object.keys(shows).map(function (k) { var s = shows[k]; s.added = latest[k] || 0; return s; });
+      return Object.keys(shows).map(function (k) { var s = shows[k]; s.added = latest[k] || 0; return s; }).filter(allowed);
     },
     episodes: function (showKey) {
       return Object.keys(items).map(function (k) { return items[k]; })
@@ -274,6 +382,7 @@
       var watched = finished || !!(before && before.watched && position < 60);
       progress[key] = { pos: finished ? 0 : position, dur: duration, at: Date.now(), watched: watched };
       save('progress');
+      changed('progress');
     },
     setWatched: function (key, watched) {
       var p = progress[key] || { pos: 0, dur: 0 };
@@ -291,7 +400,7 @@
     continueWatching: function () {
       var list = [], usedShows = {};
       Object.keys(progress).map(function (k) { return { key: k, p: progress[k] }; })
-        .filter(function (x) { return items[x.key]; })
+        .filter(function (x) { return items[x.key] && allowed(items[x.key]); })
         .sort(function (a, b) { return b.p.at - a.p.at; })
         .forEach(function (x) {
           var item = items[x.key];

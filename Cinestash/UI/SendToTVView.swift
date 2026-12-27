@@ -11,6 +11,8 @@ struct SendToTVView: View {
     @State private var message: String?
     @State private var failed = false
     @State private var sent = false
+    @State private var linkPhone = true
+    @State private var showRemote = false
 
     private var sendable: [SourceAccount] { accounts.filter { TVLink.canSend($0.kind) } }
 
@@ -48,10 +50,18 @@ struct SendToTVView: View {
                 } footer: {
                     Text("They go straight to the TV over your Wi-Fi, encrypted with a key from the code you scanned. Box asks you to sign in once more, so the TV gets its own sign-in. Folders on this iPhone can't be reached from the TV.")
                 }
+                Section {
+                    Toggle("Link this iPhone", isOn: $linkPhone)
+                } footer: {
+                    Text("Use this iPhone as a remote and keyboard for the TV (Settings, TV Remote), and carry on watching on either one: what you watch is shared with the TV's main profile.")
+                }
                 if let message {
                     Section {
                         Label(message, systemImage: failed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                             .foregroundStyle(failed ? Color.orange : Color.green)
+                        if sent && linkPhone && !LinkedTVs.shared.all.isEmpty {
+                            Button { showRemote = true } label: { Label("Open TV Remote", systemImage: "av.remote") }
+                        }
                     }
                 }
             }
@@ -61,11 +71,13 @@ struct SendToTVView: View {
                 ToolbarItem(placement: .cancellationAction) { Button(sent ? "Done" : "Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     if sending { ProgressView() } else {
-                        Button("Send to TV") { Task { await send() } }.disabled(chosen.isEmpty)
+                        Button(chosen.isEmpty && linkPhone ? "Link" : "Send to TV") { Task { await send() } }
+                            .disabled(chosen.isEmpty && !linkPhone)
                     }
                 }
             }
             .onAppear { if chosen.isEmpty { chosen = Set(sendable.filter { $0.kind != .box }.map(\.id)) } }
+            .sheet(isPresented: $showRemote) { TVRemoteView() }
         }
     }
 
@@ -85,16 +97,21 @@ struct SendToTVView: View {
                 skipped.append("\(account.name) (\(error.localizedDescription))")
             }
         }
-        guard !payloads.isEmpty else {
+        guard !payloads.isEmpty || linkPhone else {
             failed = true
             message = "Nothing was sent." + (skipped.isEmpty ? "" : " Skipped: " + skipped.joined(separator: ", "))
             return
         }
         do {
-            let added = try await link.send(payloads)
+            let before = LinkedTVs.shared.all.count
+            let added = try await link.send(payloads, linkAs: linkPhone ? "iPhone" : nil)
             sent = true
-            message = "Sent \(added) account\(added == 1 ? "" : "s") to the TV." +
-                (skipped.isEmpty ? "" : " Skipped: " + skipped.joined(separator: ", ") + ".")
+            let linked = linkPhone && LinkedTVs.shared.all.count >= max(1, before)
+            var parts: [String] = []
+            if !payloads.isEmpty { parts.append("Sent \(added) account\(added == 1 ? "" : "s") to the TV.") }
+            if linked { parts.append("This iPhone is linked to the TV.") }
+            message = parts.joined(separator: " ") + (skipped.isEmpty ? "" : " Skipped: " + skipped.joined(separator: ", ") + ".")
+            if linked { Task { await LinkedTVs.shared.syncProgress(context: AppServices.shared.container.mainContext) } }
         } catch let error as URLError where error.code == .notConnectedToInternet || error.code == .cannotConnectToHost
                     || error.code == .timedOut || error.code == .cannotFindHost {
             failed = true

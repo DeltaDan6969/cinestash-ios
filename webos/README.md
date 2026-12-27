@@ -16,11 +16,11 @@ Files that live only on the iPhone can't be reached from the TV.
 
 1. Build the package (or use the one you were sent): `npm i -g @webos-tools/cli`, then `./package.sh`.
    `TMDB_KEY=yourkey ./package.sh` builds a TMDB key in (it isn't stored in git).
-   This makes `dist/com.cinestash.tv_1.2.0_all.ipk`.
+   This makes `dist/com.cinestash.tv_1.3.0_all.ipk`.
 2. Install it with **one** of these:
    - **webOS Dev Manager** (Windows/Mac/Linux): add the TV, then drag the .ipk onto it.
    - **SSH** (Homebrew Channel → Settings → turn on SSH): copy the file over and run
-     `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/install '{"id":"com.ares.defaultName","ipkUrl":"/tmp/com.cinestash.tv_1.2.0_all.ipk","subscribe":true}'`
+     `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/install '{"id":"com.ares.defaultName","ipkUrl":"/tmp/com.cinestash.tv_1.3.0_all.ipk","subscribe":true}'`
 3. Open **Cinestash** from the TV's app list.
 
 ## First run
@@ -30,8 +30,15 @@ Files that live only on the iPhone can't be reached from the TV.
 3. Optional: in **Settings**, paste a free TMDB key (themoviedb.org → Settings → API) to get
    posters, descriptions and episode names.
 
-New videos are picked up when the app opens (at most every 30 minutes) or with
-**Settings → Scan for new videos**.
+New videos are picked up when the app opens (at most every 30 minutes), every 3 hours while it
+stays open, or with **Settings → Scan for new videos**.
+
+## Profiles
+
+**Settings → Profiles** adds people. Each profile has its own Continue Watching and watched
+ticks. A **kids profile** only shows films and shows that TMDB lists as Family, Animation or Kids,
+and can't open Settings. Any profile can have a 4-digit **PIN**, so give yours one if there's a
+kids profile. Only the first profile's progress is shared with a linked iPhone.
 
 ## Remote
 
@@ -39,8 +46,29 @@ New videos are picked up when the app opens (at most every 30 minutes) or with
 | --- | --- |
 | Arrows / OK | Move and choose |
 | Back | Go back; in a video, hide the controls, then stop |
-| Left / Right (controls hidden) | Skip back / forward; hold to skip faster |
+| Left / Right (controls hidden) | Skip back / forward; hold to skip further each time |
 | Play, Pause, Stop, ⏩, ⏪ | Work as normal |
+| Red | Subtitles (and their style and timing) |
+| Green | Sound track |
+| Yellow | Subtitle timing (earlier or later) |
+| Blue | Next episode |
+| 0–9 | Jump through the video: 5 is half way, 0 the start |
+| Magic Remote | Point and click; the wheel scrolls; click the bar to jump |
+
+Sound out of step with the picture can't be fixed by an app on webOS; use the TV's own
+**Settings → Sound → AV Sync Adjustment**.
+
+## Linking an iPhone
+
+**Settings → Linked iPhones → Link an iPhone** shows a code. Scan it with the iPhone Camera, leave
+**Link this iPhone** on and tap **Link** (or send accounts at the same time). Then:
+
+- **iPhone Settings → TV Remote** has arrows, OK, back, play/pause, skip and a box for typing on
+  the TV (searches and forms).
+- What you watch is shared both ways with the TV's first profile, matched by TMDB number or file
+  name; the newer change wins. It's swapped whenever the iPhone app opens or a video ends there.
+
+The app on the TV needs to be open for either to work.
 
 ## How it works
 
@@ -50,9 +78,14 @@ New videos are picked up when the app opens (at most every 30 minutes) or with
   own video player can play them. It only listens on the TV itself (127.0.0.1) and needs a
   random token made at start-up.
 - Passwords and keys are kept in the app's storage on the TV only.
-- **From my iPhone** opens a second listener on the home network (port 9311) only while that page
-  is open, for 20 minutes at most. The QR code holds a one-off key; the iPhone encrypts the
+- **From my iPhone** opens a second listener on the home network (port 9311). The QR code holds
+  a one-off key, valid while that page is open (20 minutes at most); the iPhone encrypts the
   accounts with it (AES-256-GCM), so nothing else on the Wi-Fi can read or fake them.
+- Linking makes a lasting key for that iPhone, sent back encrypted with the one-off key. The
+  listener then stays on while the app runs, and only answers messages sealed with a linked
+  iPhone's key, less than 5 minutes old, and not seen before. Unlink in Settings to cut it off.
+- Text subtitles inside MKV files are read by the service a few minutes at a time, using the
+  file's index (or as the video streams, for files without one).
 
 ## Testing on a computer
 

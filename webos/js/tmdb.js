@@ -35,7 +35,12 @@
         return m;
       }).then(function (m) {
         if (!m) return null;
-        return get('/movie/' + m.id, { append_to_response: 'credits,release_dates' }).then(function (d) {
+        return CS.tmdb.movieDetails(m.id, title, y);
+      });
+    },
+
+    movieDetails: function (id, title, y) {
+        return get('/movie/' + id, { append_to_response: 'credits,release_dates' }).then(function (d) {
           return {
             tmdbID: d.id, title: d.title || title, year: year(d.release_date) || y, overview: d.overview,
             poster: d.poster_path, backdrop: d.backdrop_path, runtime: d.runtime || null,
@@ -45,7 +50,6 @@
             collection: d.belongs_to_collection ? d.belongs_to_collection.name : null
           };
         });
-      });
     },
 
     findShow: function (title, y) {
@@ -55,7 +59,12 @@
         return s;
       }).then(function (s) {
         if (!s) return null;
-        return get('/tv/' + s.id, { append_to_response: 'credits' }).then(function (d) {
+        return CS.tmdb.showDetails(s.id, title);
+      });
+    },
+
+    showDetails: function (id, title) {
+        return get('/tv/' + id, { append_to_response: 'credits' }).then(function (d) {
           return {
             tmdbID: d.id, title: d.name || title, year: year(d.first_air_date), overview: d.overview,
             poster: d.poster_path, backdrop: d.backdrop_path,
@@ -64,7 +73,16 @@
             cast: ((d.credits && d.credits.cast) || []).slice(0, 8).map(function (c) { return c.name; })
           };
         });
-      });
+    },
+
+    /// Search results for "Fix match": [{ id, title, year, poster, overview }].
+    search: function (kind, query, y) {
+      return get(kind === 'show' ? '/search/tv' : '/search/movie', kind === 'show' ? { query: query, first_air_date_year: y } : { query: query, year: y })
+        .then(function (r) {
+          return (r.results || []).slice(0, 18).map(function (x) {
+            return { id: x.id, title: x.title || x.name, year: year(x.release_date || x.first_air_date), poster: x.poster_path, overview: x.overview };
+          });
+        });
     },
 
     /// { episodeNumber: { title, overview, still, runtime, airDate } } for one season.

@@ -1,7 +1,7 @@
 /* Cinestash TV: start-up, the side menu, and library scans. */
 (function () {
   var h = CS.h;
-  CS.version = '1.2.0';
+  CS.version = '1.3.0';
   var statusTimer = null;
 
   var tabs = [
@@ -21,11 +21,12 @@
   }
 
   CS.app = {
-    scan: function () {
-      if (CS.library.isScanning()) return CS.toast('Already scanning.');
+    scan: function (quiet) {
+      if (CS.library.isScanning()) return quiet ? null : CS.toast('Already scanning.');
       setStatus('Scanning…');
       return CS.library.scan(setStatus).then(function (errors) {
         if (!errors || !errors.length) setStatus('Library up to date');
+        if (errors && errors.added) CS.toast(errors.added === 1 ? 'Found 1 new video.' : 'Found ' + errors.added + ' new videos.');
         CS.ui.refresh();
       }, function (e) { setStatus(''); CS.toast('Scan stopped: ' + e.message); });
     },
@@ -39,17 +40,27 @@
       side.appendChild(h('button', { class: 'navitem f', 'data-tab': t.id, onclick: function () { CS.ui.openTab(t.id); } },
         [h('span', { class: 'nav-icon', html: '<svg viewBox="0 0 24 24">' + t.icon + '</svg>' }), h('span', { class: 'nav-label', text: t.label })]));
     });
+    CS.profiles.updateSide();
     CS.ui.openTab('home');
+    if (CS.library.profiles().length > 1) CS.profiles.picker.show(false);
     CS.library.onChange(function (what) { if (what === 'items' && !CS.player.isPlaying()) CS.ui.refresh(); });
 
     // Start the service, send it the sources, then look for new videos (at most every 30 minutes).
-    CS.api.start().then(function () { return CS.library.sources().length ? CS.api.register() : null; }).then(function () {
+    CS.api.start().then(function () { CS.link.start(); return CS.library.sources().length ? CS.api.register() : null; }).then(function () {
       var last = CS.store.get('lastScan', 0);
       if (CS.library.folders().length && Date.now() - last > 30 * 60 * 1000) {
         CS.store.set('lastScan', Date.now());
         CS.app.scan();
       }
     }, function (e) { CS.toast(e.message + ' Restart the app to try again.'); });
+
+    // Left open (or in the background): look again every 3 hours, but never during a film.
+    setInterval(function () {
+      if (!CS.library.folders().length || CS.player.isPlaying()) return;
+      if (Date.now() - CS.store.get('lastScan', 0) < 3 * 60 * 60 * 1000) return;
+      CS.store.set('lastScan', Date.now());
+      CS.app.scan(true);
+    }, 10 * 60 * 1000);
 
     // Coming back to the app after a while: check for new videos.
     document.addEventListener('visibilitychange', function () {

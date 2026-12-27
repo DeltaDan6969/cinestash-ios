@@ -6,7 +6,8 @@
   var el, video, osd, bar, fill, buffered, knob, endsAt, timeNow, timeLeft, title, subtitle, spinner, message, upNextBox;
   var item = null, hideTimer = null, saveTimer = null, removeKeys = null;
   var seekTarget = null, seekTimer = null, seekRepeat = 0, lastSeekKey = 0;
-  var subtitleTracks = [];   // our own <track>s from .srt/.vtt files
+  var seekingUntil = 0;   // after Left/Right with the controls hidden, more presses keep skipping
+  var subs = null, subsBox = null, skipBadge = null, skipTotal = 0, skipHide = null;
   var upNextTimer = null;
 
   function build() {
@@ -48,7 +49,22 @@
         ])
       ])
     ]);
-    el = h('div', { id: 'player', class: 'hidden' }, [video, spinner, message, upNextBox, osd]);
+    subsBox = h('div', { class: 'subs' });
+    skipBadge = h('div', { class: 'skip-badge' });
+    el = h('div', { id: 'player', class: 'hidden' }, [video, subsBox, skipBadge, spinner, message, upNextBox, osd]);
+    subs = new CS.Subs(video, subsBox);
+    // Pointer: moving it shows the controls, clicking the bar jumps there, clicking the picture pauses.
+    el.addEventListener('mousemove', function () { if (item) showOSD(); });
+    bar.addEventListener('click', function (e) {
+      var r = bar.getBoundingClientRect();
+      if (!video.duration || !isFinite(video.duration)) return;
+      seekTarget = null;
+      video.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * video.duration;
+      showOSD();
+    });
+    video.addEventListener('click', function () { if (item) togglePlay(); });
+    // Lifts the subtitles above the controls while they show.
+    setInterval(function () { el.classList.toggle('osd-on', osd.classList.contains('show')); }, 150);
     document.body.appendChild(el);
 
     video.addEventListener('waiting', function () { spinner.classList.add('show'); });
@@ -120,6 +136,12 @@
     var from = seekTarget !== null ? seekTarget : video.currentTime;
     seekTarget = Math.max(0, d ? Math.min(d - 1, from + seconds) : from + seconds);
     updateTime();
+    // A badge in the middle with the total skip ("+1:30"), while the controls are hidden.
+    skipTotal += seconds;
+    skipBadge.textContent = (skipTotal < 0 ? '−' : '+') + CS.formatTime(Math.abs(skipTotal));
+    skipBadge.classList.add('show');
+    clearTimeout(skipHide);
+    skipHide = setTimeout(function () { skipBadge.classList.remove('show'); skipTotal = 0; }, 1100);
     showOSD();
     clearTimeout(seekTimer);
     seekTimer = setTimeout(function () {
@@ -140,36 +162,6 @@
 
   // MARK: Tracks
 
-  function srtToVtt(text) {
-    return 'WEBVTT\n\n' + String(text).replace(/\r/g, '')
-      .replace(/(\d\d:\d\d:\d\d),(\d\d\d)/g, '$1.$2')
-      .replace(/^\d+\n(?=\d\d:\d\d)/gm, '');
-  }
-
-  function loadSidecarSubs() {
-    subtitleTracks.forEach(function (t) { t.remove(); });
-    subtitleTracks = [];
-    (item.subs || []).forEach(function (s) {
-      CS.api.text(item.sourceID, s.path).then(function (text) {
-        var vtt = CS.ext(s.name) === 'srt' ? srtToVtt(text) : text;
-        var url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
-        var label = s.name.slice(CS.baseName(item.name).length).replace(/^[ ._-]+/, '').replace(/\.(srt|vtt)$/i, '') || 'Subtitles';
-        var track = h('track', { kind: 'subtitles', label: label, src: url, srclang: (/^[a-z]{2,3}\b/i.exec(label) || ['und'])[0].toLowerCase() });
-        video.appendChild(track);
-        subtitleTracks.push(track);
-        setTimeout(applyRememberedTracks, 200);
-      }, function () {});
-    });
-  }
-
-  function textTracks() {
-    var out = [];
-    for (var i = 0; i < video.textTracks.length; i++) {
-      var t = video.textTracks[i];
-      if (t.kind === 'subtitles' || t.kind === 'captions' || !t.kind) out.push(t);
-    }
-    return out;
-  }
   function audioTracks() {
     var out = [];
     if (!video.audioTracks) return out;
@@ -177,15 +169,13 @@
     return out;
   }
   function trackName(t, i) {
-    return t.label || (t.language && t.language !== 'und' ? t.language.toUpperCase() : 'Track ' + (i + 1));
+    return t.label || (t.language && t.language !== 'und' ? CS.languageName(t.language) : 'Track ' + (i + 1));
   }
 
   function prefKey(kind) { return 'pref.' + kind + '.' + (item.show || 'movies'); }
 
   function applyRememberedTracks() {
     if (!item) return;
-    var sub = CS.store.get(prefKey('sub'), null);
-    if (sub) textTracks().forEach(function (t, i) { t.mode = trackName(t, i) === sub ? 'showing' : 'disabled'; });
     var audio = CS.store.get(prefKey('audio'), null);
     var list = audioTracks();
     if (audio && list.length > 1) {
@@ -194,14 +184,15 @@
     }
   }
 
-  function menu(titleText, options) {
+  function menu(titleText, options, note) {
     var box = h('div', { class: 'dialog menu' }, [h('div', { class: 'dialog-box' }, [
       h('h2', { text: titleText }),
       h('div', { class: 'menu-list' }, options.map(function (o, i) {
-        return h('button', { class: 'btn f menu-item' + (o.on ? ' on autofocus' : ''), onclick: function () {
-          box.remove(); o.action(); CS.nav.focusFirst(osd); showOSD(); } },
+        return h('button', { class: 'btn f menu-item' + (o.on ? ' on autofocus' : '') + (o.extra ? ' extra' : ''), onclick: function () {
+          box.remove(); o.action(); if (!CS.$$('.dialog').length) { CS.nav.focusFirst(osd); showOSD(); } } },
           [h('span', { class: 'menu-check', html: o.on ? CS.icon('check') : '' }), h('span', { text: o.label })]);
-      }))
+      })),
+      note ? h('p', { class: 'hint', text: note }) : null
     ])]);
     document.body.appendChild(box);
     CS.nav.focusFirst(box);
@@ -209,28 +200,26 @@
 
   function audioMenu() {
     var list = audioTracks();
-    if (list.length < 2) return CS.toast(list.length ? 'This video has one sound track.' : 'This TV doesn\'t list the sound tracks for this video.');
+    var note = 'Sound out of step with the picture? Use your TV\'s own setting: Settings, Sound, AV Sync Adjustment.';
+    if (list.length < 2) return menu('Audio', [{ label: list.length ? trackName(list[0], 0) : 'The TV\'s choice', on: true, action: function () {} }],
+      (list.length ? 'This video has one sound track. ' : 'This TV doesn\'t list the sound tracks for this video. ') + note);
     menu('Audio', list.map(function (t, i) {
       return { label: trackName(t, i), on: t.enabled, action: function () {
         list.forEach(function (x) { x.enabled = x === t; });
         CS.store.set(prefKey('audio'), trackName(t, i));
       } };
-    }));
+    }), note);
   }
 
   function subtitleMenu() {
-    var list = textTracks();
-    if (!list.length) return CS.toast('No subtitles found. Put an .srt file with the same name next to the video.');
-    var anyOn = list.some(function (t) { return t.mode === 'showing'; });
-    menu('Subtitles', [{ label: 'Off', on: !anyOn, action: function () {
-      list.forEach(function (t) { t.mode = 'disabled'; });
-      CS.store.set(prefKey('sub'), null);
-    } }].concat(list.map(function (t, i) {
-      return { label: trackName(t, i), on: t.mode === 'showing', action: function () {
-        list.forEach(function (x) { x.mode = x === t ? 'showing' : 'disabled'; });
-        CS.store.set(prefKey('sub'), trackName(t, i));
-      } };
-    })));
+    var list = subs.all();
+    var cur = subs.current;
+    var options = [{ label: 'Off', on: !cur, action: function () { subs.select(null, true); } }].concat(list.map(function (t) {
+      return { label: t.label, on: cur && cur.id === t.id, action: function () { subs.select(t.id, true); } };
+    }));
+    options.push({ label: 'Style…', extra: true, action: function () { CS.Subs.styleDialog(function () { subs.applyStyle(); }); } });
+    options.push({ label: 'Timing…', extra: true, action: function () { CS.Subs.timingDialog(subs, function () {}); } });
+    menu('Subtitles', options, list.length ? null : 'No subtitles found for this video. An .srt file with the same name next to the video works, and so do text subtitles inside MKV files.');
   }
 
   // MARK: Progress, end, next
@@ -292,7 +281,7 @@
           video.currentTime = resume;
         });
       }
-      loadSidecarSubs();
+      subs.load(it);
       var p = video.play();
       if (p && p.catch) p.catch(function () {});
     }, function (e) { showMessage('Couldn\'t reach the Cinestash service: ' + e.message); });
@@ -318,14 +307,30 @@
       case K.STOP: close(); return true;
       case K.FF: seekStep(1); return true;
       case K.RW: seekStep(-1); return true;
+      case K.RED: subtitleMenu(); return true;
+      case K.GREEN: audioMenu(); return true;
+      case K.YELLOW: CS.Subs.timingDialog(subs, function () {}); return true;
+      case K.BLUE: if (L.nextEpisode(item)) playNext(); return true;
       case K.BACK: case K.ESC: case K.BACKSPACE:
         if (osdVisible() && !video.paused) { osd.classList.remove('show'); return true; }
         close(); return true;
     }
+    // Number keys jump through the video: 1 is 10 %, 5 is half way, 0 the start.
+    if (e.keyCode >= 48 && e.keyCode <= 57 && video.duration && isFinite(video.duration)) {
+      seekTarget = null;
+      video.currentTime = video.duration * (e.keyCode - 48) / 10;
+      showOSD();
+      return true;
+    }
+    if ((e.keyCode === K.LEFT || e.keyCode === K.RIGHT) && Date.now() < seekingUntil) {
+      seekingUntil = Date.now() + 1500;
+      seekStep(e.keyCode === K.LEFT ? -1 : 1);
+      return true;
+    }
     if (!osdVisible()) {
       switch (e.keyCode) {
-        case K.LEFT: seekStep(-1); return true;
-        case K.RIGHT: seekStep(1); return true;
+        case K.LEFT: seekingUntil = Date.now() + 1500; seekStep(-1); return true;
+        case K.RIGHT: seekingUntil = Date.now() + 1500; seekStep(1); return true;
         case K.OK: togglePlay(); return true;
         case K.UP: case K.DOWN: showOSD(); CS.nav.focusFirst(osd); return true;
       }
@@ -345,8 +350,7 @@
     video.pause();
     video.removeAttribute('src');
     video.load();
-    subtitleTracks.forEach(function (t) { t.remove(); });
-    subtitleTracks = [];
+    subs.stop();
     el.classList.add('hidden');
     document.body.classList.remove('playing');
     if (removeKeys) { removeKeys(); removeKeys = null; }

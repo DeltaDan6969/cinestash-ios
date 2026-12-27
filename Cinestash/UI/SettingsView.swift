@@ -9,6 +9,8 @@ struct SettingsView: View {
     @AppStorage(SettingsKeys.playerDebugInfo) private var playerDebugInfo = false
     @AppStorage(SettingsKeys.nightMode) private var nightMode = false
     @State private var showPlaybackInfo = false
+    @State private var showTVRemote = false
+    @ObservedObject private var linkedTVs = LinkedTVs.shared
     @AppStorage(SettingsKeys.skipIntroSeconds) private var skipIntro = 85.0
     @AppStorage(SettingsKeys.openSubtitlesKey) private var openSubtitlesKey = ""
     @AppStorage(SettingsKeys.openSubtitlesUser) private var openSubtitlesUser = ""
@@ -239,6 +241,24 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button { showTVRemote = true } label: { Label("TV Remote", systemImage: "av.remote") }
+                    ForEach(linkedTVs.all) { tv in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(tv.name)
+                            Text(tv.lastSeen.map { "Last reached " + $0.formatted(.relative(presentation: .named)) } ?? "Linked " + tv.linkedAt.formatted(date: .abbreviated, time: .omitted))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .swipeActions { Button("Unlink", role: .destructive) { linkedTVs.remove(tv) } }
+                    }
+                } header: {
+                    Text("LG TV")
+                } footer: {
+                    Text(linkedTVs.all.isEmpty
+                         ? "To link this iPhone, open Cinestash on the TV, go to Settings, Linked iPhones, Link an iPhone, and scan the code with the Camera."
+                         : "Linked TVs share what you watch with this iPhone when you open the app. Swipe left to unlink one.")
+                }
+
+                Section {
                     NavigationLink { DownloadsView() } label: { Label("Downloads", systemImage: "arrow.down.circle") }
                     NavigationLink { DuplicatesView() } label: { Label("Duplicates", systemImage: "square.on.square") }
                     NavigationLink { StatsView() } label: { Label("Your Stats", systemImage: "chart.bar.xaxis") }
@@ -313,6 +333,7 @@ struct SettingsView: View {
                 }
             }
             .sheet(isPresented: $showPlaybackInfo) { PlaybackInfoSheet() }
+            .sheet(isPresented: $showTVRemote) { TVRemoteView() }
             .overlay {
                 // Kids can't change settings: only switch back to another profile.
                 if profiles.current.isKids {
