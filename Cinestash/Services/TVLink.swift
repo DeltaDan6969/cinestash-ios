@@ -97,9 +97,14 @@ struct TVLink: Identifiable, Equatable {
         return out
     }
 
-    /// Encrypts and sends the accounts. Returns how many the TV took.
-    func send(_ accounts: [[String: Any]]) async throws -> Int {
-        let json = try JSONSerialization.data(withJSONObject: ["accounts": accounts])
+    /// Encrypts and sends the accounts. Returns how many the TV took. With `linkAs`, the TV
+    /// also makes a lasting key for this iPhone (remote control and shared progress), sent back
+    /// encrypted with this code's key; it's kept in the Keychain.
+    @MainActor
+    func send(_ accounts: [[String: Any]], linkAs deviceName: String? = nil) async throws -> Int {
+        var payload: [String: Any] = ["accounts": accounts]
+        if let deviceName { payload["link"] = ["name": deviceName] }
+        let json = try JSONSerialization.data(withJSONObject: payload)
         let sealed = try AES.GCM.seal(json, using: key)
         guard let box = sealed.combined else { throw SourceError.badResponse }
         var request = URLRequest(url: URL(string: "http://\(host)/pair/\(pairID)")!)
@@ -115,6 +120,13 @@ struct TVLink: Identifiable, Equatable {
                 throw SourceError.notConfigured("The TV has closed this page. Open Add from my iPhone on the TV and scan the new code.")
             }
             throw SourceError.notConfigured(body?["error"] as? String ?? "The TV answered \(status).")
+        }
+        if deviceName != nil, let text = body?["link"] as? String, let sealed = Data(base64Encoded: text),
+           let opened = try? AES.GCM.open(AES.GCM.SealedBox(combined: sealed), using: key),
+           let link = (try? JSONSerialization.jsonObject(with: opened)) as? [String: Any],
+           let linkID = link["id"] as? String, linkID.allSatisfy({ $0.isLetter || $0.isNumber }),
+           let keyText = link["key"] as? String, let linkKey = Data(base64Encoded: keyText), linkKey.count == 32 {
+            LinkedTVs.shared.add(LinkedTV(id: linkID, host: host, key: linkKey, name: String(localized: "LG TV"), linkedAt: Date()))
         }
         return (body?["added"] as? Int) ?? accounts.count
     }

@@ -113,6 +113,8 @@
         .then(function (r) { if (!r.ok) throw new Error('Error ' + r.status); return r.text(); });
     },
     ensureRegistered: function () { return registered ? Promise.resolve() : register(); },
+    call: call,
+    post: post,
     /// Subtitle tracks inside an MKV, and their lines between two times (milliseconds).
     subTracks: function (sourceID, path) {
       return call('/subs/tracks?source=' + encodeURIComponent(sourceID) + '&path=' + encodeURIComponent(path));

@@ -352,6 +352,7 @@
     },
 
     item: function (key) { return items[key] || null; },
+    allItems: function () { return Object.keys(items).map(function (k) { return items[k]; }); },
     show: function (key) { return shows[key] || null; },
     movies: function () {
       return Object.keys(items).map(function (k) { return items[k]; }).filter(function (i) { return i.kind === 'movie' && allowed(i); });
@@ -381,6 +382,7 @@
       var watched = finished || !!(before && before.watched && position < 60);
       progress[key] = { pos: finished ? 0 : position, dur: duration, at: Date.now(), watched: watched };
       save('progress');
+      changed('progress');
     },
     setWatched: function (key, watched) {
       var p = progress[key] || { pos: 0, dur: 0 };

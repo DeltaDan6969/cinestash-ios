@@ -510,6 +510,19 @@
       var tmdbInput = textInput(CS.store.get('tmdbKey', ''), 'text', CS.defaultTmdbKey ? 'Using the built-in key. Paste your own to change it.' : 'TMDB API key or read access token');
       sc.el.appendChild(h('header', { class: 'bar-top' }, [h('h1', { text: 'Settings' })]));
       sc.el.appendChild(CS.profiles.panel(build));
+      var linked = CS.link.links();
+      sc.el.appendChild(h('section', { class: 'panel' }, [
+        h('h2', { text: 'Linked iPhones' }),
+        h('p', { class: 'hint', text: linked.length
+          ? 'These can control the TV from Cinestash on the iPhone (Settings, TV remote) and share what you\'ve watched with your main profile.'
+          : 'Link your iPhone to use it as a remote and keyboard, and to carry on watching on either one.' }),
+        h('div', { class: 'list' }, linked.map(function (l) {
+          return h('div', { class: 'list-row' }, [h('div', { class: 'list-text' }, [h('b', { text: l.name || 'iPhone' }),
+            h('span', { text: 'Linked ' + new Date(l.at || Date.now()).toLocaleDateString() })]),
+            h('button', { class: 'btn small f', text: 'Unlink', onclick: function () {
+              confirm('Unlink ' + (l.name || 'this iPhone') + '?', 'Unlink', function () { CS.link.remove(l.id); build(); }); } })]);
+        }).concat([h('button', { class: 'btn f', text: 'Link an iPhone', onclick: function () { show(phoneScreen()); } })]))
+      ]));
       sc.el.appendChild(h('section', { class: 'panel' }, [
         h('h2', { text: 'Sources' }),
         srcs.length ? null : h('p', { class: 'hint', text: 'No sources yet. Add the server or bucket where your videos are.' }),
@@ -662,7 +675,7 @@
           h('ol', {}, [
             h('li', { text: 'Make sure the iPhone is on the same Wi-Fi as the TV.' }),
             h('li', { text: 'Open the iPhone Camera and point it at this code.' }),
-            h('li', { text: 'Tap the Cinestash link, choose the accounts to send, then tap Send to TV.' })
+            h('li', { text: 'Tap the Cinestash link, choose any accounts to send, leave "Link this iPhone" on, then tap Send to TV.' })
           ]),
           status, added, h('div', { class: 'buttons' }, [done])
         ])

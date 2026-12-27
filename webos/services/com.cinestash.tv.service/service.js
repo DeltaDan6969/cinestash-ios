@@ -434,7 +434,82 @@ function subtitleTap(req) {
 // QR code on screen holds its address and a one-off key; the iPhone encrypts the accounts with
 // that key (AES-256-GCM), so nobody else on the Wi-Fi can read or fake them.
 
-var pair = null;   // { id, key, server, received, timer }
+var pair = null;   // { id, key, received, timer }
+var lan = null;    // the home-network server: pairing while the page is open, then linked iPhones
+var links = [];    // [{ id, key (Buffer), name }] from the app; a linked iPhone can use the remote and swap progress
+var events = [];   // for the app: { type: 'key' | 'text' | 'progress' | 'link', ... }
+var waiting = [];  // /events requests waiting for something to happen
+var snapshot = { items: {} };   // the TV's watch progress, kept up to date by the app
+var seenNonces = [];
+
+function pushEvent(e) {
+  events.push(e);
+  if (events.length > 200) events.splice(0, events.length - 200);
+  waiting.splice(0).forEach(function (w) { clearTimeout(w.timer); sendJSON(w.res, 200, { events: events.splice(0) }); });
+}
+
+function seal(key, obj) {
+  var iv = crypto.randomBytes(12);
+  var c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  var body = Buffer.concat([c.update(Buffer.from(JSON.stringify(obj), 'utf8')), c.final()]);
+  return Buffer.concat([iv, body, c.getAuthTag()]).toString('base64');
+}
+function open(key, text) {
+  var box = text && Buffer.from(String(text), 'base64');
+  if (!box || box.length <= 28) return null;
+  try {
+    var d = crypto.createDecipheriv('aes-256-gcm', key, box.slice(0, 12));
+    d.setAuthTag(box.slice(box.length - 16));
+    return { nonce: box.slice(0, 12).toString('hex'),
+             value: JSON.parse(Buffer.concat([d.update(box.slice(12, box.length - 16)), d.final()]).toString('utf8')) };
+  } catch (e) { return null; }
+}
+function readBody(req, cb) {
+  var chunks = [], total = 0;
+  req.on('data', function (c) { total += c.length; if (total < 2e6) chunks.push(c); });
+  req.on('end', function () {
+    try { cb(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { cb(null); }
+  });
+}
+
+/// A message from a linked iPhone: a remote button, typed text, or its watch progress.
+function linkHandle(id, req, res) {
+  var link = links.filter(function (l) { return l.id === id; })[0];
+  if (!link || req.method !== 'POST') { res.writeHead(404); return res.end(); }
+  readBody(req, function (body) {
+    var got = open(link.key, body && body.box);
+    var msg = got && got.value;
+    // Stale or replayed messages are ignored.
+    if (!msg || Math.abs(Date.now() - (msg.t || 0)) > 5 * 60 * 1000 || seenNonces.indexOf(got.nonce) >= 0) {
+      return sendJSON(res, 400, { error: 'This iPhone needs linking again.' });
+    }
+    seenNonces.push(got.nonce);
+    if (seenNonces.length > 500) seenNonces.splice(0, 250);
+    var reply = { ok: true };
+    if (msg.type === 'hello') reply.name = 'Cinestash on the TV';
+    else if (msg.type === 'key' && typeof msg.key === 'string') pushEvent({ type: 'key', key: msg.key.slice(0, 20) });
+    else if (msg.type === 'text' && typeof msg.text === 'string') pushEvent({ type: 'text', text: msg.text.slice(0, 200) });
+    else if (msg.type === 'progress' && msg.items && typeof msg.items === 'object') {
+      pushEvent({ type: 'progress', items: msg.items });
+      reply.items = snapshot.items;
+    }
+    sendJSON(res, 200, { box: seal(link.key, reply) });
+  });
+}
+
+function lanHandle(req, res) {
+  var path = req.url.split('?')[0];
+  var m = /^\/link\/([\w-]+)$/.exec(path);
+  if (m) return linkHandle(m[1], req, res);
+  return pairHandle(req, res);
+}
+
+function ensureLan(cb) {
+  if (lan) return cb(null);
+  var server = http.createServer(lanHandle);
+  server.on('error', function (e) { if (lan === server) lan = null; cb(e.message); });
+  server.listen(PAIR_PORT, '0.0.0.0', function () { lan = server; cb(null); });
+}
 
 function lanAddresses() {
   var out = [];
@@ -473,43 +548,39 @@ function fromPhone(a) {
 function pairHandle(req, res) {
   var m = /^\/pair\/([\w-]+)$/.exec(req.url.split('?')[0]);
   if (!pair || req.method !== 'POST' || !m || m[1] !== pair.id) { res.writeHead(404); return res.end(); }
-  var chunks = [], total = 0;
-  req.on('data', function (c) { total += c.length; if (total < 2e6) chunks.push(c); });
-  req.on('end', function () {
+  readBody(req, function (body) {
     if (!pair) { res.writeHead(410); return res.end(); }
-    var body;
-    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (e) { body = null; }
-    var box = body && body.box && Buffer.from(String(body.box), 'base64');
-    var payload = null;
-    if (box && box.length > 28) {
-      try {
-        var d = crypto.createDecipheriv('aes-256-gcm', pair.key, box.slice(0, 12));
-        d.setAuthTag(box.slice(box.length - 16));
-        payload = JSON.parse(Buffer.concat([d.update(box.slice(12, box.length - 16)), d.final()]).toString('utf8'));
-      } catch (e) { payload = null; }
-    }
+    var got = open(pair.key, body && body.box);
+    var payload = got && got.value;
     if (!payload || !Array.isArray(payload.accounts)) return sendJSON(res, 400, { error: 'This code has changed. Scan the code on the TV again.' });
     var added = payload.accounts.map(fromPhone).filter(Boolean);
     pair.received = pair.received.concat(added);
-    sendJSON(res, 200, { ok: true, added: added.length });
+    var reply = { ok: true, added: added.length };
+    // "Keep this iPhone linked": a lasting key for the remote and shared progress, sent back
+    // encrypted with the code's key so only that iPhone can read it.
+    if (payload.link) {
+      var l = { id: crypto.randomBytes(8).toString('hex'), key: crypto.randomBytes(32),
+                name: String(payload.link.name || 'iPhone').slice(0, 60) };
+      links.push(l);
+      pushEvent({ type: 'link', link: { id: l.id, key: l.key.toString('base64'), name: l.name, at: Date.now() } });
+      reply.link = seal(pair.key, { id: l.id, key: l.key.toString('base64') });
+    }
+    sendJSON(res, 200, reply);
   });
 }
 
 function pairStop() {
   if (!pair) return;
   clearTimeout(pair.timer);
-  try { pair.server.close(); } catch (e) {}
   pair = null;
 }
 
 function pairStart(cb) {
   if (pair) return cb(null);
-  var p = { id: crypto.randomBytes(6).toString('hex'), key: crypto.randomBytes(32), received: [] };
-  p.server = http.createServer(pairHandle);
-  p.server.on('error', function (e) { if (pair === p) pair = null; cb(e.message); });
-  p.server.listen(PAIR_PORT, '0.0.0.0', function () {
-    pair = p;
-    p.timer = setTimeout(pairStop, 20 * 60 * 1000);
+  ensureLan(function (err) {
+    if (err) return cb(err);
+    pair = { id: crypto.randomBytes(6).toString('hex'), key: crypto.randomBytes(32), received: [] };
+    pair.timer = setTimeout(pairStop, 20 * 60 * 1000);
     cb(null);
   });
 }
@@ -545,6 +616,30 @@ function handle(req, res) {
 
   // New tokens (and MEGA sessions) for the app to save.
   if (u.pathname === '/updates') return sendJSON(res, 200, { updates: clouds.takeUpdates() });
+  // Linked iPhones, from the app's storage. Listening starts once there is at least one.
+  if (u.pathname === '/links' && req.method === 'POST') {
+    return readBody(req, function (body) {
+      links = ((body && body.links) || []).filter(function (l) { return l && l.id && l.key; })
+        .map(function (l) { return { id: String(l.id), key: Buffer.from(String(l.key), 'base64'), name: l.name || '' }; })
+        .filter(function (l) { return l.key.length === 32; });
+      if (!links.length) return sendJSON(res, 200, { ok: true, listening: !!lan });
+      ensureLan(function (err) { sendJSON(res, 200, { ok: !err, listening: !!lan, error: err || undefined }); });
+    });
+  }
+  if (u.pathname === '/progress' && req.method === 'POST') {
+    return readBody(req, function (body) {
+      if (body && body.items && typeof body.items === 'object') snapshot = { items: body.items };
+      sendJSON(res, 200, { ok: true });
+    });
+  }
+  if (u.pathname === '/events') {
+    if (events.length) return sendJSON(res, 200, { events: events.splice(0) });
+    var w = { res: res };
+    w.timer = setTimeout(function () { waiting = waiting.filter(function (x) { return x !== w; }); sendJSON(res, 200, { events: [] }); }, 25000);
+    waiting.push(w);
+    req.on('close', function () { clearTimeout(w.timer); waiting = waiting.filter(function (x) { return x !== w; }); });
+    return;
+  }
 
   if (u.pathname === '/mega/login' && req.method === 'POST') {
     return readJSON(req, function (body) {

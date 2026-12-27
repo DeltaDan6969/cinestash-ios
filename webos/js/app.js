@@ -1,7 +1,7 @@
 /* Cinestash TV: start-up, the side menu, and library scans. */
 (function () {
   var h = CS.h;
-  CS.version = '1.2.0';
+  CS.version = '1.3.0';
   var statusTimer = null;
 
   var tabs = [
@@ -46,7 +46,7 @@
     CS.library.onChange(function (what) { if (what === 'items' && !CS.player.isPlaying()) CS.ui.refresh(); });
 
     // Start the service, send it the sources, then look for new videos (at most every 30 minutes).
-    CS.api.start().then(function () { return CS.library.sources().length ? CS.api.register() : null; }).then(function () {
+    CS.api.start().then(function () { CS.link.start(); return CS.library.sources().length ? CS.api.register() : null; }).then(function () {
       var last = CS.store.get('lastScan', 0);
       if (CS.library.folders().length && Date.now() - last > 30 * 60 * 1000) {
         CS.store.set('lastScan', Date.now());

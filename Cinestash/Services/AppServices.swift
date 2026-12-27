@@ -46,8 +46,9 @@ final class AppServices {
             trakt.setWatched(items, watched)
             if watched { downloads.removeWatched(keys: items.map(\.key)) }
         }
-        playback.onPlaybackEnded = { [trakt, downloads] item, position, duration in
+        playback.onPlaybackEnded = { [trakt, downloads, container] item, position, duration in
             trakt.scrobbleStop(key: item.progressKey, position: position, duration: duration)
+            Task { await LinkedTVs.shared.syncProgress(context: container.mainContext) }
             downloads.removeIfWatched(item.progressKey)
             // Finished an episode: fetch the next ones while on Wi-Fi.
             SmartDownloads.run()
