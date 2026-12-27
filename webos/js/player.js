@@ -3,7 +3,7 @@
    further), Up/Down open the controls, Back leaves. Progress is saved as it plays. */
 (function () {
   var h = CS.h, L = CS.library;
-  var el, video, osd, bar, fill, buffered, timeNow, timeLeft, title, subtitle, spinner, message, upNextBox;
+  var el, video, osd, bar, fill, buffered, knob, endsAt, timeNow, timeLeft, title, subtitle, spinner, message, upNextBox;
   var item = null, hideTimer = null, saveTimer = null, removeKeys = null;
   var seekTarget = null, seekTimer = null, seekRepeat = 0, lastSeekKey = 0;
   var subtitleTracks = [];   // our own <track>s from .srt/.vtt files
@@ -21,18 +21,30 @@
     spinner = h('div', { class: 'spinner' });
     message = h('div', { class: 'player-message' });
     upNextBox = h('div', { class: 'upnext' });
-    var playBtn = h('button', { class: 'pbtn f autofocus', 'data-action': 'play', text: '❚❚', onclick: togglePlay });
+    knob = h('i', { class: 'knob' });
+    bar.appendChild(knob);
+    endsAt = h('span', { class: 'ends' });
+    var playBtn = h('button', { class: 'pbtn round big f autofocus', 'data-action': 'play', html: CS.icon('pause'), onclick: togglePlay });
+    var pill = function (icon, label, fn, extra) {
+      return h('button', { class: 'pbtn pill f' + (extra ? ' ' + extra : ''), onclick: fn, html: CS.icon(icon) + '<span>' + label + '</span>' });
+    };
     osd = h('div', { class: 'osd' }, [
-      h('div', { class: 'osd-top' }, [title, subtitle]),
+      h('div', { class: 'osd-shade' }),
       h('div', { class: 'osd-bottom' }, [
-        h('div', { class: 'progress-row' }, [timeNow, bar, timeLeft]),
+        h('div', { class: 'osd-info' }, [subtitle, title]),
+        bar,
+        h('div', { class: 'time-row' }, [timeNow, h('span', { class: 'time-right' }, [timeLeft, endsAt])]),
         h('div', { class: 'osd-buttons' }, [
-          h('button', { class: 'pbtn f', text: '↺ 10', onclick: function () { seekBy(-10); } }),
-          playBtn,
-          h('button', { class: 'pbtn f', text: '30 ↻', onclick: function () { seekBy(30); } }),
-          h('button', { class: 'pbtn f wide', text: 'Audio', onclick: audioMenu }),
-          h('button', { class: 'pbtn f wide', text: 'Subtitles', onclick: subtitleMenu }),
-          h('button', { class: 'pbtn f wide next-btn', text: 'Next episode ▸▸', onclick: function () { playNext(); } })
+          h('div', { class: 'osd-group' }, [
+            h('button', { class: 'pbtn round f', html: CS.icon('back'), onclick: function () { seekBy(-10); } }),
+            playBtn,
+            h('button', { class: 'pbtn round f', html: CS.icon('forward'), onclick: function () { seekBy(30); } })
+          ]),
+          h('div', { class: 'osd-group right' }, [
+            pill('audio', 'Audio', audioMenu),
+            pill('subtitles', 'Subtitles', subtitleMenu),
+            pill('next', 'Next episode', function () { playNext(); }, 'next-btn')
+          ])
         ])
       ])
     ]);
@@ -69,14 +81,18 @@
 
   function updatePlayButton() {
     var b = CS.$('[data-action="play"]', osd);
-    if (b) b.textContent = video.paused ? '▶' : '❚❚';
+    if (b) b.innerHTML = CS.icon(video.paused ? 'play' : 'pause');
   }
 
   function updateTime() {
     var d = video.duration;
     var t = seekTarget !== null ? seekTarget : video.currentTime;
-    if (!d || !isFinite(d)) { timeNow.textContent = CS.formatTime(t); timeLeft.textContent = ''; return; }
-    fill.style.width = (t / d * 100) + '%';
+    if (!d || !isFinite(d)) { timeNow.textContent = CS.formatTime(t); timeLeft.textContent = ''; endsAt.textContent = ''; return; }
+    var pct = Math.max(0, Math.min(100, t / d * 100));
+    fill.style.width = pct + '%';
+    knob.style.left = pct + '%';
+    var end = new Date(Date.now() + (d - t) * 1000 / (video.playbackRate || 1));
+    endsAt.textContent = 'Ends at ' + ('0' + end.getHours()).slice(-2) + ':' + ('0' + end.getMinutes()).slice(-2);
     if (video.buffered.length) buffered.style.width = (video.buffered.end(video.buffered.length - 1) / d * 100) + '%';
     timeNow.textContent = CS.formatTime(t);
     timeLeft.textContent = '-' + CS.formatTime(d - t);
@@ -183,7 +199,8 @@
       h('h2', { text: titleText }),
       h('div', { class: 'menu-list' }, options.map(function (o, i) {
         return h('button', { class: 'btn f menu-item' + (o.on ? ' on autofocus' : ''), onclick: function () {
-          box.remove(); o.action(); CS.nav.focusFirst(osd); showOSD(); } }, [o.on ? '✓  ' : '    ', o.label]);
+          box.remove(); o.action(); CS.nav.focusFirst(osd); showOSD(); } },
+          [h('span', { class: 'menu-check', html: o.on ? CS.icon('check') : '' }), h('span', { text: o.label })]);
       }))
     ])]);
     document.body.appendChild(box);
@@ -259,8 +276,9 @@
   function start(it, at) {
     item = it;
     var showInfo = it.show ? L.show(it.show) : null;
-    title.textContent = showInfo ? showInfo.title : it.title;
-    subtitle.textContent = showInfo ? 'Season ' + it.season + ' · Episode ' + it.episode + ' · ' + it.title : (it.year ? String(it.year) : '');
+    // A small line above (the show, or the film's year) and the big name below.
+    subtitle.textContent = showInfo ? showInfo.title : (it.year ? String(it.year) : '');
+    title.textContent = showInfo ? 'S' + it.season + ' E' + it.episode + (it.title ? '  ·  ' + it.title : '') : it.title;
     CS.$('.next-btn', osd).style.display = L.nextEpisode(it) ? '' : 'none';
     message.classList.remove('show');
     spinner.classList.add('show');
