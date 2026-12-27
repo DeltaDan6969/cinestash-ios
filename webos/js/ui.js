@@ -1,0 +1,655 @@
+/* Cinestash TV screens: Home, Movies, TV Shows, Search, Settings, detail pages, and the source
+   and folder pickers. Screens sit on a stack in #main; Back goes down it. */
+(function () {
+  var h = CS.h, L = CS.library;
+  var stack = [];          // [{ el, name, refresh }]
+  var tab = 'home';
+
+  // MARK: - Stack
+
+  function show(screen, replace) {
+    var main = CS.$('#main');
+    if (replace) { stack.forEach(function (s) { s.el.remove(); }); stack = []; }
+    stack.forEach(function (s) { s.el.classList.add('hidden'); });
+    stack.push(screen);
+    main.appendChild(screen.el);
+    CS.$('#app').classList.toggle('detail', !!screen.detail);
+    setTimeout(function () { CS.nav.focusFirst(screen.el); }, 0);
+  }
+
+  function back() {
+    if (CS.$$('.dialog').length) return closeDialog();
+    if (stack.length > 1) {
+      stack.pop().el.remove();
+      var top = stack[stack.length - 1];
+      top.el.classList.remove('hidden');
+      CS.$('#app').classList.toggle('detail', !!top.detail);
+      if (top.refresh) top.refresh();
+      var last = top.el._lastFocus;
+      if (last && top.el.contains(last)) CS.nav.focus(last); else CS.nav.focusFirst(top.el);
+      return;
+    }
+    if (tab !== 'home') return openTab('home');
+    confirm('Close Cinestash?', 'Close', function () { window.close(); });
+  }
+
+  document.addEventListener('focusin', remember, true);
+  function remember() {
+    var c = CS.nav.current();
+    if (c && stack.length) stack[stack.length - 1].el._lastFocus = c;
+  }
+  setInterval(remember, 500);
+
+  function openTab(name) {
+    tab = name;
+    CS.$$('#side .navitem').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === name); });
+    var make = { home: homeScreen, movies: moviesScreen, shows: showsScreen, search: searchScreen, settings: settingsScreen }[name];
+    show(make(), true);
+  }
+
+  // MARK: - Dialogs
+
+  function dialog(title, body, buttons) {
+    var box = h('div', { class: 'dialog' }, [
+      h('div', { class: 'dialog-box' }, [
+        h('h2', { text: title }),
+        body ? (typeof body === 'string' ? h('p', { text: body }) : body) : null,
+        h('div', { class: 'dialog-buttons' }, buttons.map(function (b, i) {
+          return h('button', { class: 'btn f' + (i === 0 ? ' autofocus primary' : ''), text: b.label,
+                               onclick: function () { closeDialog(); if (b.action) b.action(); } });
+        }))
+      ])
+    ]);
+    box._returnTo = CS.nav.current();
+    document.body.appendChild(box);
+    CS.nav.focusFirst(box);
+  }
+  function closeDialog() {
+    var d = CS.$$('.dialog').pop();
+    if (!d) return;
+    var back = d._returnTo;
+    d.remove();
+    if (back && document.body.contains(back)) CS.nav.focus(back); else CS.nav.focusFirst();
+  }
+  function confirm(title, label, action) {
+    dialog(title, null, [{ label: label, action: action }, { label: 'Cancel' }]);
+  }
+
+  // MARK: - Pieces
+
+  function posterCard(entry, onClick) {
+    var poster = CS.tmdb.image(entry.poster, 'w342');
+    var p = entry.key && L.progress(entry.key);
+    return h('div', { class: 'card poster f', onclick: onClick }, [
+      poster ? h('img', { src: poster, alt: '' }) : h('div', { class: 'noart' }, [h('span', { text: entry.title })]),
+      L.isWatched(entry.key) ? h('div', { class: 'tick', text: '✓' }) : null,
+      p && !p.watched && p.pos > 60 && p.dur ? h('div', { class: 'bar' }, [h('i', { style: { width: (p.pos / p.dur * 100) + '%' } })]) : null,
+      entry.unwatched ? h('div', { class: 'count', text: String(entry.unwatched) }) : null,
+      h('div', { class: 'caption' }, [h('b', { text: entry.title }), entry.year ? h('span', { text: String(entry.year) }) : null])
+    ]);
+  }
+
+  /// A landscape card for Continue Watching: backdrop or episode picture with a progress bar.
+  function wideCard(item) {
+    var showInfo = item.show ? L.show(item.show) : null;
+    var art = CS.tmdb.image(item.still, 'w780') || CS.tmdb.image(item.backdrop || (showInfo && showInfo.backdrop), 'w780');
+    var p = L.progress(item.key);
+    var title = showInfo ? showInfo.title : item.title;
+    var sub = showInfo ? 'S' + item.season + ' · E' + item.episode + '  ' + item.title : (item.year || '');
+    return h('div', { class: 'card wide f', onclick: function () { CS.player.play(item); } }, [
+      art ? h('img', { src: art, alt: '' }) : h('div', { class: 'noart' }),
+      h('div', { class: 'shade' }),
+      h('div', { class: 'caption' }, [h('b', { text: title }), h('span', { text: String(sub) }),
+        p && p.dur && !p.watched ? h('em', { text: CS.formatLeft(p.dur - p.pos) }) : h('em', { text: 'Up next' })]),
+      p && p.dur && !p.watched ? h('div', { class: 'bar' }, [h('i', { style: { width: (p.pos / p.dur * 100) + '%' } })]) : null
+    ]);
+  }
+
+  function row(title, cards) {
+    if (!cards.length) return null;
+    return h('section', { class: 'row' }, [h('h3', { text: title }), h('div', { class: 'strip remember' }, cards)]);
+  }
+
+  function screen(cls, children, extra) {
+    var el = h('div', { class: 'screen ' + cls }, children);
+    return Object.assign({ el: el }, extra || {});
+  }
+
+  function showEntry(s) {
+    var eps = L.episodes(s.key);
+    var unwatched = eps.filter(function (e) { return !L.isWatched(e.key); }).length;
+    return Object.assign({}, s, { unwatched: unwatched, showKey: s.key, key: null });
+  }
+
+  // MARK: - Home
+
+  function homeScreen() {
+    var sc = screen('home', []);
+    function build() {
+      sc.el.innerHTML = '';
+      if (L.isEmpty()) {
+        sc.el.appendChild(h('div', { class: 'welcome' }, [
+          h('img', { src: 'largeIcon.png', class: 'logo', alt: '' }),
+          h('h1', { text: 'Welcome to Cinestash' }),
+          h('p', { text: L.sources().length
+            ? 'Add a folder with your movies or TV shows, then Cinestash finds everything in it.'
+            : 'Connect your storage (Google Drive, OneDrive, Dropbox, Box or MEGA from your iPhone, a WebDAV server or an S3 bucket) and add the folders with your movies and shows.' }),
+          h('button', { class: 'btn primary f autofocus', text: L.sources().length ? 'Add a folder' : 'Add a source',
+                        onclick: function () { L.sources().length ? openTab('settings') : show(sourceTypeScreen()); } })
+        ]));
+        return;
+      }
+      var cont = L.continueWatching();
+      var movies = L.movies().sort(function (a, b) { return b.added - a.added; }).slice(0, 30);
+      var shows = L.shows().sort(function (a, b) { return b.added - a.added; }).slice(0, 30);
+      var heroItem = cont[0] || movies[0];
+      if (heroItem) sc.el.appendChild(hero(heroItem));
+      [
+        row('Continue Watching', cont.map(wideCard)),
+        row('Recently Added Movies', movies.map(function (m) { return posterCard(m, function () { show(movieScreen(m)); }); })),
+        row('TV Shows', shows.map(function (s) { return posterCard(showEntry(s), function () { show(showScreen(s.key)); }); })),
+        row('Unwatched Movies', L.movies().filter(function (m) { return !L.isWatched(m.key); })
+          .sort(function (a, b) { return (b.rating || 0) - (a.rating || 0); }).slice(0, 30)
+          .map(function (m) { return posterCard(m, function () { show(movieScreen(m)); }); }))
+      ].forEach(function (r) { if (r) sc.el.appendChild(r); });
+    }
+    build();
+    sc.refresh = build;
+    return sc;
+  }
+
+  function hero(item) {
+    var showInfo = item.show ? L.show(item.show) : null;
+    var info = showInfo || item;
+    var art = CS.tmdb.image(info.backdrop, 'w1280');
+    var resume = L.resumeAt(item.key);
+    return h('div', { class: 'hero' }, [
+      art ? h('img', { class: 'backdrop', src: art, alt: '' }) : null,
+      h('div', { class: 'hero-shade' }),
+      h('div', { class: 'hero-text' }, [
+        h('h1', { text: info.title }),
+        h('div', { class: 'meta' }, metaLine(info, item)),
+        h('p', { class: 'overview', text: (showInfo ? item.overview || info.overview : info.overview) || '' }),
+        h('div', { class: 'buttons' }, [
+          h('button', { class: 'btn primary f', onclick: function () { CS.player.play(item); } },
+            [h('span', { class: 'icon', text: '▶' }), resume ? 'Resume · ' + CS.formatLeft((L.progress(item.key).dur || 0) - resume) :
+              (showInfo ? 'Play S' + item.season + ' E' + item.episode : 'Play')]),
+          h('button', { class: 'btn f', text: 'Details', onclick: function () {
+            show(showInfo ? showScreen(item.show) : movieScreen(item)); } })
+        ])
+      ])
+    ]);
+  }
+
+  function metaLine(info, item) {
+    var parts = [];
+    if (info.year) parts.push(String(info.year));
+    if (info.rating) parts.push('★ ' + info.rating);
+    if (item && item.runtime) parts.push(CS.formatRuntime(item.runtime));
+    if (info.genres && info.genres.length) parts.push(info.genres.slice(0, 3).join(', '));
+    return parts.map(function (p) { return h('span', { text: p }); });
+  }
+
+  // MARK: - Movies & shows
+
+  var sorts = [
+    { name: 'Recently added', fn: function (a, b) { return b.added - a.added; } },
+    { name: 'Title', fn: function (a, b) { return String(a.title).localeCompare(String(b.title)); } },
+    { name: 'Release year', fn: function (a, b) { return (b.year || 0) - (a.year || 0); } },
+    { name: 'Rating', fn: function (a, b) { return (b.rating || 0) - (a.rating || 0); } }
+  ];
+
+  function gridScreen(cls, title, getList, open) {
+    var sortIndex = CS.store.get('sort.' + cls, 0);
+    var unwatchedOnly = false;
+    var grid = h('div', { class: 'grid' });
+    var sortBtn = h('button', { class: 'btn small f', onclick: function () {
+      sortIndex = (sortIndex + 1) % sorts.length; CS.store.set('sort.' + cls, sortIndex); fill(); } });
+    var filterBtn = h('button', { class: 'btn small f', onclick: function () { unwatchedOnly = !unwatchedOnly; fill(); } });
+    var count = h('span', { class: 'count-label' });
+    function fill() {
+      sortBtn.textContent = 'Sort: ' + sorts[sortIndex].name;
+      filterBtn.textContent = unwatchedOnly ? 'Showing: Unwatched' : 'Showing: All';
+      var list = getList().filter(function (x) { return !unwatchedOnly || (x.unwatched !== undefined ? x.unwatched > 0 : !L.isWatched(x.key)); })
+        .sort(sorts[sortIndex].fn);
+      count.textContent = list.length + (list.length === 1 ? ' title' : ' titles');
+      grid.innerHTML = '';
+      list.forEach(function (x, i) {
+        var card = posterCard(x, function () { open(x); });
+        if (i === 0) card.classList.add('autofocus');
+        grid.appendChild(card);
+      });
+      if (!list.length) grid.appendChild(h('p', { class: 'empty', text: 'Nothing here yet. Add folders in Settings.' }));
+    }
+    fill();
+    return screen(cls, [h('header', { class: 'bar-top' }, [h('h1', { text: title }), count, sortBtn, filterBtn]), grid],
+                  { refresh: fill });
+  }
+
+  function moviesScreen() {
+    return gridScreen('movies', 'Movies', L.movies, function (m) { show(movieScreen(m)); });
+  }
+  function showsScreen() {
+    return gridScreen('shows', 'TV Shows', function () { return L.shows().map(showEntry); },
+                      function (s) { show(showScreen(s.showKey)); });
+  }
+
+  function detailBackdrop(path) {
+    var art = CS.tmdb.image(path, 'w1280');
+    return [art ? h('img', { class: 'backdrop', src: art, alt: '' }) : null, h('div', { class: 'detail-shade' })];
+  }
+
+  function movieScreen(item) {
+    var sc = screen('detail', [], { detail: true });
+    function build() {
+      sc.el.innerHTML = '';
+      var resume = L.resumeAt(item.key);
+      var watched = L.isWatched(item.key);
+      var buttons = [
+        h('button', { class: 'btn primary f autofocus', onclick: function () { CS.player.play(item); } },
+          [h('span', { class: 'icon', text: '▶' }), resume ? 'Resume · ' + CS.formatLeft(L.progress(item.key).dur - resume) : 'Play']),
+        resume ? h('button', { class: 'btn f', text: 'Play from start', onclick: function () { CS.player.play(item, 0); } }) : null,
+        h('button', { class: 'btn f', text: watched ? 'Mark unwatched' : 'Mark watched',
+                      onclick: function () { L.setWatched(item.key, !watched); build(); CS.nav.focusFirst(sc.el); } }),
+        h('button', { class: 'btn f', text: 'File info', onclick: function () { fileInfo(item); } })
+      ];
+      detailBackdrop(item.backdrop).forEach(function (n) { if (n) sc.el.appendChild(n); });
+      var poster = CS.tmdb.image(item.poster, 'w500');
+      sc.el.appendChild(h('div', { class: 'detail-body' }, [
+        poster ? h('img', { class: 'detail-poster', src: poster, alt: '' }) : null,
+        h('div', { class: 'detail-text' }, [
+          h('h1', { text: item.title }),
+          h('div', { class: 'meta' }, metaLine(item, item)),
+          h('p', { class: 'overview', text: item.overview || '' }),
+          item.cast && item.cast.length ? h('p', { class: 'cast', text: 'Starring ' + item.cast.slice(0, 5).join(', ') }) : null,
+          h('div', { class: 'buttons' }, buttons)
+        ])
+      ]));
+    }
+    build();
+    sc.refresh = build;
+    return sc;
+  }
+
+  function fileInfo(item) {
+    var src = L.source(item.sourceID);
+    var size = item.size ? (item.size / 1073741824).toFixed(2) + ' GB' : 'unknown size';
+    dialog('File', h('div', { class: 'fileinfo' }, [
+      h('p', { text: item.name }),
+      h('p', { text: (src ? src.name : 'Unknown source') + ' · ' + item.path }),
+      h('p', { text: size + (item.subs && item.subs.length ? ' · ' + item.subs.length + ' subtitle file(s)' : '') })
+    ]), [{ label: 'OK' }]);
+  }
+
+  function showScreen(key) {
+    var s = L.show(key);
+    var sc = screen('detail show-detail', [], { detail: true });
+    var season = null;
+    function build() {
+      sc.el.innerHTML = '';
+      var eps = L.episodes(key);
+      var seasons = [];
+      eps.forEach(function (e) { if (seasons.indexOf(e.season) < 0) seasons.push(e.season); });
+      if (season === null || seasons.indexOf(season) < 0) {
+        var next = eps.filter(function (e) { return !L.isWatched(e.key); })[0];
+        season = next ? next.season : seasons[0];
+      }
+      var upNext = eps.filter(function (e) { return L.resumeAt(e.key); })[0] || eps.filter(function (e) { return !L.isWatched(e.key); })[0] || eps[0];
+      detailBackdrop(s.backdrop).forEach(function (n) { if (n) sc.el.appendChild(n); });
+      var list = h('div', { class: 'episodes' });
+      eps.filter(function (e) { return e.season === season; }).forEach(function (e) {
+        var p = L.progress(e.key);
+        var still = CS.tmdb.image(e.still, 'w300');
+        list.appendChild(h('div', { class: 'episode f', onclick: function () { CS.player.play(e); } }, [
+          h('div', { class: 'still' }, [still ? h('img', { src: still, alt: '' }) : h('span', { text: 'E' + e.episode }),
+            p && p.dur && !p.watched && p.pos > 60 ? h('div', { class: 'bar' }, [h('i', { style: { width: (p.pos / p.dur * 100) + '%' } })]) : null]),
+          h('div', { class: 'ep-text' }, [
+            h('b', { text: e.episode + '. ' + e.title }),
+            h('span', { class: 'ep-meta', text: [e.runtime ? CS.formatRuntime(e.runtime) : '', e.airDate || ''].filter(Boolean).join(' · ') }),
+            h('p', { text: e.overview || '' })
+          ]),
+          L.isWatched(e.key) ? h('div', { class: 'tick', text: '✓' }) : null
+        ]));
+      });
+      var resume = upNext && L.resumeAt(upNext.key);
+      sc.el.appendChild(h('div', { class: 'detail-body' }, [
+        h('div', { class: 'detail-text' }, [
+          h('h1', { text: s.title }),
+          h('div', { class: 'meta' }, metaLine(s, null).concat([h('span', { text: seasons.length + (seasons.length === 1 ? ' season' : ' seasons') })])),
+          h('p', { class: 'overview short', text: s.overview || '' }),
+          h('div', { class: 'buttons' }, [
+            upNext ? h('button', { class: 'btn primary f autofocus', onclick: function () { CS.player.play(upNext); } },
+              [h('span', { class: 'icon', text: '▶' }), (resume ? 'Resume ' : 'Play ') + 'S' + upNext.season + ' E' + upNext.episode]) : null,
+            h('button', { class: 'btn f', text: 'Mark season watched', onclick: function () {
+              eps.filter(function (e) { return e.season === season; }).forEach(function (e) { L.setWatched(e.key, true); });
+              build(); } })
+          ]),
+          h('div', { class: 'seasons remember' }, seasons.map(function (n) {
+            var b = h('button', { class: 'chip f' + (n === season ? ' active' : ''), text: 'Season ' + n,
+                                  onclick: function () { season = n; build(); CS.nav.focus(CS.$('.chip.active', sc.el)); } });
+            return b;
+          })),
+          list
+        ])
+      ]));
+    }
+    build();
+    sc.refresh = build;
+    return sc;
+  }
+
+  // MARK: - Search
+
+  function searchScreen() {
+    var input = h('input', { class: 'f search-input autofocus', type: 'text', placeholder: 'Search movies, shows and episodes' });
+    var results = h('div', { class: 'grid' });
+    function run() {
+      var q = input.value.trim().toLowerCase();
+      results.innerHTML = '';
+      if (q.length < 2) return;
+      var movies = L.movies().filter(function (m) { return match(m, q); });
+      var shows = L.shows().filter(function (s) { return match(s, q); });
+      shows.forEach(function (s) { results.appendChild(posterCard(showEntry(s), function () { show(showScreen(s.key)); })); });
+      movies.forEach(function (m) { results.appendChild(posterCard(m, function () { show(movieScreen(m)); })); });
+      if (!movies.length && !shows.length) results.appendChild(h('p', { class: 'empty', text: 'No matches for "' + input.value + '".' }));
+    }
+    function match(x, q) {
+      return String(x.title).toLowerCase().indexOf(q) >= 0 ||
+        (x.genres || []).some(function (g) { return g.toLowerCase().indexOf(q) >= 0; }) ||
+        (x.cast || []).some(function (c) { return c.toLowerCase().indexOf(q) >= 0; });
+    }
+    input.addEventListener('input', run);
+    return screen('search', [h('header', { class: 'bar-top' }, [h('h1', { text: 'Search' })]), input, results]);
+  }
+
+  // MARK: - Settings
+
+  function field(label, input, hint) {
+    return h('label', { class: 'field' }, [h('span', { text: label }), input, hint ? h('small', { text: hint }) : null]);
+  }
+  function textInput(value, type, placeholder) {
+    return h('input', { class: 'f', type: type || 'text', value: value || '', placeholder: placeholder || '',
+                        autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  }
+
+  function settingsScreen() {
+    var sc = screen('settings', []);
+    function build() {
+      sc.el.innerHTML = '';
+      var srcs = L.sources(), folders = L.folders();
+      var tmdbInput = textInput(CS.store.get('tmdbKey', ''), 'text', CS.defaultTmdbKey ? 'Using the built-in key. Paste your own to change it.' : 'TMDB API key or read access token');
+      sc.el.appendChild(h('header', { class: 'bar-top' }, [h('h1', { text: 'Settings' })]));
+      sc.el.appendChild(h('section', { class: 'panel' }, [
+        h('h2', { text: 'Sources' }),
+        srcs.length ? null : h('p', { class: 'hint', text: 'No sources yet. Add the server or bucket where your videos are.' }),
+        h('div', { class: 'list' }, srcs.map(function (s) {
+          return h('div', { class: 'list-row' }, [
+            h('div', { class: 'list-text' }, [h('b', { text: s.name }), h('span', { text: sourceDetail(s) })]),
+            h('button', { class: 'btn small primary f', text: 'Add a folder', onclick: function () { show(browserScreen(s, '/')); } }),
+            (s.type === 'webdav' || s.type === 's3') ? h('button', { class: 'btn small f', text: 'Edit', onclick: function () { show(sourceForm(s.type, s)); } }) : null,
+            h('button', { class: 'btn small f', text: 'Remove', onclick: function () {
+              confirm('Remove ' + s.name + '?', 'Remove', function () {
+                L.removeSource(s.id).catch(function () {}); build(); CS.nav.focusFirst(sc.el); }); } })
+          ]);
+        })),
+        h('button', { class: 'btn f' + (srcs.length ? '' : ' autofocus primary'), text: '+ Add a source', onclick: function () { show(sourceTypeScreen()); } })
+      ]));
+      sc.el.appendChild(h('section', { class: 'panel' }, [
+        h('h2', { text: 'Library folders' }),
+        folders.length ? null : h('p', { class: 'hint', text: 'Add a folder from one of your sources and Cinestash finds the movies and episodes in it.' }),
+        h('div', { class: 'list' }, folders.map(function (f) {
+          var src = L.source(f.sourceID);
+          return h('div', { class: 'list-row' }, [
+            h('div', { class: 'list-text' }, [h('b', { text: f.name }), h('span', { text: (src ? src.name : '?') + ' · ' + f.path })]),
+            h('button', { class: 'btn small f', text: 'Remove', onclick: function () {
+              confirm('Remove ' + f.name + ' from the library?', 'Remove', function () { L.removeFolder(f.id); build(); CS.nav.focusFirst(sc.el); }); } })
+          ]);
+        })),
+        folders.length ? h('button', { class: 'btn f', text: L.isScanning() ? 'Scanning…' : 'Scan for new videos', onclick: function () { CS.app.scan(); } }) : null
+      ]));
+      sc.el.appendChild(h('section', { class: 'panel' }, [
+        h('h2', { text: 'Posters and details (TMDB)' }),
+        h('p', { class: 'hint', text: 'Get a free key at themoviedb.org → Settings → API. Either the API key or the read access token works.' }),
+        field('TMDB key', tmdbInput),
+        h('div', { class: 'buttons' }, [
+          h('button', { class: 'btn f', text: 'Save key', onclick: function () {
+            CS.store.set('tmdbKey', tmdbInput.value.trim());
+            if (!tmdbInput.value.trim()) return CS.toast('Key removed.');
+            CS.tmdb.test().then(function () { CS.toast('Key works. Fetching posters…'); CS.app.scan(); },
+                                function (e) { CS.toast(e.message); });
+          } }),
+          h('button', { class: 'btn f', text: 'Fetch all details again', onclick: function () { L.refetchDetails(); CS.app.scanStatus(); } })
+        ])
+      ]));
+      sc.el.appendChild(h('section', { class: 'panel' }, [
+        h('h2', { text: 'About' }),
+        h('p', { class: 'hint', text: 'Cinestash TV ' + CS.version + '. Videos play straight from your own storage; nothing is uploaded anywhere. Passwords stay on this TV.' })
+      ]));
+    }
+    build();
+    sc.refresh = build;
+    // Keep the folder list and scan button up to date while a scan runs.
+    L.onChange(function () {
+      if (!document.body.contains(sc.el) || sc.el.classList.contains('hidden') || sc.el.contains(document.activeElement)) return;
+      var f = CS.nav.current(), label = f && f.textContent;
+      build();
+      var again = CS.$$('.f', sc.el).filter(function (b) { return b.textContent === label; })[0];
+      if (again) CS.nav.focus(again, true); else if (sc.el.contains(f) === false && f && !document.body.contains(f)) CS.nav.focusFirst(sc.el);
+    });
+    return sc;
+  }
+
+  var TYPE_NAMES = { webdav: 'WebDAV', s3: 'S3 bucket', gdrive: 'Google Drive', onedrive: 'OneDrive',
+    dropbox: 'Dropbox', box: 'Box', mega: 'MEGA' };
+
+  function sourceDetail(s) {
+    if (s.type === 's3') return 'S3 bucket · ' + s.bucket;
+    if (s.type === 'webdav') return 'WebDAV · ' + s.url;
+    var who = s.detail || s.email || (s.folderHandle ? 'Shared folder link' : '');
+    return TYPE_NAMES[s.type] + (who ? ' · ' + who : '');
+  }
+
+  /// After a new source connects: close the add pages and pick a folder from it.
+  function finishAdd(saved, existing) {
+    CS.toast('Connected to ' + saved.name + '.');
+    while (stack.length > 1 && /\bform\b|\badd-source\b/.test(stack[stack.length - 1].el.className)) stack.pop().el.remove();
+    var top = stack[stack.length - 1];
+    top.el.classList.remove('hidden');
+    if (top.refresh) top.refresh();
+    if (!existing) show(browserScreen(saved, '/')); else CS.nav.focusFirst(top.el);
+  }
+
+  function sourceTypeScreen() {
+    var pick = function (type) { return function () { show(type === 'phone' ? phoneScreen() : type === 'mega' ? megaForm() : sourceForm(type, null)); }; };
+    var card = function (type, title, text, first) {
+      return h('div', { class: 'type-card f' + (first ? ' autofocus' : ''), onclick: pick(type) }, [h('b', { text: title }), h('p', { text: text })]);
+    };
+    return screen('settings add-source', [
+      h('header', { class: 'bar-top' }, [h('h1', { text: 'Add a source' })]),
+      h('div', { class: 'type-cards' }, [
+        card('phone', 'From my iPhone', 'Google Drive, OneDrive, Dropbox, Box, MEGA and every other account in the Cinestash iPhone app. Scan a code and they appear here.', true),
+        card('mega', 'MEGA', 'Sign in with your MEGA e-mail and password, or open a shared folder link.')
+      ]),
+      h('div', { class: 'type-cards' }, [
+        card('webdav', 'WebDAV server', 'Nextcloud, Synology or QNAP, pCloud, Koofr, Hetzner Storage Box, Seafile, rclone serve webdav, and others.'),
+        card('s3', 'S3-compatible bucket', 'Amazon S3, Backblaze B2, Wasabi, Cloudflare R2, DigitalOcean Spaces, MinIO, iDrive e2, and others.')
+      ])
+    ]);
+  }
+
+  function megaForm() {
+    var mode = 'account';
+    var email = textInput('', 'email', 'you@example.com');
+    var password = textInput('', 'password');
+    var code = textInput('', 'text', 'Only if your account asks for one');
+    var link = textInput('', 'url', 'https://mega.nz/folder/…#…');
+    var name = textInput('', 'text', 'e.g. Films from Sam');
+    var accountRows = h('div', { class: 'form' }, [field('E-mail', email), field('Password', password),
+      field('Two-factor code', code, 'The 6-digit code from your authenticator app, if you use one.')]);
+    var linkRows = h('div', { class: 'form hidden' }, [field('Folder link', link, 'Include everything after the # sign.'), field('Name', name)]);
+    var toggle = h('button', { class: 'btn small f', text: 'Use a shared folder link instead', onclick: function () {
+      mode = mode === 'account' ? 'link' : 'account';
+      accountRows.classList.toggle('hidden', mode !== 'account');
+      linkRows.classList.toggle('hidden', mode === 'account');
+      toggle.textContent = mode === 'account' ? 'Use a shared folder link instead' : 'Sign in to my account instead';
+    } });
+    var status = h('p', { class: 'hint' });
+    var go = h('button', { class: 'btn primary f', text: 'Connect', onclick: function () {
+      var body = mode === 'account'
+        ? { email: email.value.trim(), password: password.value, mfa: code.value.trim() }
+        : { link: link.value.trim() };
+      if (mode === 'account' && (!body.email || !body.password)) { status.textContent = 'Type your e-mail and password.'; return; }
+      if (mode === 'link' && !body.link) { status.textContent = 'Paste the folder link.'; return; }
+      status.className = 'hint';
+      status.textContent = mode === 'account' ? 'Signing in to MEGA… (this can take a few seconds)' : 'Opening the folder…';
+      CS.api.megaLogin(body).then(function (session) {
+        var src = Object.assign({ type: 'mega' }, session);
+        src.name = mode === 'account' ? 'MEGA' : (name.value.trim() || 'MEGA shared folder');
+        src.detail = mode === 'account' ? session.email : 'Shared folder link';
+        return L.saveSource(src).then(function (saved) {
+          return CS.api.list(saved.id, '/').then(function () { status.textContent = ''; finishAdd(saved, false); });
+        });
+      }).catch(function (e) { status.className = 'hint error'; status.textContent = e.message; });
+    } });
+    return screen('settings form', [
+      h('header', { class: 'bar-top' }, [h('h1', { text: 'Add MEGA' })]),
+      h('div', { class: 'form' }, [accountRows, linkRows, h('div', { class: 'buttons' }, [go, toggle]), status])
+    ]);
+  }
+
+  /// Shows a QR code for the Cinestash iPhone app, then adds whatever accounts it sends.
+  function phoneScreen() {
+    var qrBox = h('div', { class: 'qr' }, [h('p', { class: 'hint', text: 'Getting ready…' })]);
+    var added = h('div', { class: 'list' });
+    var status = h('p', { class: 'hint' });
+    var done = h('button', { class: 'btn primary f autofocus', text: 'Done', onclick: function () { CS.api.pairStop(); back(); } });
+    var sc = screen('settings add-source phone', [
+      h('header', { class: 'bar-top' }, [h('h1', { text: 'Add from my iPhone' })]),
+      h('div', { class: 'phone-pair' }, [
+        qrBox,
+        h('div', { class: 'phone-steps' }, [
+          h('ol', {}, [
+            h('li', { text: 'Make sure the iPhone is on the same Wi-Fi as the TV.' }),
+            h('li', { text: 'Open the iPhone Camera and point it at this code.' }),
+            h('li', { text: 'Tap the Cinestash link, choose the accounts to send, then tap Send to TV.' })
+          ]),
+          status, added, h('div', { class: 'buttons' }, [done])
+        ])
+      ])
+    ]);
+    var stopped = false;
+    function poll() {
+      if (stopped) return;
+      if (!document.body.contains(sc.el)) { stopped = true; CS.api.pairStop(); return; }
+      CS.api.pairStatus().then(function (b) {
+        (b.received || []).reduce(function (chain, src) {
+          return chain.then(function () {
+            var same = L.sources().filter(function (o) { return o.type === src.type && o.name === src.name && (o.detail || '') === (src.detail || ''); })[0];
+            if (same) src.id = same.id;
+            return L.saveSource(src).then(function () {
+              added.appendChild(h('div', { class: 'list-row' }, [h('div', { class: 'list-text' }, [
+                h('b', { text: (same ? 'Updated ' : 'Added ') + src.name }), h('span', { text: sourceDetail(src) })])]));
+              status.textContent = 'Now choose Done, then Add a folder next to the new source to put its videos in your library.';
+            });
+          });
+        }, Promise.resolve()).then(function () { setTimeout(poll, 1500); });
+      }, function () { setTimeout(poll, 3000); });
+    }
+    CS.api.pairStart().then(function (p) {
+      var host = (p.hosts || []).filter(function (a) { return a.indexOf('169.254.') !== 0; })[0] || (p.hosts || [])[0];
+      if (!host) throw new Error('The TV isn\'t connected to a network.');
+      var link = 'cinestash://tv?h=' + host + ':' + p.port + '&i=' + p.id + '&k=' + p.key;
+      var qr = qrcode(0, 'M');
+      qr.addData(link);
+      qr.make();
+      qrBox.innerHTML = qr.createSvgTag({ cellSize: 8, margin: 3, scalable: true });
+      poll();
+    }).catch(function (e) { qrBox.innerHTML = ''; status.className = 'hint error'; status.textContent = 'Couldn\'t get ready: ' + e.message; });
+    return sc;
+  }
+
+  function sourceForm(type, existing) {
+    var s = existing ? Object.assign({}, existing) : { type: type, pathStyle: true, region: 'us-east-1' };
+    var inputs = {};
+    var rows;
+    if (type === 'webdav') {
+      inputs.name = textInput(s.name, 'text', 'e.g. Home NAS');
+      inputs.url = textInput(s.url, 'url', 'https://nas.local:5006/video');
+      inputs.username = textInput(s.username);
+      inputs.password = textInput(s.password, 'password');
+      rows = [field('Name', inputs.name), field('Server address', inputs.url, 'The WebDAV address, including the port and folder if needed.'),
+              field('User name', inputs.username), field('Password', inputs.password, 'Use an app password where your provider offers one.')];
+    } else {
+      inputs.name = textInput(s.name, 'text', 'e.g. Backblaze');
+      inputs.endpoint = textInput(s.endpoint, 'url', 's3.eu-central-003.backblazeb2.com');
+      inputs.region = textInput(s.region, 'text', 'us-east-1');
+      inputs.bucket = textInput(s.bucket);
+      inputs.prefix = textInput(s.prefix, 'text', 'optional, e.g. Movies');
+      inputs.accessKey = textInput(s.accessKey);
+      inputs.secretKey = textInput(s.secretKey, 'password');
+      var pathBtn = h('button', { class: 'btn small f', type: 'button', onclick: function (e) {
+        e.preventDefault(); s.pathStyle = !s.pathStyle; pathBtn.textContent = s.pathStyle ? 'Path-style addresses: On' : 'Path-style addresses: Off'; } });
+      pathBtn.textContent = s.pathStyle !== false ? 'Path-style addresses: On' : 'Path-style addresses: Off';
+      rows = [field('Name', inputs.name), field('Endpoint', inputs.endpoint), field('Region', inputs.region),
+              field('Bucket', inputs.bucket), field('Folder in the bucket', inputs.prefix),
+              field('Access key ID', inputs.accessKey), field('Secret access key', inputs.secretKey), pathBtn];
+    }
+    var status = h('p', { class: 'hint' });
+    var saveBtn = h('button', { class: 'btn primary f', text: existing ? 'Save' : 'Connect', onclick: function () {
+      Object.keys(inputs).forEach(function (k) { s[k] = inputs[k].value.trim(); });
+      if (type === 'webdav' && !/^https?:\/\//i.test(s.url)) s.url = 'https://' + s.url;
+      if (!s.name) s.name = type === 'webdav' ? (s.url.replace(/^https?:\/\//, '').split('/')[0]) : s.bucket;
+      status.textContent = 'Connecting…';
+      L.saveSource(s).then(function (saved) {
+        return CS.api.list(saved.id, '/').then(function () {
+          status.textContent = '';
+          finishAdd(saved, existing);
+        });
+      }).catch(function (e) { status.textContent = 'Couldn\'t connect: ' + e.message; });
+    } });
+    return screen('settings form', [
+      h('header', { class: 'bar-top' }, [h('h1', { text: (existing ? 'Edit ' : 'Add ') + (type === 'webdav' ? 'WebDAV server' : 'S3 bucket') })]),
+      h('div', { class: 'form' }, rows.concat([h('div', { class: 'buttons' }, [saveBtn]), status]))
+    ]);
+  }
+
+  function browserScreen(src, path) {
+    var list = h('div', { class: 'list' }, [h('p', { class: 'hint', text: 'Loading…' })]);
+    var sc = screen('settings browser', [
+      h('header', { class: 'bar-top' }, [h('h1', { text: path === '/' ? src.name : path.split('/').pop() }), h('span', { class: 'count-label', text: path })]),
+      h('div', { class: 'buttons' }, [
+        h('button', { class: 'btn primary f autofocus', text: 'Add this folder to the library', onclick: function () {
+          var f = L.addFolder(src.id, path);
+          if (!f) return CS.toast('That folder is already in the library.');
+          CS.toast('Added ' + f.name + '. Scanning…');
+          openTab('settings');
+          CS.app.scan();
+        } })
+      ]),
+      list
+    ]);
+    CS.api.list(src.id, path).then(function (entries) {
+      list.innerHTML = '';
+      var dirs = entries.filter(function (e) { return e.folder && e.name.charAt(0) !== '.'; })
+        .sort(function (a, b) { return a.name.localeCompare(b.name); });
+      var videos = entries.filter(function (e) { return !e.folder && CS.videoExtensions.indexOf(CS.ext(e.name)) >= 0; });
+      dirs.forEach(function (d) {
+        list.appendChild(h('div', { class: 'list-row f folder', onclick: function () { show(browserScreen(src, d.path)); } },
+          [h('span', { class: 'folder-icon', html: '<svg viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>' }), h('div', { class: 'list-text' }, [h('b', { text: d.name })])]));
+      });
+      list.appendChild(h('p', { class: 'hint', text: videos.length ? videos.length + ' video(s) directly in this folder.' :
+        (dirs.length ? '' : 'This folder is empty.') }));
+    }, function (e) {
+      list.innerHTML = '';
+      list.appendChild(h('p', { class: 'hint error', text: 'Couldn\'t open this folder: ' + e.message }));
+    });
+    return sc;
+  }
+
+  CS.ui = {
+    show: show, back: back, openTab: openTab, dialog: dialog, confirm: confirm,
+    refresh: function () { var top = stack[stack.length - 1]; if (top && top.refresh && !top.el.contains(document.activeElement)) top.refresh(); },
+    movie: function (m) { show(movieScreen(m)); },
+    showPage: function (k) { show(showScreen(k)); }
+  };
+})();

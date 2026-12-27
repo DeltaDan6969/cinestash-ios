@@ -1,0 +1,317 @@
+/* The library: sources (WebDAV servers, S3 buckets), the folders added from them, the videos
+   found in those folders, TMDB details, and watch progress. Kept in localStorage on the TV. */
+(function () {
+  var S = CS.store;
+  var sources = S.get('sources', []);
+  var folders = S.get('folders', []);
+  var items = S.get('items', {});
+  var shows = S.get('shows', {});
+  var progress = S.get('progress', {});
+  var listeners = [];
+  var scanning = false;
+
+  function save(which) {
+    if (!which || which === 'sources') S.set('sources', sources);
+    if (!which || which === 'folders') S.set('folders', folders);
+    if (!which || which === 'items') S.set('items', items);
+    if (!which || which === 'shows') S.set('shows', shows);
+    if (!which || which === 'progress') S.set('progress', progress);
+  }
+  function changed(what) { listeners.forEach(function (fn) { fn(what); }); }
+
+  function showKey(title) { return String(title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
+
+  /// The show's name for an episode: from the file name, or its folder ("Show/Season 1/01.mkv").
+  function showTitleFor(parsed, path) {
+    if (parsed.title && !/^\d+$/.test(parsed.title)) return parsed.title;
+    var parts = path.split('/').filter(Boolean);
+    parts.pop();
+    var folder = parts.pop() || '';
+    if (/^(season|series|staffel|saison)\s*\d+$|^s\d{1,2}$/i.test(folder)) folder = parts.pop() || folder;
+    return CS.parseName(folder).title || folder || 'Unknown show';
+  }
+
+  function itemKey(sourceID, path) { return sourceID + '|' + path; }
+
+  // MARK: - Scanning
+
+  function walk(sourceID, root, onFile, onFolderDone) {
+    var queue = [root], seen = 0;
+    function next() {
+      if (!queue.length || seen > 3000) return Promise.resolve();
+      var path = queue.shift();
+      seen++;
+      return CS.api.list(sourceID, path).then(function (entries) {
+        var subs = entries.filter(function (e) { return !e.folder && CS.subtitleExtensions.indexOf(CS.ext(e.name)) >= 0; });
+        entries.forEach(function (e) {
+          if (e.folder) { if (e.name.charAt(0) !== '.') queue.push(e.path); }
+          else if (CS.videoExtensions.indexOf(CS.ext(e.name)) >= 0 && e.name.charAt(0) !== '.') {
+            var base = CS.baseName(e.name).toLowerCase();
+            e.subs = subs.filter(function (s) { return s.name.toLowerCase().indexOf(base) === 0; })
+              .map(function (s) { return { path: s.path, name: s.name }; });
+            onFile(e);
+          }
+        });
+        if (onFolderDone) onFolderDone(seen, queue.length);
+        return next();
+      });
+    }
+    return next();
+  }
+
+  function scanFolder(folder, onStatus) {
+    var found = {};
+    return walk(folder.sourceID, folder.path, function (e) {
+      var key = itemKey(folder.sourceID, e.path);
+      found[key] = true;
+      var existing = items[key];
+      var parsed = CS.parseName(e.name);
+      var item = existing || { key: key, added: e.modified || Date.now() };
+      item.sourceID = folder.sourceID;
+      item.folderID = folder.id;
+      item.path = e.path;
+      item.name = e.name;
+      item.size = e.size;
+      item.subs = e.subs;
+      if (!existing || !item.locked) {
+        item.kind = parsed.kind;
+        item.season = parsed.season || null;
+        item.episode = parsed.episode || null;
+        item.year = parsed.year || null;
+        if (parsed.kind === 'episode') {
+          var title = showTitleFor(parsed, e.path);
+          item.show = showKey(title);
+          if (!shows[item.show]) shows[item.show] = { key: item.show, title: title, year: parsed.year || null };
+          item.title = existing && existing.title && existing.tmdbTried ? existing.title : 'Episode ' + parsed.episode;
+        } else {
+          item.title = existing && existing.tmdbTried ? existing.title : parsed.title;
+          item.show = null;
+        }
+      }
+      items[key] = item;
+    }, function (done, left) {
+      if (onStatus) onStatus('Scanning ' + folder.name + '… ' + done + ' folders');
+    }).then(function () {
+      // Only after a full listing: drop videos that are no longer there.
+      Object.keys(items).forEach(function (k) {
+        if (items[k].folderID === folder.id && !found[k]) delete items[k];
+      });
+    });
+  }
+
+  function cleanShows() {
+    var used = {};
+    Object.keys(items).forEach(function (k) { if (items[k].show) used[items[k].show] = true; });
+    Object.keys(shows).forEach(function (k) { if (!used[k]) delete shows[k]; });
+  }
+
+  // MARK: - TMDB details
+
+  function fetchDetails(onStatus) {
+    if (!CS.tmdb.hasKey()) return Promise.resolve();
+    var movies = Object.keys(items).map(function (k) { return items[k]; })
+      .filter(function (i) { return i.kind === 'movie' && !i.tmdbTried; });
+    var showList = Object.keys(shows).map(function (k) { return shows[k]; }).filter(function (s) { return !s.tmdbTried; });
+    var total = movies.length + showList.length, done = 0;
+    function status() { if (onStatus && total) onStatus('Fetching posters ' + (++done) + ' of ' + total + '…'); }
+
+    var chain = Promise.resolve();
+    movies.forEach(function (item) {
+      chain = chain.then(function () {
+        status();
+        return CS.tmdb.findMovie(item.title, item.year).then(function (m) {
+          item.tmdbTried = true;
+          if (m) Object.assign(item, m);
+        }, function () {});
+      });
+    });
+    showList.forEach(function (show) {
+      chain = chain.then(function () {
+        status();
+        return CS.tmdb.findShow(show.title, show.year).then(function (s) {
+          show.tmdbTried = true;
+          if (s) Object.assign(show, s);
+        }, function () {});
+      });
+    });
+    // Episode names and pictures, one season at a time.
+    chain = chain.then(function () {
+      var seasons = {};
+      Object.keys(items).forEach(function (k) {
+        var i = items[k];
+        if (i.kind !== 'episode' || i.tmdbTried) return;
+        var show = shows[i.show];
+        if (!show || !show.tmdbID) return;
+        var sk = show.tmdbID + '/' + i.season;
+        (seasons[sk] = seasons[sk] || { show: show, season: i.season, items: [] }).items.push(i);
+      });
+      var c = Promise.resolve();
+      Object.keys(seasons).forEach(function (sk) {
+        var group = seasons[sk];
+        c = c.then(function () {
+          return CS.tmdb.season(group.show.tmdbID, group.season).then(function (episodes) {
+            group.items.forEach(function (i) {
+              i.tmdbTried = true;
+              var ep = episodes[i.episode];
+              if (ep) { i.title = ep.title || i.title; i.overview = ep.overview; i.still = ep.still; i.runtime = ep.runtime; i.airDate = ep.airDate; }
+            });
+          }, function () { group.items.forEach(function (i) { i.tmdbTried = true; }); });
+        });
+      });
+      return c;
+    });
+    return chain;
+  }
+
+  // MARK: - Public
+
+  CS.library = {
+    onChange: function (fn) { listeners.push(fn); },
+    sources: function () { return sources.slice(); },
+    source: function (id) { return sources.filter(function (s) { return s.id === id; })[0] || null; },
+    saveSource: function (src) {
+      if (!src.id) src.id = CS.uid();
+      var i = sources.map(function (s) { return s.id; }).indexOf(src.id);
+      if (i >= 0) sources[i] = src; else sources.push(src);
+      save('sources');
+      changed('sources');
+      return CS.api.register().then(function () { return src; });
+    },
+    /// Updates saved fields (new tokens) without telling the screens or the service.
+    patchSource: function (id, fields) {
+      var src = CS.library.source(id);
+      if (!src) return;
+      Object.keys(fields).forEach(function (k) { src[k] = fields[k]; });
+      save('sources');
+    },
+    removeSource: function (id) {
+      sources = sources.filter(function (s) { return s.id !== id; });
+      folders.filter(function (f) { return f.sourceID === id; }).forEach(function (f) { CS.library.removeFolder(f.id, true); });
+      save();
+      changed('sources');
+      return CS.api.register();
+    },
+    folders: function () { return folders.slice(); },
+    addFolder: function (sourceID, path) {
+      if (folders.some(function (f) { return f.sourceID === sourceID && f.path === path; })) return null;
+      var src = CS.library.source(sourceID);
+      var name = path === '/' ? (src ? src.name : 'Folder') : path.split('/').filter(Boolean).pop();
+      var folder = { id: CS.uid(), sourceID: sourceID, path: path, name: name };
+      folders.push(folder);
+      save('folders');
+      changed('folders');
+      return folder;
+    },
+    removeFolder: function (id, quiet) {
+      folders = folders.filter(function (f) { return f.id !== id; });
+      Object.keys(items).forEach(function (k) { if (items[k].folderID === id) delete items[k]; });
+      cleanShows();
+      if (!quiet) { save(); changed('items'); }
+    },
+
+    isScanning: function () { return scanning; },
+    /// Lists every folder again, then fetches missing TMDB details. Calls onStatus with progress text.
+    scan: function (onStatus) {
+      if (scanning) return Promise.resolve();
+      scanning = true;
+      var errors = [];
+      var chain = CS.api.ensureRegistered();
+      folders.forEach(function (f) {
+        chain = chain.then(function () {
+          return scanFolder(f, onStatus).catch(function (e) { errors.push(f.name + ': ' + e.message); });
+        });
+      });
+      return chain.then(function () {
+        cleanShows();
+        save('items'); save('shows');
+        changed('items');
+        return fetchDetails(onStatus);
+      }).then(function () {
+        save('items'); save('shows');
+        scanning = false;
+        changed('items');
+        if (onStatus) onStatus(errors.length ? 'Couldn\'t read ' + errors.join('; ') : '');
+        return errors;
+      }, function (e) {
+        scanning = false;
+        if (onStatus) onStatus('Scan stopped: ' + e.message);
+        throw e;
+      });
+    },
+    refetchDetails: function () {
+      Object.keys(items).forEach(function (k) { items[k].tmdbTried = false; });
+      Object.keys(shows).forEach(function (k) { shows[k].tmdbTried = false; });
+      return CS.library.scan();
+    },
+
+    item: function (key) { return items[key] || null; },
+    show: function (key) { return shows[key] || null; },
+    movies: function () {
+      return Object.keys(items).map(function (k) { return items[k]; }).filter(function (i) { return i.kind === 'movie'; });
+    },
+    shows: function () {
+      var latest = {};
+      Object.keys(items).forEach(function (k) {
+        var i = items[k];
+        if (i.show) latest[i.show] = Math.max(latest[i.show] || 0, i.added || 0);
+      });
+      return Object.keys(shows).map(function (k) { var s = shows[k]; s.added = latest[k] || 0; return s; });
+    },
+    episodes: function (showKey) {
+      return Object.keys(items).map(function (k) { return items[k]; })
+        .filter(function (i) { return i.show === showKey; })
+        .sort(function (a, b) { return (a.season - b.season) || (a.episode - b.episode); });
+    },
+    isEmpty: function () { return !Object.keys(items).length; },
+
+    // MARK: Progress
+    progress: function (key) { return progress[key] || null; },
+    setProgress: function (key, position, duration) {
+      if (!duration || !isFinite(duration)) return;
+      // Watched once nearly at the end (the credits); rewatching from the start keeps the tick.
+      var finished = position / duration > 0.92 || (duration > 600 && duration - position < 120);
+      var before = progress[key];
+      var watched = finished || !!(before && before.watched && position < 60);
+      progress[key] = { pos: finished ? 0 : position, dur: duration, at: Date.now(), watched: watched };
+      save('progress');
+    },
+    setWatched: function (key, watched) {
+      var p = progress[key] || { pos: 0, dur: 0 };
+      p.watched = watched; p.pos = 0; p.at = Date.now();
+      progress[key] = p;
+      save('progress');
+      changed('progress');
+    },
+    isWatched: function (key) { return !!(progress[key] && progress[key].watched); },
+    resumeAt: function (key) {
+      var p = progress[key];
+      return p && !p.watched && p.pos > 60 ? p.pos : 0;
+    },
+    /// In-progress videos, then the next episode of shows watched lately.
+    continueWatching: function () {
+      var list = [], usedShows = {};
+      Object.keys(progress).map(function (k) { return { key: k, p: progress[k] }; })
+        .filter(function (x) { return items[x.key]; })
+        .sort(function (a, b) { return b.p.at - a.p.at; })
+        .forEach(function (x) {
+          var item = items[x.key];
+          if (item.show && usedShows[item.show]) return;
+          if (!x.p.watched && x.p.pos > 60) {
+            list.push(item);
+            if (item.show) usedShows[item.show] = true;
+          } else if (x.p.watched && item.show) {
+            var eps = CS.library.episodes(item.show);
+            var i = eps.indexOf(item);
+            var next = eps.slice(i + 1).filter(function (e) { return !CS.library.isWatched(e.key); })[0];
+            if (next) { list.push(next); usedShows[item.show] = true; }
+          }
+        });
+      return list.slice(0, 20);
+    },
+    nextEpisode: function (item) {
+      if (!item.show) return null;
+      var eps = CS.library.episodes(item.show);
+      return eps[eps.indexOf(item) + 1] || null;
+    }
+  };
+})();
