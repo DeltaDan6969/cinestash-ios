@@ -1,0 +1,7 @@
+{
+  "name": "com.cinestash.tv.service",
+  "version": "1.0.0",
+  "description": "Cinestash TV: lists folders on the user's storage and streams their videos to the TV's player",
+  "main": "service.js",
+  "license": "UNLICENSED"
+}

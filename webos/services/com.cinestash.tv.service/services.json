@@ -1,0 +1,14 @@
+{
+  "id": "com.cinestash.tv.service",
+  "description": "Cinestash TV service",
+  "services": [
+    {
+      "name": "com.cinestash.tv.service",
+      "description": "Lists folders and streams video for Cinestash TV",
+      "commands": [
+        { "name": "start", "description": "Starts the local server; returns its port and token", "public": true },
+        { "name": "keepAlive", "description": "Subscription that keeps the service running while the app is open", "public": true }
+      ]
+    }
+  ]
+}

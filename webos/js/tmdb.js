@@ -1,0 +1,81 @@
+/* Posters and details from TMDB, with the user's own free key (Settings). Accepts either the
+   short "API key" or the long "API read access token" from themoviedb.org. */
+(function () {
+  var API = 'https://api.themoviedb.org/3';
+  var IMG = 'https://image.tmdb.org/t/p/';
+
+  function key() { return (CS.store.get('tmdbKey', '') || '').trim(); }
+
+  function get(path, params) {
+    var k = key();
+    var q = Object.keys(params || {}).filter(function (p) { return params[p] !== null && params[p] !== undefined && params[p] !== ''; })
+      .map(function (p) { return encodeURIComponent(p) + '=' + encodeURIComponent(params[p]); });
+    var headers = {};
+    if (k.length > 40) headers.Authorization = 'Bearer ' + k; else q.push('api_key=' + encodeURIComponent(k));
+    q.push('language=' + encodeURIComponent(CS.store.get('language', 'en-GB')));
+    return fetch(API + path + '?' + q.join('&'), { headers: headers }).then(function (r) {
+      if (r.status === 401) throw new Error('TMDB refused the key. Check it in Settings.');
+      if (!r.ok) throw new Error('TMDB answered ' + r.status);
+      return r.json();
+    });
+  }
+
+  function year(date) { return date && date.length >= 4 ? +date.slice(0, 4) : null; }
+
+  CS.tmdb = {
+    hasKey: function () { return !!key(); },
+    image: function (path, size) { return path ? IMG + (size || 'w342') + path : null; },
+    test: function () { return get('/configuration'); },
+
+    /// The best match's details, ready to merge into a library item, or null.
+    findMovie: function (title, y) {
+      return get('/search/movie', { query: title, year: y }).then(function (r) {
+        var m = (r.results || [])[0];
+        if (!m && y) return get('/search/movie', { query: title }).then(function (r2) { return (r2.results || [])[0]; });
+        return m;
+      }).then(function (m) {
+        if (!m) return null;
+        return get('/movie/' + m.id, { append_to_response: 'credits,release_dates' }).then(function (d) {
+          return {
+            tmdbID: d.id, title: d.title || title, year: year(d.release_date) || y, overview: d.overview,
+            poster: d.poster_path, backdrop: d.backdrop_path, runtime: d.runtime || null,
+            rating: d.vote_average ? Math.round(d.vote_average * 10) / 10 : null,
+            genres: (d.genres || []).map(function (g) { return g.name; }),
+            cast: ((d.credits && d.credits.cast) || []).slice(0, 8).map(function (c) { return c.name; }),
+            collection: d.belongs_to_collection ? d.belongs_to_collection.name : null
+          };
+        });
+      });
+    },
+
+    findShow: function (title, y) {
+      return get('/search/tv', { query: title, first_air_date_year: y }).then(function (r) {
+        var s = (r.results || [])[0];
+        if (!s && y) return get('/search/tv', { query: title }).then(function (r2) { return (r2.results || [])[0]; });
+        return s;
+      }).then(function (s) {
+        if (!s) return null;
+        return get('/tv/' + s.id, { append_to_response: 'credits' }).then(function (d) {
+          return {
+            tmdbID: d.id, title: d.name || title, year: year(d.first_air_date), overview: d.overview,
+            poster: d.poster_path, backdrop: d.backdrop_path,
+            rating: d.vote_average ? Math.round(d.vote_average * 10) / 10 : null,
+            genres: (d.genres || []).map(function (g) { return g.name; }),
+            cast: ((d.credits && d.credits.cast) || []).slice(0, 8).map(function (c) { return c.name; })
+          };
+        });
+      });
+    },
+
+    /// { episodeNumber: { title, overview, still, runtime, airDate } } for one season.
+    season: function (showID, number) {
+      return get('/tv/' + showID + '/season/' + number).then(function (d) {
+        var out = {};
+        (d.episodes || []).forEach(function (e) {
+          out[e.episode_number] = { title: e.name, overview: e.overview, still: e.still_path, runtime: e.runtime || null, airDate: e.air_date };
+        });
+        return out;
+      });
+    }
+  };
+})();

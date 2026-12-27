@@ -1,0 +1,145 @@
+/* Remote control: moves the focus with the arrow keys to the nearest item in that direction,
+   OK presses it, Back goes back. The Magic Remote's pointer focuses what it's over.
+   Anything with class "f" can be focused. A ".remember" container (a row of posters) returns
+   the focus to the item last used in it. */
+(function () {
+  var KEY = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, OK: 13, BACK: 461, ESC: 27, BACKSPACE: 8,
+              PLAY: 415, PAUSE: 19, STOP: 413, FF: 417, RW: 412, PLAYPAUSE: 179 };
+  CS.KEY = KEY;
+  var current = null;
+  var handlers = [];     // overriding key handlers (dialogs, player), last one first
+
+  function visible(el) {
+    if (!el.offsetParent && getComputedStyle(el).position !== 'fixed') return false;
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  /// The layer the focus may move in: the top dialog, or the page.
+  function layer() {
+    var dialogs = CS.$$('.dialog');
+    if (dialogs.length) return dialogs[dialogs.length - 1];
+    return document.body.classList.contains('playing') ? CS.$('#player') : CS.$('#app');
+  }
+
+  function focusables() {
+    return CS.$$('.f', layer()).filter(function (el) { return !el.disabled && visible(el); });
+  }
+
+  function center(r) { return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
+
+  function best(from, dir) {
+    var a = from.getBoundingClientRect(), ca = center(a);
+    var winner = null, score = Infinity;
+    focusables().forEach(function (el) {
+      if (el === from || el.contains(from)) return;
+      var b = el.getBoundingClientRect(), cb = center(b);
+      var main, cross, overlap;
+      if (dir === 'left' || dir === 'right') {
+        main = dir === 'right' ? b.left - a.right : a.left - b.right;
+        if (dir === 'right' ? cb.x <= ca.x + 1 : cb.x >= ca.x - 1) return;
+        overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        cross = overlap > 0 ? 0 : Math.abs(cb.y - ca.y);
+      } else {
+        main = dir === 'down' ? b.top - a.bottom : a.top - b.bottom;
+        if (dir === 'down' ? cb.y <= ca.y + 1 : cb.y >= ca.y - 1) return;
+        overlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        cross = overlap > 0 ? Math.abs(cb.x - ca.x) * 0.2 : Math.abs(cb.x - ca.x);
+      }
+      var s = Math.max(main, -20) + cross * 3;
+      if (s < score) { score = s; winner = el; }
+    });
+    if (!winner) return null;
+    // Entering a row from outside it: back to the item last used there.
+    var row = winner.closest('.remember');
+    if (row && !row.contains(from) && row._last && row.contains(row._last) && visible(row._last)) return row._last;
+    return winner;
+  }
+
+  function scrollIntoView(el) {
+    var margin = 80;
+    var node = el.parentElement;
+    while (node && node !== document.body) {
+      var style = getComputedStyle(node);
+      var r = el.getBoundingClientRect(), p = node.getBoundingClientRect();
+      if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight) {
+        if (r.top < p.top + margin) node.scrollTop -= (p.top + margin - r.top);
+        else if (r.bottom > p.bottom - margin) node.scrollTop += (r.bottom - (p.bottom - margin));
+      }
+      if (/(auto|scroll|hidden)/.test(style.overflowX) && node.scrollWidth > node.clientWidth) {
+        if (r.left < p.left + margin) node.scrollLeft -= (p.left + margin - r.left);
+        else if (r.right > p.right - margin) node.scrollLeft += (r.right - (p.right - margin));
+      }
+      node = node.parentElement;
+    }
+  }
+
+  function focus(el, quiet) {
+    if (!el) return;
+    if (current && current !== el) current.classList.remove('focused');
+    current = el;
+    el.classList.add('focused');
+    document.body.classList.toggle('side-open', !!el.closest('#side'));
+    var row = el.closest('.remember');
+    if (row) row._last = el;
+    if (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA') el.focus();
+    else if (document.activeElement && document.activeElement !== document.body && document.activeElement !== el) document.activeElement.blur();
+    if (!quiet) scrollIntoView(el);
+    if (el._onFocus) el._onFocus();
+  }
+
+  function move(dir) {
+    if (!current || !document.body.contains(current) || !visible(current) || !layer().contains(current)) {
+      return CS.nav.focusFirst();
+    }
+    var next = best(current, dir);
+    if (next) focus(next);
+  }
+
+  document.addEventListener('keydown', function (e) {
+    for (var i = handlers.length - 1; i >= 0; i--) {
+      if (handlers[i](e) === true) { e.preventDefault(); return; }
+    }
+    var typing = document.activeElement && document.activeElement.tagName === 'INPUT';
+    switch (e.keyCode) {
+      case KEY.LEFT: if (typing && document.activeElement.value) return; move('left'); break;
+      case KEY.RIGHT: if (typing && document.activeElement.value) return; move('right'); break;
+      case KEY.UP: move('up'); break;
+      case KEY.DOWN: move('down'); break;
+      case KEY.OK:
+        if (typing) { document.activeElement.blur(); return; }
+        if (current && document.body.contains(current)) current.click();
+        break;
+      case KEY.BACK: case KEY.ESC:
+        CS.ui.back();
+        break;
+      case KEY.BACKSPACE:
+        if (typing) return;
+        CS.ui.back();
+        break;
+      default: return;
+    }
+    e.preventDefault();
+  });
+
+  // Magic Remote pointer: focus follows it.
+  document.addEventListener('mouseover', function (e) {
+    var el = e.target.closest && e.target.closest('.f');
+    if (el && layer().contains(el)) focus(el, true);
+  });
+
+  CS.nav = {
+    focus: focus,
+    current: function () { return current; },
+    focusFirst: function (root) {
+      var list = root ? CS.$$('.f', root).filter(visible) : focusables();
+      var preferred = list.filter(function (el) { return el.classList.contains('autofocus'); })[0];
+      focus(preferred || list[0]);
+    },
+    /// A handler that sees keys first; return true from it to keep a key. Returns a remover.
+    pushHandler: function (fn) {
+      handlers.push(fn);
+      return function () { handlers = handlers.filter(function (h) { return h !== fn; }); };
+    }
+  };
+})();
