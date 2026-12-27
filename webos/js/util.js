@@ -139,3 +139,23 @@ CS.parseName = (function () {
     return { kind: 'movie', title: clean(base), year: null };
   };
 })();
+
+// Icons drawn as SVG, because TV fonts often lack symbols like ▶ ✓ ★ ↺ (they show as boxes).
+CS.icons = {
+  play: '<path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.6-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor" stroke="none"/>',
+  pause: '<rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/>',
+  back: '<path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 3.5v4.4h4.4"/><text x="12.3" y="15.2" font-size="7.2" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none" font-family="Arial, sans-serif">10</text>',
+  forward: '<path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 3.5v4.4h-4.4"/><text x="11.7" y="15.2" font-size="7.2" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none" font-family="Arial, sans-serif">30</text>',
+  next: '<path d="M5 5.5v13l9-6.5z" fill="currentColor" stroke="none"/><rect x="16" y="5.5" width="3" height="13" rx="1" fill="currentColor" stroke="none"/>',
+  audio: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke="none"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/>',
+  subtitles: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 12.5h5M14 12.5h3M7 15.5h3M12 15.5h5"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  star: '<path d="M12 3.6l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8z" fill="currentColor" stroke="none"/>'
+};
+CS.icon = function (name, cls) {
+  return '<svg class="ico' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
+    ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + CS.icons[name] + '</svg>';
+};
+CS.icons.restart = '<path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 3.5v4.4h4.4"/>';
+CS.icons.info = '<circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.6" r="1.2" fill="currentColor" stroke="none"/>';
+CS.icons.eye = '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>';

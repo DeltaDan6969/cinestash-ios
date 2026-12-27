@@ -82,7 +82,7 @@
     var p = entry.key && L.progress(entry.key);
     return h('div', { class: 'card poster f', onclick: onClick }, [
       poster ? h('img', { src: poster, alt: '' }) : h('div', { class: 'noart' }, [h('span', { text: entry.title })]),
-      L.isWatched(entry.key) ? h('div', { class: 'tick', text: '✓' }) : null,
+      L.isWatched(entry.key) ? h('div', { class: 'tick', html: CS.icon('check') }) : null,
       p && !p.watched && p.pos > 60 && p.dur ? h('div', { class: 'bar' }, [h('i', { style: { width: (p.pos / p.dur * 100) + '%' } })]) : null,
       entry.unwatched ? h('div', { class: 'count', text: String(entry.unwatched) }) : null,
       h('div', { class: 'caption' }, [h('b', { text: entry.title }), entry.year ? h('span', { text: String(entry.year) }) : null])
@@ -172,7 +172,7 @@
         h('p', { class: 'overview', text: (showInfo ? item.overview || info.overview : info.overview) || '' }),
         h('div', { class: 'buttons' }, [
           h('button', { class: 'btn primary f', onclick: function () { CS.player.play(item); } },
-            [h('span', { class: 'icon', text: '▶' }), resume ? 'Resume · ' + CS.formatLeft((L.progress(item.key).dur || 0) - resume) :
+            [h('span', { class: 'icon', html: CS.icon('play') }), resume ? 'Resume · ' + CS.formatLeft((L.progress(item.key).dur || 0) - resume) :
               (showInfo ? 'Play S' + item.season + ' E' + item.episode : 'Play')]),
           h('button', { class: 'btn f', text: 'Details', onclick: function () {
             show(showInfo ? showScreen(item.show) : movieScreen(item)); } })
@@ -184,10 +184,10 @@
   function metaLine(info, item) {
     var parts = [];
     if (info.year) parts.push(String(info.year));
-    if (info.rating) parts.push('★ ' + info.rating);
+    if (info.rating) parts.push({ html: CS.icon('star', 'star') + ' ' + info.rating });
     if (item && item.runtime) parts.push(CS.formatRuntime(item.runtime));
     if (info.genres && info.genres.length) parts.push(info.genres.slice(0, 3).join(', '));
-    return parts.map(function (p) { return h('span', { text: p }); });
+    return parts.map(function (p) { return typeof p === 'string' ? h('span', { text: p }) : h('span', { html: p.html }); });
   }
 
   // MARK: - Movies & shows
@@ -245,25 +245,51 @@
       sc.el.innerHTML = '';
       var resume = L.resumeAt(item.key);
       var watched = L.isWatched(item.key);
+      var prog = L.progress(item.key);
+      var iconBtn = function (icon, label, fn) {
+        return h('button', { class: 'btn f', onclick: fn }, [h('span', { class: 'icon', html: CS.icon(icon) }), label]);
+      };
       var buttons = [
         h('button', { class: 'btn primary f autofocus', onclick: function () { CS.player.play(item); } },
-          [h('span', { class: 'icon', text: '▶' }), resume ? 'Resume · ' + CS.formatLeft(L.progress(item.key).dur - resume) : 'Play']),
-        resume ? h('button', { class: 'btn f', text: 'Play from start', onclick: function () { CS.player.play(item, 0); } }) : null,
-        h('button', { class: 'btn f', text: watched ? 'Mark unwatched' : 'Mark watched',
-                      onclick: function () { L.setWatched(item.key, !watched); build(); CS.nav.focusFirst(sc.el); } }),
-        h('button', { class: 'btn f', text: 'File info', onclick: function () { fileInfo(item); } })
+          [h('span', { class: 'icon', html: CS.icon('play') }), resume ? 'Resume' : 'Play']),
+        resume ? iconBtn('restart', 'From the start', function () { CS.player.play(item, 0); }) : null,
+        iconBtn(watched ? 'check' : 'eye', watched ? 'Watched' : 'Mark watched',
+                function () { L.setWatched(item.key, !watched); build(); CS.nav.focusFirst(sc.el); }),
+        iconBtn('info', 'File info', function () { fileInfo(item); })
       ];
-      detailBackdrop(item.backdrop).forEach(function (n) { if (n) sc.el.appendChild(n); });
+      var backdrop = CS.tmdb.image(item.backdrop, 'w1280');
       var poster = CS.tmdb.image(item.poster, 'w500');
-      sc.el.appendChild(h('div', { class: 'detail-body' }, [
-        poster ? h('img', { class: 'detail-poster', src: poster, alt: '' }) : null,
-        h('div', { class: 'detail-text' }, [
+      // Full-screen art: the backdrop, or the poster blurred when there is no backdrop.
+      if (backdrop) sc.el.appendChild(h('img', { class: 'backdrop', src: backdrop, alt: '' }));
+      else if (poster) sc.el.appendChild(h('img', { class: 'backdrop blurred', src: poster, alt: '' }));
+      sc.el.appendChild(h('div', { class: 'detail-shade' }));
+      var src = L.source(item.sourceID);
+      var facts = [
+        item.genres && item.genres.length ? ['Genres', item.genres.slice(0, 3).join(', ')] : null,
+        item.cast && item.cast.length ? ['Starring', item.cast.slice(0, 4).join(', ')] : null,
+        ['From', (src ? src.name : 'Unknown source') + (item.size ? ' · ' + (item.size / 1073741824).toFixed(1) + ' GB' : '') +
+                 (item.subs && item.subs.length ? ' · Subtitles' : '')]
+      ].filter(Boolean);
+      var metaBits = [];
+      if (item.year) metaBits.push(h('span', { text: String(item.year) }));
+      if (item.runtime) metaBits.push(h('span', { text: CS.formatRuntime(item.runtime) }));
+      if (item.rating) metaBits.push(h('span', { class: 'rating', html: CS.icon('star', 'star') + ' ' + item.rating }));
+      if (watched) metaBits.push(h('span', { class: 'badge', text: 'Watched' }));
+      sc.el.appendChild(h('div', { class: 'movie-body' }, [
+        h('div', { class: 'movie-main' }, [
           h('h1', { text: item.title }),
-          h('div', { class: 'meta' }, metaLine(item, item)),
-          h('p', { class: 'overview', text: item.overview || '' }),
-          item.cast && item.cast.length ? h('p', { class: 'cast', text: 'Starring ' + item.cast.slice(0, 5).join(', ') }) : null,
-          h('div', { class: 'buttons' }, buttons)
-        ])
+          h('div', { class: 'movie-meta' }, metaBits),
+          resume && prog.dur ? h('div', { class: 'resume-line' }, [
+            h('div', { class: 'bar' }, [h('i', { style: 'width:' + Math.min(100, resume / prog.dur * 100) + '%' })]),
+            h('span', { text: CS.formatLeft(prog.dur - resume) })
+          ]) : null,
+          h('div', { class: 'buttons' }, buttons),
+          item.overview ? h('p', { class: 'overview', text: item.overview }) : null
+        ]),
+        poster && backdrop ? h('img', { class: 'movie-poster', src: poster, alt: '' }) : null,
+        h('div', { class: 'facts' }, facts.map(function (f) {
+          return h('div', { class: 'fact' }, [h('span', { text: f[0] }), h('b', { text: f[1] })]);
+        }))
       ]));
     }
     build();
@@ -308,7 +334,7 @@
             h('span', { class: 'ep-meta', text: [e.runtime ? CS.formatRuntime(e.runtime) : '', e.airDate || ''].filter(Boolean).join(' · ') }),
             h('p', { text: e.overview || '' })
           ]),
-          L.isWatched(e.key) ? h('div', { class: 'tick', text: '✓' }) : null
+          L.isWatched(e.key) ? h('div', { class: 'tick', html: CS.icon('check') }) : null
         ]));
       });
       var resume = upNext && L.resumeAt(upNext.key);
@@ -319,7 +345,7 @@
           h('p', { class: 'overview short', text: s.overview || '' }),
           h('div', { class: 'buttons' }, [
             upNext ? h('button', { class: 'btn primary f autofocus', onclick: function () { CS.player.play(upNext); } },
-              [h('span', { class: 'icon', text: '▶' }), (resume ? 'Resume ' : 'Play ') + 'S' + upNext.season + ' E' + upNext.episode]) : null,
+              [h('span', { class: 'icon', html: CS.icon('play') }), (resume ? 'Resume ' : 'Play ') + 'S' + upNext.season + ' E' + upNext.episode]) : null,
             h('button', { class: 'btn f', text: 'Mark season watched', onclick: function () {
               eps.filter(function (e) { return e.season === season; }).forEach(function (e) { L.setWatched(e.key, true); });
               build(); } })
@@ -409,7 +435,7 @@
       ]));
       sc.el.appendChild(h('section', { class: 'panel' }, [
         h('h2', { text: 'Posters and details (TMDB)' }),
-        h('p', { class: 'hint', text: 'Get a free key at themoviedb.org → Settings → API. Either the API key or the read access token works.' }),
+        h('p', { class: 'hint', text: 'Get a free key at themoviedb.org, under Settings, then API. Either the API key or the read access token works.' }),
         field('TMDB key', tmdbInput),
         h('div', { class: 'buttons' }, [
           h('button', { class: 'btn f', text: 'Save key', onclick: function () {
