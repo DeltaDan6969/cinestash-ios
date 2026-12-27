@@ -365,8 +365,52 @@
     CS.nav.focusFirst(CS.$('#main .screen:not(.hidden)'));
   }
 
+  // MARK: Meta Quest: videos play in the app's own player, which handles MKV, Dolby and DTS sound.
+  // It reports back through CS.player.native(event).
+
+  var nativeItem = null;
+
+  function subLabel(it, s) {
+    return s.name.slice(CS.baseName(it.name).length).replace(/^[ ._-]+/, '').replace(/\.(srt|vtt|ass|ssa)$/i, '') || 'Subtitles';
+  }
+
+  function playNative(it, at) {
+    nativeItem = it;
+    var showInfo = it.show ? L.show(it.show) : null;
+    var resume = at === undefined ? L.resumeAt(it.key) : at;
+    CS.api.ensureRegistered().then(function () {
+      window.CSNative.play(JSON.stringify({
+        key: it.key,
+        url: CS.api.streamURL(it.sourceID, it.path),
+        title: showInfo ? 'S' + it.season + ' E' + it.episode + (it.title ? '  ·  ' + it.title : '') : it.title,
+        subtitle: showInfo ? showInfo.title : (it.year ? String(it.year) : ''),
+        resume: resume || 0,
+        hasNext: !!L.nextEpisode(it),
+        subs: (it.subs || []).map(function (s) {
+          return { url: CS.api.streamURL(it.sourceID, s.path), name: subLabel(it, s), ext: (/\.(\w+)$/.exec(s.name) || ['', 'srt'])[1].toLowerCase() };
+        })
+      }));
+    }, function (e) { CS.toast('Couldn\'t reach the Cinestash service: ' + e.message); });
+  }
+
+  function nativeEvent(ev) {
+    var it = nativeItem;
+    if (!it || !ev || ev.key !== it.key) return;
+    if (ev.d > 0 && ev.t > 5) L.setProgress(it.key, ev.type === 'ended' ? ev.d : ev.t, ev.d);
+    if (ev.type === 'ended' || ev.type === 'next') {
+      var next = L.nextEpisode(it);
+      if (next) return playNative(next, 0);
+    }
+    if (ev.type === 'closed') {
+      nativeItem = null;
+      CS.ui.refresh();
+    }
+  }
+
   CS.player = {
+    native: nativeEvent,
     play: function (it, at) {
+      if (window.CSNative) return playNative(it, at);
       if (!el) build();
       el.classList.remove('hidden');
       document.body.classList.add('playing');
@@ -376,7 +420,7 @@
       start(it, at);
       CS.nav.focusFirst(osd);
     },
-    isPlaying: function () { return !!item; }
+    isPlaying: function () { return !!item || !!nativeItem; }
   };
   document.addEventListener('visibilitychange', function () { if (document.hidden && item) { save(); video.pause(); } });
 })();
