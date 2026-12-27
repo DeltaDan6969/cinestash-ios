@@ -177,6 +177,13 @@
       changed('sources');
       return CS.api.register().then(function () { return src; });
     },
+    /// Updates saved fields (new tokens) without telling the screens or the service.
+    patchSource: function (id, fields) {
+      var src = CS.library.source(id);
+      if (!src) return;
+      Object.keys(fields).forEach(function (k) { src[k] = fields[k]; });
+      save('sources');
+    },
     removeSource: function (id) {
       sources = sources.filter(function (s) { return s.id !== id; });
       folders.filter(function (f) { return f.sourceID === id; }).forEach(function (f) { CS.library.removeFolder(f.id, true); });

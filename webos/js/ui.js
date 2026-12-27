@@ -133,7 +133,7 @@
           h('h1', { text: 'Welcome to Cinestash' }),
           h('p', { text: L.sources().length
             ? 'Add a folder with your movies or TV shows, then Cinestash finds everything in it.'
-            : 'Connect your own storage (a WebDAV server or an S3 bucket) and add the folders with your movies and shows.' }),
+            : 'Connect your storage (Google Drive, OneDrive, Dropbox, Box or MEGA from your iPhone, a WebDAV server or an S3 bucket) and add the folders with your movies and shows.' }),
           h('button', { class: 'btn primary f autofocus', text: L.sources().length ? 'Add a folder' : 'Add a source',
                         onclick: function () { L.sources().length ? openTab('settings') : show(sourceTypeScreen()); } })
         ]));
@@ -377,16 +377,16 @@
     function build() {
       sc.el.innerHTML = '';
       var srcs = L.sources(), folders = L.folders();
-      var tmdbInput = textInput(CS.store.get('tmdbKey', ''), 'text', 'TMDB API key or read access token');
+      var tmdbInput = textInput(CS.store.get('tmdbKey', ''), 'text', CS.defaultTmdbKey ? 'Using the built-in key. Paste your own to change it.' : 'TMDB API key or read access token');
       sc.el.appendChild(h('header', { class: 'bar-top' }, [h('h1', { text: 'Settings' })]));
       sc.el.appendChild(h('section', { class: 'panel' }, [
         h('h2', { text: 'Sources' }),
         srcs.length ? null : h('p', { class: 'hint', text: 'No sources yet. Add the server or bucket where your videos are.' }),
         h('div', { class: 'list' }, srcs.map(function (s) {
           return h('div', { class: 'list-row' }, [
-            h('div', { class: 'list-text' }, [h('b', { text: s.name }), h('span', { text: s.type === 's3' ? 'S3 bucket · ' + s.bucket : 'WebDAV · ' + s.url })]),
+            h('div', { class: 'list-text' }, [h('b', { text: s.name }), h('span', { text: sourceDetail(s) })]),
             h('button', { class: 'btn small primary f', text: 'Add a folder', onclick: function () { show(browserScreen(s, '/')); } }),
-            h('button', { class: 'btn small f', text: 'Edit', onclick: function () { show(sourceForm(s.type, s)); } }),
+            (s.type === 'webdav' || s.type === 's3') ? h('button', { class: 'btn small f', text: 'Edit', onclick: function () { show(sourceForm(s.type, s)); } }) : null,
             h('button', { class: 'btn small f', text: 'Remove', onclick: function () {
               confirm('Remove ' + s.name + '?', 'Remove', function () {
                 L.removeSource(s.id).catch(function () {}); build(); CS.nav.focusFirst(sc.el); }); } })
@@ -439,20 +439,133 @@
     return sc;
   }
 
+  var TYPE_NAMES = { webdav: 'WebDAV', s3: 'S3 bucket', gdrive: 'Google Drive', onedrive: 'OneDrive',
+    dropbox: 'Dropbox', box: 'Box', mega: 'MEGA' };
+
+  function sourceDetail(s) {
+    if (s.type === 's3') return 'S3 bucket · ' + s.bucket;
+    if (s.type === 'webdav') return 'WebDAV · ' + s.url;
+    var who = s.detail || s.email || (s.folderHandle ? 'Shared folder link' : '');
+    return TYPE_NAMES[s.type] + (who ? ' · ' + who : '');
+  }
+
+  /// After a new source connects: close the add pages and pick a folder from it.
+  function finishAdd(saved, existing) {
+    CS.toast('Connected to ' + saved.name + '.');
+    while (stack.length > 1 && /\bform\b|\badd-source\b/.test(stack[stack.length - 1].el.className)) stack.pop().el.remove();
+    var top = stack[stack.length - 1];
+    top.el.classList.remove('hidden');
+    if (top.refresh) top.refresh();
+    if (!existing) show(browserScreen(saved, '/')); else CS.nav.focusFirst(top.el);
+  }
+
   function sourceTypeScreen() {
-    var pick = function (type) { return function () { show(sourceForm(type, null)); }; };
-    return screen('settings', [
+    var pick = function (type) { return function () { show(type === 'phone' ? phoneScreen() : type === 'mega' ? megaForm() : sourceForm(type, null)); }; };
+    var card = function (type, title, text, first) {
+      return h('div', { class: 'type-card f' + (first ? ' autofocus' : ''), onclick: pick(type) }, [h('b', { text: title }), h('p', { text: text })]);
+    };
+    return screen('settings add-source', [
       h('header', { class: 'bar-top' }, [h('h1', { text: 'Add a source' })]),
       h('div', { class: 'type-cards' }, [
-        h('div', { class: 'type-card f autofocus', onclick: pick('webdav') }, [
-          h('b', { text: 'WebDAV server' }),
-          h('p', { text: 'Nextcloud, Synology or QNAP, pCloud, Koofr, Hetzner Storage Box, Seafile, rclone serve webdav, and others.' })]),
-        h('div', { class: 'type-card f', onclick: pick('s3') }, [
-          h('b', { text: 'S3-compatible bucket' }),
-          h('p', { text: 'Amazon S3, Backblaze B2, Wasabi, Cloudflare R2, DigitalOcean Spaces, MinIO, iDrive e2, and others.' })])
+        card('phone', 'From my iPhone', 'Google Drive, OneDrive, Dropbox, Box, MEGA and every other account in the Cinestash iPhone app. Scan a code and they appear here.', true),
+        card('mega', 'MEGA', 'Sign in with your MEGA e-mail and password, or open a shared folder link.')
       ]),
-      h('p', { class: 'hint wide', text: 'Using the iPhone app\'s other sources? Google Drive, Dropbox, OneDrive and MEGA can be reached through rclone serve webdav on a computer or NAS.' })
+      h('div', { class: 'type-cards' }, [
+        card('webdav', 'WebDAV server', 'Nextcloud, Synology or QNAP, pCloud, Koofr, Hetzner Storage Box, Seafile, rclone serve webdav, and others.'),
+        card('s3', 'S3-compatible bucket', 'Amazon S3, Backblaze B2, Wasabi, Cloudflare R2, DigitalOcean Spaces, MinIO, iDrive e2, and others.')
+      ])
     ]);
+  }
+
+  function megaForm() {
+    var mode = 'account';
+    var email = textInput('', 'email', 'you@example.com');
+    var password = textInput('', 'password');
+    var code = textInput('', 'text', 'Only if your account asks for one');
+    var link = textInput('', 'url', 'https://mega.nz/folder/…#…');
+    var name = textInput('', 'text', 'e.g. Films from Sam');
+    var accountRows = h('div', { class: 'form' }, [field('E-mail', email), field('Password', password),
+      field('Two-factor code', code, 'The 6-digit code from your authenticator app, if you use one.')]);
+    var linkRows = h('div', { class: 'form hidden' }, [field('Folder link', link, 'Include everything after the # sign.'), field('Name', name)]);
+    var toggle = h('button', { class: 'btn small f', text: 'Use a shared folder link instead', onclick: function () {
+      mode = mode === 'account' ? 'link' : 'account';
+      accountRows.classList.toggle('hidden', mode !== 'account');
+      linkRows.classList.toggle('hidden', mode === 'account');
+      toggle.textContent = mode === 'account' ? 'Use a shared folder link instead' : 'Sign in to my account instead';
+    } });
+    var status = h('p', { class: 'hint' });
+    var go = h('button', { class: 'btn primary f', text: 'Connect', onclick: function () {
+      var body = mode === 'account'
+        ? { email: email.value.trim(), password: password.value, mfa: code.value.trim() }
+        : { link: link.value.trim() };
+      if (mode === 'account' && (!body.email || !body.password)) { status.textContent = 'Type your e-mail and password.'; return; }
+      if (mode === 'link' && !body.link) { status.textContent = 'Paste the folder link.'; return; }
+      status.className = 'hint';
+      status.textContent = mode === 'account' ? 'Signing in to MEGA… (this can take a few seconds)' : 'Opening the folder…';
+      CS.api.megaLogin(body).then(function (session) {
+        var src = Object.assign({ type: 'mega' }, session);
+        src.name = mode === 'account' ? 'MEGA' : (name.value.trim() || 'MEGA shared folder');
+        src.detail = mode === 'account' ? session.email : 'Shared folder link';
+        return L.saveSource(src).then(function (saved) {
+          return CS.api.list(saved.id, '/').then(function () { status.textContent = ''; finishAdd(saved, false); });
+        });
+      }).catch(function (e) { status.className = 'hint error'; status.textContent = e.message; });
+    } });
+    return screen('settings form', [
+      h('header', { class: 'bar-top' }, [h('h1', { text: 'Add MEGA' })]),
+      h('div', { class: 'form' }, [accountRows, linkRows, h('div', { class: 'buttons' }, [go, toggle]), status])
+    ]);
+  }
+
+  /// Shows a QR code for the Cinestash iPhone app, then adds whatever accounts it sends.
+  function phoneScreen() {
+    var qrBox = h('div', { class: 'qr' }, [h('p', { class: 'hint', text: 'Getting ready…' })]);
+    var added = h('div', { class: 'list' });
+    var status = h('p', { class: 'hint' });
+    var done = h('button', { class: 'btn primary f autofocus', text: 'Done', onclick: function () { CS.api.pairStop(); back(); } });
+    var sc = screen('settings add-source phone', [
+      h('header', { class: 'bar-top' }, [h('h1', { text: 'Add from my iPhone' })]),
+      h('div', { class: 'phone-pair' }, [
+        qrBox,
+        h('div', { class: 'phone-steps' }, [
+          h('ol', {}, [
+            h('li', { text: 'Make sure the iPhone is on the same Wi-Fi as the TV.' }),
+            h('li', { text: 'Open the iPhone Camera and point it at this code.' }),
+            h('li', { text: 'Tap the Cinestash link, choose the accounts to send, then tap Send to TV.' })
+          ]),
+          status, added, h('div', { class: 'buttons' }, [done])
+        ])
+      ])
+    ]);
+    var stopped = false;
+    function poll() {
+      if (stopped) return;
+      if (!document.body.contains(sc.el)) { stopped = true; CS.api.pairStop(); return; }
+      CS.api.pairStatus().then(function (b) {
+        (b.received || []).reduce(function (chain, src) {
+          return chain.then(function () {
+            var same = L.sources().filter(function (o) { return o.type === src.type && o.name === src.name && (o.detail || '') === (src.detail || ''); })[0];
+            if (same) src.id = same.id;
+            return L.saveSource(src).then(function () {
+              added.appendChild(h('div', { class: 'list-row' }, [h('div', { class: 'list-text' }, [
+                h('b', { text: (same ? 'Updated ' : 'Added ') + src.name }), h('span', { text: sourceDetail(src) })])]));
+              status.textContent = 'Now choose Done, then Add a folder next to the new source to put its videos in your library.';
+            });
+          });
+        }, Promise.resolve()).then(function () { setTimeout(poll, 1500); });
+      }, function () { setTimeout(poll, 3000); });
+    }
+    CS.api.pairStart().then(function (p) {
+      var host = (p.hosts || []).filter(function (a) { return a.indexOf('169.254.') !== 0; })[0] || (p.hosts || [])[0];
+      if (!host) throw new Error('The TV isn\'t connected to a network.');
+      var link = 'cinestash://tv?h=' + host + ':' + p.port + '&i=' + p.id + '&k=' + p.key;
+      var qr = qrcode(0, 'M');
+      qr.addData(link);
+      qr.make();
+      qrBox.innerHTML = qr.createSvgTag({ cellSize: 8, margin: 3, scalable: true });
+      poll();
+    }).catch(function (e) { qrBox.innerHTML = ''; status.className = 'hint error'; status.textContent = 'Couldn\'t get ready: ' + e.message; });
+    return sc;
   }
 
   function sourceForm(type, existing) {
@@ -490,14 +603,7 @@
       L.saveSource(s).then(function (saved) {
         return CS.api.list(saved.id, '/').then(function () {
           status.textContent = '';
-          CS.toast('Connected to ' + saved.name + '.');
-          // Close the form (and the "Add a source" page before it), then pick a folder.
-          stack.pop().el.remove();
-          if (stack.length > 1 && CS.$('.type-cards', stack[stack.length - 1].el)) stack.pop().el.remove();
-          var top = stack[stack.length - 1];
-          top.el.classList.remove('hidden');
-          if (top.refresh) top.refresh();
-          if (!existing) show(browserScreen(saved, '/')); else CS.nav.focusFirst(top.el);
+          finishAdd(saved, existing);
         });
       }).catch(function (e) { status.textContent = 'Couldn\'t connect: ' + e.message; });
     } });

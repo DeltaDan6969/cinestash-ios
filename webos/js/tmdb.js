@@ -4,7 +4,7 @@
   var API = 'https://api.themoviedb.org/3';
   var IMG = 'https://image.tmdb.org/t/p/';
 
-  function key() { return (CS.store.get('tmdbKey', '') || '').trim(); }
+  function key() { return (CS.store.get('tmdbKey', '') || CS.defaultTmdbKey || '').trim(); }
 
   function get(path, params) {
     var k = key();

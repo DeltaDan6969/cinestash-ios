@@ -78,6 +78,11 @@ final class AppServices {
             whenReady { self.playback.play(openedFile: url) }
             return
         }
+        if url.scheme == "cinestash" && url.host == "tv" {
+            guard let link = TVLink(url: url) else { return }
+            whenReady { OpenRequest.shared.tvLink = link }
+            return
+        }
         if url.scheme == "cinestash" && url.host == "downloads" {
             whenReady { OpenRequest.shared.showDownloads = true }
             return

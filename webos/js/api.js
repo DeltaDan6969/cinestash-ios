@@ -69,15 +69,35 @@
       .then(function () { registered = true; });
   }
 
+  function post(path, body) {
+    return call(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  }
+
+  /// Saves tokens the service refreshed (and MEGA sessions it renewed), so they survive a restart.
+  function pullUpdates() {
+    if (!registered) return Promise.resolve();
+    return call('/updates').then(function (b) {
+      Object.keys(b.updates || {}).forEach(function (id) { CS.library.patchSource(id, b.updates[id]); });
+    }, function () {});
+  }
+  setInterval(pullUpdates, 60000);
+
   CS.api = {
     start: start,
     register: register,
+    pullUpdates: pullUpdates,
+    /// Signs in to MEGA: { email, password, mfa } or { link }. Resolves to the session fields.
+    megaLogin: function (body) { return post('/mega/login', body).then(function (b) { return b.session; }); },
+    /// Opens the receiver for accounts sent from the iPhone: { id, key, hosts, port }.
+    pairStart: function () { return call('/pair/start'); },
+    pairStatus: function () { return call('/pair/status'); },
+    pairStop: function () { return call('/pair/stop').catch(function () {}); },
     /// [{ name, path, folder, size, modified }] for one folder.
     list: function (sourceID, path) {
       var go = function () {
         return call('/list?source=' + encodeURIComponent(sourceID) + '&path=' + encodeURIComponent(path || '/'));
       };
-      return (registered ? go() : register().then(go)).then(function (b) { return b.items; }, function (e) {
+      return (registered ? go() : register().then(go)).then(function (b) { pullUpdates(); return b.items; }, function (e) {
         // The service may have restarted and forgotten the sources: send them once more.
         if (/Unknown source/.test(e.message)) return register().then(go).then(function (b) { return b.items; });
         throw e;

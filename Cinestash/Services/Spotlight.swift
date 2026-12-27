@@ -63,6 +63,8 @@ final class OpenRequest: ObservableObject {
     @Published var target: Target?
     /// Opens the Downloads page (Home's download button, or tapping the download on the Lock Screen).
     @Published var showDownloads = false
+    /// Set by scanning the code on Cinestash for LG TVs.
+    @Published var tvLink: TVLink?
 
     /// "m:<library key>" or "s:<show group>".
     func open(_ identifier: String, context: ModelContext) {

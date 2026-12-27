@@ -1,20 +1,26 @@
 # Cinestash for LG TVs (webOS)
 
 The full Cinestash app for LG TVs: browse your films and TV shows with the remote and play them
-on the TV. The TV reads your videos from a **WebDAV server** or **S3 storage** (Amazon S3,
-Backblaze B2, Cloudflare R2, Wasabi, MinIO...). For Google Drive, Dropbox, OneDrive or MEGA, run
-`rclone serve webdav` on a computer or NAS and add it as a WebDAV server.
+on the TV. It plays from:
+
+- **Google Drive, OneDrive, Dropbox and Box**: sent from the Cinestash iPhone app. On the TV choose
+  **Add a source → From my iPhone**, scan the code with the iPhone Camera and tap **Send to TV**.
+  These services only allow signing in through a web browser, which TVs don't have.
+- **MEGA**: sign in on the TV with your e-mail and password (or a shared folder link), or send it
+  from the iPhone.
+- **WebDAV servers** and **S3 storage** (Amazon S3, Backblaze B2, Cloudflare R2, Wasabi, MinIO...).
 
 Files that live only on the iPhone can't be reached from the TV.
 
 ## Installing on a rooted TV (Homebrew Channel)
 
 1. Build the package (or use the one you were sent): `npm i -g @webos-tools/cli`, then `./package.sh`.
-   This makes `dist/com.cinestash.tv_1.0.0_all.ipk`.
+   `TMDB_KEY=yourkey ./package.sh` builds a TMDB key in (it isn't stored in git).
+   This makes `dist/com.cinestash.tv_1.1.0_all.ipk`.
 2. Install it with **one** of these:
    - **webOS Dev Manager** (Windows/Mac/Linux): add the TV, then drag the .ipk onto it.
    - **SSH** (Homebrew Channel → Settings → turn on SSH): copy the file over and run
-     `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/install '{"id":"com.ares.defaultName","ipkUrl":"/tmp/com.cinestash.tv_1.0.0_all.ipk","subscribe":true}'`
+     `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/install '{"id":"com.ares.defaultName","ipkUrl":"/tmp/com.cinestash.tv_1.1.0_all.ipk","subscribe":true}'`
 3. Open **Cinestash** from the TV's app list.
 
 ## First run
@@ -44,6 +50,9 @@ New videos are picked up when the app opens (at most every 30 minutes) or with
   own video player can play them. It only listens on the TV itself (127.0.0.1) and needs a
   random token made at start-up.
 - Passwords and keys are kept in the app's storage on the TV only.
+- **From my iPhone** opens a second listener on the home network (port 9311) only while that page
+  is open, for 20 minutes at most. The QR code holds a one-off key; the iPhone encrypts the
+  accounts with it (AES-256-GCM), so nothing else on the Wi-Fi can read or fake them.
 
 ## Testing on a computer
 

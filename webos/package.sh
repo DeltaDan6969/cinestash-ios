@@ -6,6 +6,12 @@ OUT="${1:-dist}"
 STAGE="$(mktemp -d)"
 mkdir -p "$STAGE/app" "$OUT"
 cp -R appinfo.json index.html icon.png largeIcon.png splash.png css js "$STAGE/app/"
+# A built-in TMDB key, kept out of git: TMDB_KEY=... ./package.sh
+if [ -n "$TMDB_KEY" ]; then
+  printf 'CS.defaultTmdbKey = "%s";\n' "$TMDB_KEY" > "$STAGE/app/js/config.js"
+elif [ ! -f "$STAGE/app/js/config.js" ]; then
+  printf '// No built-in TMDB key.\n' > "$STAGE/app/js/config.js"
+fi
 ares-package "$STAGE/app" services/com.cinestash.tv.service -o "$OUT"
 rm -rf "$STAGE"
 ls -la "$OUT"
