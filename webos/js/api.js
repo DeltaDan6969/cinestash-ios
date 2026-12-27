@@ -112,6 +112,14 @@
       return start().then(function () { return fetch(CS.api.streamURL(sourceID, path)); })
         .then(function (r) { if (!r.ok) throw new Error('Error ' + r.status); return r.text(); });
     },
-    ensureRegistered: function () { return registered ? Promise.resolve() : register(); }
+    ensureRegistered: function () { return registered ? Promise.resolve() : register(); },
+    /// Subtitle tracks inside an MKV, and their lines between two times (milliseconds).
+    subTracks: function (sourceID, path) {
+      return call('/subs/tracks?source=' + encodeURIComponent(sourceID) + '&path=' + encodeURIComponent(path));
+    },
+    subLines: function (sourceID, path, track, from, to) {
+      return call('/subs/lines?source=' + encodeURIComponent(sourceID) + '&path=' + encodeURIComponent(path) +
+                  '&track=' + track + '&from=' + Math.floor(from) + '&to=' + Math.floor(to));
+    }
   };
 })();

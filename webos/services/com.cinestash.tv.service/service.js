@@ -16,6 +16,7 @@ var crypto = require('crypto');
 var os = require('os');
 var stream = require('stream');
 var clouds = require('./clouds');
+var mkv = require('./mkv');
 
 var SERVICE_ID = 'com.cinestash.tv.service';
 var PORT = 9310;
@@ -281,6 +282,8 @@ function proxyURL(target, headers, path, req, res) {
     out['content-type'] = mimeTypes[ext] || up.headers['content-type'] || 'application/octet-stream';
     if (!out['accept-ranges'] && up.statusCode === 206) out['accept-ranges'] = 'bytes';
     res.writeHead(up.statusCode, out);
+    var tap = subtitleTap(req);
+    if (tap) up.on('data', function (c) { try { tap.write(c); } catch (e) {} });
     up.pipe(res);
   });
   req.on('close', function () { if (upstream && upstream.abort) upstream.abort(); });
@@ -323,9 +326,106 @@ function proxyMega(info, path, req, res) {
         done(null, chunk.length ? chunk : undefined);
       }
     });
+    var tap = subtitleTap(req);
+    if (tap) dropper.on('data', function (c) { try { tap.write(c); } catch (e) {} });
     up.pipe(clouds.megaDecipher(info.mega, aligned)).pipe(dropper).pipe(res);
   });
   req.on('close', function () { if (upstream && upstream.abort) upstream.abort(); });
+}
+
+// MARK: - Reading part of a file (for subtitles inside MKVs)
+
+var targets = {};   // source|path -> { target, at }: cloud download links, reused for 5 minutes
+
+function fileTarget(src, path, cb) {
+  if (src.type === 'webdav') return cb(null, { url: joinURL(src.url, path), headers: davHeaders(src) });
+  if (src.type === 's3') return cb(null, { url: s3Link(src, path), headers: {} });
+  var k = src.id + '|' + path, t = targets[k];
+  if (t && Date.now() - t.at < 5 * 60 * 1000) return cb(null, t.target);
+  clouds.playback(src, path, function (err, info) {
+    if (err) return cb(err);
+    var target = info.mega ? { mega: info } : { url: info.redirect || info.url, headers: info.redirect ? {} : (info.headers || {}) };
+    targets[k] = { target: target, at: Date.now() };
+    cb(null, target);
+  });
+}
+
+/// Fetches length bytes from start. cb(err, buffer); the buffer is shorter at the end of the file.
+function readRange(src, path, start, length, cb) {
+  fileTarget(src, path, function (err, t) {
+    if (err) return cb(err);
+    var end = start + length - 1, aligned = start, url, headers = {};
+    if (t.mega) {
+      if (start >= t.mega.size) return cb(null, Buffer.alloc(0));
+      end = Math.min(end, t.mega.size - 1);
+      aligned = start - start % 16;
+      url = t.mega.link + '/' + aligned + '-' + end;
+    } else {
+      url = t.url;
+      Object.keys(t.headers || {}).forEach(function (h) { headers[h] = t.headers[h]; });
+      headers.Range = 'bytes=' + start + '-' + end;
+    }
+    var finished = false;
+    function done(e, b) { if (!finished) { finished = true; cb(e, b); } }
+    var upstream = request('GET', url, headers, null, function (e, res) {
+      if (e) return done(e.message || String(e));
+      if (res.statusCode === 416) { res.resume(); return done(null, Buffer.alloc(0)); }
+      if (res.statusCode >= 400) { res.resume(); delete targets[src.id + '|' + path]; return done('Storage answered ' + res.statusCode); }
+      // A server that ignores Range sends the whole file: only accept that near the start.
+      var skip = !t.mega && res.statusCode === 200 ? start : 0;
+      if (skip > 8 * 1048576) { res.resume(); if (upstream && upstream.abort) upstream.abort(); return done('This storage can\'t send part of a file.'); }
+      var body = t.mega ? res.pipe(clouds.megaDecipher(t.mega.mega, aligned)) : res;
+      var chunks = [], got = 0, want = skip + (start - aligned) + length;
+      body.on('data', function (c) {
+        chunks.push(c); got += c.length;
+        if (got >= want) { if (upstream && upstream.abort) upstream.abort(); finish(); }
+      });
+      body.on('end', finish);
+      body.on('error', function () { finish(); });
+      function finish() {
+        var all = Buffer.concat(chunks);
+        done(null, all.slice(skip + (start - aligned), skip + (start - aligned) + length));
+      }
+    });
+  });
+}
+
+// MARK: - Subtitles inside MKV files
+
+var subFiles = {};   // source|path -> { info, error, waiting, lines: { track: { key: line } }, cache, used }
+
+function subFile(src, path, cb) {
+  var k = src.id + '|' + path, f = subFiles[k];
+  if (f && (f.info || f.error)) { f.used = Date.now(); return cb(f.error, f); }
+  if (f) return f.waiting.push(cb);
+  // Keep a handful of files.
+  var keys = Object.keys(subFiles);
+  if (keys.length > 6) {
+    keys.sort(function (a, b) { return (subFiles[a].used || 0) - (subFiles[b].used || 0); });
+    delete subFiles[keys[0]];
+  }
+  f = subFiles[k] = { waiting: [cb], lines: {}, cache: {}, used: Date.now() };
+  mkv.open(function (start, length, done) { readRange(src, path, start, length, done); }, function (err, info) {
+    f.error = err || null;
+    f.info = info || null;
+    if (err) setTimeout(function () { if (subFiles[k] === f) delete subFiles[k]; }, 60000);
+    f.waiting.splice(0).forEach(function (w) { w(f.error, f); });
+  });
+}
+
+function addLine(f, line) {
+  var t = f.lines[line.track] = f.lines[line.track] || {};
+  t[line.s + '|' + line.text] = { s: line.s, e: line.e, text: line.text };
+}
+
+/// For the player's video requests: a tap that collects subtitle lines from MKVs whose track list
+/// is already known (the app asks for it as soon as a video opens).
+function subtitleTap(req) {
+  var u = urlLib.parse(req.url, true);
+  if (!/\.mkv$/i.test(u.query.path || '')) return null;
+  var f = subFiles[u.query.source + '|' + u.query.path];
+  if (!f || !f.info || !f.info.tracks.length) return null;
+  return new mkv.Tap(f.info, function (line) { addLine(f, line); });
 }
 
 // MARK: - Receiving accounts from the iPhone app
@@ -486,6 +586,30 @@ function handle(req, res) {
     });
   }
 
+  if (u.pathname === '/subs/tracks' || u.pathname === '/subs/lines') {
+    var ss = sources[u.query.source];
+    if (!ss) return sendJSON(res, 404, { error: 'Unknown source' });
+    var sp = u.query.path || '/';
+    if (!/\.mkv$/i.test(sp)) return sendJSON(res, 200, { tracks: [], lines: [] });
+    return subFile(ss, sp, function (err, f) {
+      if (err) return sendJSON(res, 200, { tracks: [], lines: [], error: err });
+      if (u.pathname === '/subs/tracks') {
+        return sendJSON(res, 200, { tracks: f.info.tracks.map(mkv.describe), index: f.info.hasIndex });
+      }
+      var track = +u.query.track, from = +u.query.from || 0, to = +u.query.to || from + 120000;
+      function reply(e) {
+        var t = f.lines[track] || {};
+        var lines = Object.keys(t).map(function (k) { return t[k]; })
+          .filter(function (l) { return l.e >= from && l.s < to; })
+          .sort(function (a, b) { return a.s - b.s; });
+        sendJSON(res, 200, { lines: lines, index: f.info.hasIndex, error: e || undefined });
+      }
+      if (!f.info.cues[track]) return reply();
+      mkv.linesBetween(f.info, track, from, to, function (start, length, done) { readRange(ss, sp, start, length, done); },
+        f.cache, function (e, lines) { (lines || []).forEach(function (l) { l.track = track; addLine(f, l); }); reply(e); });
+    });
+  }
+
   if (u.pathname === '/stream') {
     var s = sources[u.query.source];
     if (!s) return sendJSON(res, 404, { error: 'Unknown source' });
@@ -549,4 +673,4 @@ if (Service) {
   startServer(function (port) { console.log('Cinestash service on http://127.0.0.1:' + port + ' token ' + TOKEN); });
 }
 
-module.exports = { proxyMega: proxyMega, handle: handle, fromPhone: fromPhone, s3Presign: s3Presign, decodeXML: decodeXML, tag: tag, blocks: blocks };
+module.exports = { readRange: readRange, subFiles: subFiles, proxyMega: proxyMega, handle: handle, fromPhone: fromPhone, s3Presign: s3Presign, decodeXML: decodeXML, tag: tag, blocks: blocks };

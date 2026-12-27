@@ -21,11 +21,12 @@
   }
 
   CS.app = {
-    scan: function () {
-      if (CS.library.isScanning()) return CS.toast('Already scanning.');
+    scan: function (quiet) {
+      if (CS.library.isScanning()) return quiet ? null : CS.toast('Already scanning.');
       setStatus('Scanning…');
       return CS.library.scan(setStatus).then(function (errors) {
         if (!errors || !errors.length) setStatus('Library up to date');
+        if (errors && errors.added) CS.toast(errors.added === 1 ? 'Found 1 new video.' : 'Found ' + errors.added + ' new videos.');
         CS.ui.refresh();
       }, function (e) { setStatus(''); CS.toast('Scan stopped: ' + e.message); });
     },
@@ -50,6 +51,14 @@
         CS.app.scan();
       }
     }, function (e) { CS.toast(e.message + ' Restart the app to try again.'); });
+
+    // Left open (or in the background): look again every 3 hours, but never during a film.
+    setInterval(function () {
+      if (!CS.library.folders().length || CS.player.isPlaying()) return;
+      if (Date.now() - CS.store.get('lastScan', 0) < 3 * 60 * 60 * 1000) return;
+      CS.store.set('lastScan', Date.now());
+      CS.app.scan(true);
+    }, 10 * 60 * 1000);
 
     // Coming back to the app after a while: check for new videos.
     document.addEventListener('visibilitychange', function () {

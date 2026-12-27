@@ -59,7 +59,7 @@ CS.formatRuntime = function (minutes) {
 };
 
 CS.videoExtensions = ['mkv', 'mp4', 'm4v', 'mov', 'avi', 'ts', 'm2ts', 'mts', 'webm', 'wmv', 'mpg', 'mpeg', 'flv'];
-CS.subtitleExtensions = ['srt', 'vtt'];
+CS.subtitleExtensions = ['srt', 'vtt', 'ass', 'ssa'];
 
 CS.ext = function (name) {
   var i = String(name).lastIndexOf('.');
@@ -159,3 +159,19 @@ CS.icon = function (name, cls) {
 CS.icons.restart = '<path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 3.5v4.4h4.4"/>';
 CS.icons.info = '<circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.6" r="1.2" fill="currentColor" stroke="none"/>';
 CS.icons.eye = '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>';
+
+/// "eng" or "en-GB" as "English". Unknown codes are shown in capitals.
+CS.languageName = function (code) {
+  if (!code || code === 'und') return '';
+  var c = String(code).toLowerCase().split(/[-_]/)[0];
+  var names = { en: 'English', eng: 'English', fr: 'French', fre: 'French', fra: 'French', de: 'German', ger: 'German', deu: 'German',
+    es: 'Spanish', spa: 'Spanish', it: 'Italian', ita: 'Italian', pt: 'Portuguese', por: 'Portuguese', nl: 'Dutch', dut: 'Dutch', nld: 'Dutch',
+    sv: 'Swedish', swe: 'Swedish', no: 'Norwegian', nor: 'Norwegian', nob: 'Norwegian', da: 'Danish', dan: 'Danish', fi: 'Finnish', fin: 'Finnish',
+    pl: 'Polish', pol: 'Polish', cs: 'Czech', cze: 'Czech', ces: 'Czech', hu: 'Hungarian', hun: 'Hungarian', ro: 'Romanian', rum: 'Romanian', ron: 'Romanian',
+    el: 'Greek', gre: 'Greek', ell: 'Greek', tr: 'Turkish', tur: 'Turkish', ru: 'Russian', rus: 'Russian', uk: 'Ukrainian', ukr: 'Ukrainian',
+    ar: 'Arabic', ara: 'Arabic', he: 'Hebrew', heb: 'Hebrew', hi: 'Hindi', hin: 'Hindi', ja: 'Japanese', jpn: 'Japanese', ko: 'Korean', kor: 'Korean',
+    zh: 'Chinese', chi: 'Chinese', zho: 'Chinese', th: 'Thai', tha: 'Thai', vi: 'Vietnamese', vie: 'Vietnamese', id: 'Indonesian', ind: 'Indonesian',
+    ms: 'Malay', may: 'Malay', msa: 'Malay', bg: 'Bulgarian', bul: 'Bulgarian', hr: 'Croatian', hrv: 'Croatian', sr: 'Serbian', srp: 'Serbian',
+    sk: 'Slovak', slo: 'Slovak', slk: 'Slovak', sl: 'Slovenian', slv: 'Slovenian', cy: 'Welsh', wel: 'Welsh', cym: 'Welsh', ga: 'Irish', gle: 'Irish' };
+  return names[c] || String(code).toUpperCase();
+};

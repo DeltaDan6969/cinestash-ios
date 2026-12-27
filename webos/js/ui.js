@@ -71,6 +71,19 @@
     d.remove();
     if (back && document.body.contains(back)) CS.nav.focus(back); else CS.nav.focusFirst();
   }
+  /// A list to choose one from; options are { label, on, value }.
+  function menuPick(title, options, pick) {
+    var box = h('div', { class: 'dialog menu' }, [h('div', { class: 'dialog-box' }, [
+      h('h2', { text: title }),
+      h('div', { class: 'menu-list scroll' }, options.map(function (o) {
+        return h('button', { class: 'btn f menu-item' + (o.on ? ' on autofocus' : ''), onclick: function () { closeDialog(); pick(o.value); } },
+          [h('span', { class: 'menu-check', html: o.on ? CS.icon('check') : '' }), h('span', { text: o.label })]);
+      }))
+    ])]);
+    box._returnTo = CS.nav.current();
+    document.body.appendChild(box);
+    CS.nav.focusFirst(box);
+  }
   function confirm(title, label, action) {
     dialog(title, null, [{ label: label, action: action }, { label: 'Cancel' }]);
   }
@@ -148,15 +161,27 @@
         row('Continue Watching', cont.map(wideCard)),
         row('Recently Added Movies', movies.map(function (m) { return posterCard(m, function () { show(movieScreen(m)); }); })),
         row('TV Shows', shows.map(function (s) { return posterCard(showEntry(s), function () { show(showScreen(s.key)); }); })),
+        (function () {
+          var b = L.becauseYouWatched();
+          return b ? row('Because you watched ' + b.title, b.movies.map(movieCard)) : null;
+        })(),
         row('Unwatched Movies', L.movies().filter(function (m) { return !L.isWatched(m.key); })
-          .sort(function (a, b) { return (b.rating || 0) - (a.rating || 0); }).slice(0, 30)
-          .map(function (m) { return posterCard(m, function () { show(movieScreen(m)); }); }))
-      ].forEach(function (r) { if (r) sc.el.appendChild(r); });
+          .sort(function (a, b) { return (b.rating || 0) - (a.rating || 0); }).slice(0, 30).map(movieCard))
+      ].concat(
+        // Film series, then the biggest genres.
+        L.collections().slice(0, 6).map(function (c) { return row(c.name, c.movies.map(movieCard)); }),
+        L.genres(L.movies()).filter(function (g) { return g.count >= 4; }).slice(0, 6).map(function (g) {
+          return row(g.name, L.movies().filter(function (m) { return (m.genres || []).indexOf(g.name) >= 0; })
+            .sort(function (a, b) { return (b.rating || 0) - (a.rating || 0); }).slice(0, 30).map(movieCard));
+        })
+      ).forEach(function (r) { if (r) sc.el.appendChild(r); });
     }
     build();
     sc.refresh = build;
     return sc;
   }
+
+  function movieCard(m) { return posterCard(m, function () { show(movieScreen(m)); }); }
 
   function hero(item) {
     var showInfo = item.show ? L.show(item.show) : null;
@@ -201,8 +226,19 @@
 
   function gridScreen(cls, title, getList, open) {
     var sortIndex = CS.store.get('sort.' + cls, 0);
-    var unwatchedOnly = false;
+    var unwatchedOnly = false, genre = null, decade = null;
     var grid = h('div', { class: 'grid' });
+    var genreBtn = h('button', { class: 'btn small f', onclick: function () {
+      var gs = L.genres(getList());
+      menuPick('Genre', [{ label: 'All genres', on: !genre, value: null }].concat(gs.map(function (g) {
+        return { label: g.name + ' (' + g.count + ')', on: genre === g.name, value: g.name }; })), function (v) { genre = v; fill(); });
+    } });
+    var yearBtn = h('button', { class: 'btn small f', onclick: function () {
+      var ds = {};
+      getList().forEach(function (x) { if (x.year) ds[Math.floor(x.year / 10) * 10] = (ds[Math.floor(x.year / 10) * 10] || 0) + 1; });
+      menuPick('Years', [{ label: 'All years', on: !decade, value: null }].concat(Object.keys(ds).sort().reverse().map(function (d) {
+        return { label: d + 's (' + ds[d] + ')', on: decade === +d, value: +d }; })), function (v) { decade = v; fill(); });
+    } });
     var sortBtn = h('button', { class: 'btn small f', onclick: function () {
       sortIndex = (sortIndex + 1) % sorts.length; CS.store.set('sort.' + cls, sortIndex); fill(); } });
     var filterBtn = h('button', { class: 'btn small f', onclick: function () { unwatchedOnly = !unwatchedOnly; fill(); } });
@@ -210,7 +246,13 @@
     function fill() {
       sortBtn.textContent = 'Sort: ' + sorts[sortIndex].name;
       filterBtn.textContent = unwatchedOnly ? 'Showing: Unwatched' : 'Showing: All';
+      genreBtn.textContent = genre || 'Genre: All';
+      yearBtn.textContent = decade ? decade + 's' : 'Years: All';
+      genreBtn.classList.toggle('active', !!genre);
+      yearBtn.classList.toggle('active', !!decade);
       var list = getList().filter(function (x) { return !unwatchedOnly || (x.unwatched !== undefined ? x.unwatched > 0 : !L.isWatched(x.key)); })
+        .filter(function (x) { return !genre || (x.genres || []).indexOf(genre) >= 0; })
+        .filter(function (x) { return !decade || (x.year >= decade && x.year < decade + 10); })
         .sort(sorts[sortIndex].fn);
       count.textContent = list.length + (list.length === 1 ? ' title' : ' titles');
       grid.innerHTML = '';
@@ -219,10 +261,10 @@
         if (i === 0) card.classList.add('autofocus');
         grid.appendChild(card);
       });
-      if (!list.length) grid.appendChild(h('p', { class: 'empty', text: 'Nothing here yet. Add folders in Settings.' }));
+      if (!list.length) grid.appendChild(h('p', { class: 'empty', text: genre || decade || unwatchedOnly ? 'Nothing matches these filters.' : 'Nothing here yet. Add folders in Settings.' }));
     }
     fill();
-    return screen(cls, [h('header', { class: 'bar-top' }, [h('h1', { text: title }), count, sortBtn, filterBtn]), grid],
+    return screen(cls, [h('header', { class: 'bar-top' }, [h('h1', { text: title }), count, sortBtn, genreBtn, yearBtn, filterBtn]), grid],
                   { refresh: fill });
   }
 
@@ -255,7 +297,8 @@
         resume ? iconBtn('restart', 'From the start', function () { CS.player.play(item, 0); }) : null,
         iconBtn(watched ? 'check' : 'eye', watched ? 'Watched' : 'Mark watched',
                 function () { L.setWatched(item.key, !watched); build(); CS.nav.focusFirst(sc.el); }),
-        iconBtn('info', 'File info', function () { fileInfo(item); })
+        iconBtn('info', 'File info', function () { fileInfo(item); }),
+        CS.tmdb.hasKey() ? h('button', { class: 'btn f', text: 'Fix match', onclick: function () { fixMatch('movie', item.key, item.title, item.year); } }) : null
       ];
       var backdrop = CS.tmdb.image(item.backdrop, 'w1280');
       var poster = CS.tmdb.image(item.poster, 'w500');
@@ -348,7 +391,8 @@
               [h('span', { class: 'icon', html: CS.icon('play') }), (resume ? 'Resume ' : 'Play ') + 'S' + upNext.season + ' E' + upNext.episode]) : null,
             h('button', { class: 'btn f', text: 'Mark season watched', onclick: function () {
               eps.filter(function (e) { return e.season === season; }).forEach(function (e) { L.setWatched(e.key, true); });
-              build(); } })
+              build(); } }),
+            CS.tmdb.hasKey() ? h('button', { class: 'btn f', text: 'Fix match', onclick: function () { fixMatch('show', key, s.title, s.year); } }) : null
           ]),
           h('div', { class: 'seasons remember' }, seasons.map(function (n) {
             var b = h('button', { class: 'chip f' + (n === season ? ' active' : ''), text: 'Season ' + n,
@@ -362,6 +406,45 @@
     build();
     sc.refresh = build;
     return sc;
+  }
+
+  // MARK: - Fix match
+
+  /// Search TMDB and choose the right film or show when the wrong one was picked.
+  function fixMatch(kind, key, title, year) {
+    var input = textInput(title, 'text', kind === 'show' ? 'Show name' : 'Film title');
+    input.classList.add('autofocus');
+    var results = h('div', { class: 'match-list' });
+    var status = h('p', { class: 'hint' });
+    function run() {
+      var q = input.value.trim();
+      if (!q) return;
+      status.textContent = 'Searching…';
+      results.innerHTML = '';
+      var y = /\b(19|20)\d{2}$/.exec(q);
+      CS.tmdb.search(kind, y ? q.slice(0, -4).trim() : q, y ? +y[0] : undefined).then(function (list) {
+        status.textContent = list.length ? 'Choose the right one:' : 'Nothing found. Try fewer words, or add the year at the end.';
+        list.forEach(function (r) {
+          var img = CS.tmdb.image(r.poster, 'w154');
+          results.appendChild(h('button', { class: 'btn f match', onclick: function () {
+            closeDialog();
+            CS.toast('Updating…');
+            L.applyMatch(kind, key, r.id).then(function () { CS.toast('Updated to ' + r.title + (r.year ? ' (' + r.year + ')' : '') + '.');
+              var top = stack[stack.length - 1]; if (top && top.refresh) top.refresh(); },
+                                              function (e) { CS.toast(e.message); });
+          } }, [img ? h('img', { src: img, alt: '' }) : h('div', { class: 'noart' }),
+                h('span', {}, [h('b', { text: r.title }), h('em', { text: r.year ? String(r.year) : '' }),
+                               h('small', { text: (r.overview || '').slice(0, 140) + ((r.overview || '').length > 140 ? '…' : '') })])]));
+        });
+      }, function (e) { status.textContent = e.message; });
+    }
+    input.addEventListener('keydown', function (e) { if (e.keyCode === 13) run(); });
+    dialog('Fix match', h('div', { class: 'fix-match' }, [
+      h('div', { class: 'search-row' }, [input, h('button', { class: 'btn f', text: 'Search', onclick: run })]),
+      status, results
+    ]), [{ label: 'Cancel' }]);
+    CS.nav.focus(input);
+    run();
   }
 
   // MARK: - Search
