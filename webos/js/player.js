@@ -14,7 +14,7 @@
     video = h('video', { preload: 'auto' });
     fill = h('i', { class: 'fill' });
     buffered = h('i', { class: 'buffered' });
-    bar = h('div', { class: 'progress' }, [buffered, fill]);
+    bar = h('div', { class: 'progress f' }, [buffered, fill]);
     timeNow = h('span', { class: 'time' });
     timeLeft = h('span', { class: 'time right' });
     title = h('h1');
@@ -335,6 +335,12 @@
         case K.UP: case K.DOWN: showOSD(); CS.nav.focusFirst(osd); return true;
       }
       return false;
+    }
+    // On the progress bar: Left/Right skips (further each time while held), OK plays or pauses.
+    if (CS.nav.current() === bar) {
+      if (e.keyCode === K.LEFT || e.keyCode === K.RIGHT) { showOSD(); seekStep(e.keyCode === K.LEFT ? -1 : 1); return true; }
+      if (e.keyCode === K.OK) { showOSD(); togglePlay(); return true; }
+      if (e.keyCode === K.DOWN) { showOSD(); CS.nav.focus(CS.$('[data-action="play"]', osd)); return true; }
     }
     showOSD();   // any key while the controls show keeps them up
     var onBar = CS.nav.current() && osd.contains(CS.nav.current());

@@ -16,11 +16,11 @@ Files that live only on the iPhone can't be reached from the TV.
 
 1. Build the package (or use the one you were sent): `npm i -g @webos-tools/cli`, then `./package.sh`.
    `TMDB_KEY=yourkey ./package.sh` builds a TMDB key in (it isn't stored in git).
-   This makes `dist/com.cinestash.tv_1.3.0_all.ipk`.
+   This makes `dist/com.cinestash.tv_1.3.1_all.ipk`.
 2. Install it with **one** of these:
    - **webOS Dev Manager** (Windows/Mac/Linux): add the TV, then drag the .ipk onto it.
    - **SSH** (Homebrew Channel → Settings → turn on SSH): copy the file over and run
-     `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/install '{"id":"com.ares.defaultName","ipkUrl":"/tmp/com.cinestash.tv_1.3.0_all.ipk","subscribe":true}'`
+     `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/install '{"id":"com.ares.defaultName","ipkUrl":"/tmp/com.cinestash.tv_1.3.1_all.ipk","subscribe":true}'`
 3. Open **Cinestash** from the TV's app list.
 
 ## First run
@@ -47,6 +47,7 @@ kids profile. Only the first profile's progress is shared with a linked iPhone.
 | Arrows / OK | Move and choose |
 | Back | Go back; in a video, hide the controls, then stop |
 | Left / Right (controls hidden) | Skip back / forward; hold to skip further each time |
+| Up to the progress bar, then Left / Right | Skip while the controls show; OK plays or pauses |
 | Play, Pause, Stop, ⏩, ⏪ | Work as normal |
 | Red | Subtitles (and their style and timing) |
 | Green | Sound track |
