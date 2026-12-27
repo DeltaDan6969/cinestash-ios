@@ -41,6 +41,7 @@
   setInterval(remember, 500);
 
   function openTab(name) {
+    if (name === 'settings' && L.profile().kids) name = 'home';
     tab = name;
     CS.$$('#side .navitem').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === name); });
     var make = { home: homeScreen, movies: moviesScreen, shows: showsScreen, search: searchScreen, settings: settingsScreen }[name];
@@ -155,8 +156,27 @@
       var cont = L.continueWatching();
       var movies = L.movies().sort(function (a, b) { return b.added - a.added; }).slice(0, 30);
       var shows = L.shows().sort(function (a, b) { return b.added - a.added; }).slice(0, 30);
-      var heroItem = cont[0] || movies[0];
-      if (heroItem) sc.el.appendChild(hero(heroItem));
+      // The banner changes every 10 seconds between what you're watching and well-rated films with art,
+      // but not while you're on its buttons.
+      var heroItems = cont.slice(0, 2).concat(L.movies().filter(function (m) { return m.backdrop && !L.isWatched(m.key); })
+        .sort(function (a, b) { return (b.rating || 0) - (a.rating || 0); }).slice(0, 6))
+        .filter(function (x, i, all) { return all.indexOf(x) === i; });
+      if (!heroItems.length && movies[0]) heroItems = [movies[0]];
+      if (heroItems.length) {
+        var heroAt = 0;
+        var heroEl = hero(heroItems[0], heroItems.length, 0);
+        sc.el.appendChild(heroEl);
+        clearInterval(sc.heroTimer);
+        if (heroItems.length > 1) sc.heroTimer = setInterval(function () {
+          if (!document.body.contains(heroEl)) return clearInterval(sc.heroTimer);
+          if (heroEl.contains(document.activeElement) || heroEl.querySelector('.focused') || CS.player.isPlaying()) return;
+          heroAt = (heroAt + 1) % heroItems.length;
+          var next = hero(heroItems[heroAt], heroItems.length, heroAt);
+          next.classList.add('fade-in');
+          heroEl.replaceWith(next);
+          heroEl = next;
+        }, 10000);
+      }
       [
         row('Continue Watching', cont.map(wideCard)),
         row('Recently Added Movies', movies.map(function (m) { return posterCard(m, function () { show(movieScreen(m)); }); })),
@@ -183,7 +203,7 @@
 
   function movieCard(m) { return posterCard(m, function () { show(movieScreen(m)); }); }
 
-  function hero(item) {
+  function hero(item, count, at) {
     var showInfo = item.show ? L.show(item.show) : null;
     var info = showInfo || item;
     var art = CS.tmdb.image(info.backdrop, 'w1280');
@@ -202,7 +222,8 @@
           h('button', { class: 'btn f', text: 'Details', onclick: function () {
             show(showInfo ? showScreen(item.show) : movieScreen(item)); } })
         ])
-      ])
+      ]),
+      count > 1 ? h('div', { class: 'hero-dots' }, Array.apply(null, Array(count)).map(function (_, i) { return h('i', { class: i === at ? 'on' : '' }); })) : null
     ]);
   }
 
@@ -488,6 +509,7 @@
       var srcs = L.sources(), folders = L.folders();
       var tmdbInput = textInput(CS.store.get('tmdbKey', ''), 'text', CS.defaultTmdbKey ? 'Using the built-in key. Paste your own to change it.' : 'TMDB API key or read access token');
       sc.el.appendChild(h('header', { class: 'bar-top' }, [h('h1', { text: 'Settings' })]));
+      sc.el.appendChild(CS.profiles.panel(build));
       sc.el.appendChild(h('section', { class: 'panel' }, [
         h('h2', { text: 'Sources' }),
         srcs.length ? null : h('p', { class: 'hint', text: 'No sources yet. Add the server or bucket where your videos are.' }),

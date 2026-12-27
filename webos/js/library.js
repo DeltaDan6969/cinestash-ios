@@ -6,8 +6,21 @@
   var folders = S.get('folders', []);
   var items = S.get('items', {});
   var shows = S.get('shows', {});
-  var progress = S.get('progress', {});
+  // Profiles: each has its own watch progress. The first one ('main') keeps the original key.
+  var profiles = S.get('profiles', [{ id: 'main', name: 'Me', color: 0 }]);
+  var profileID = S.get('profile', 'main');
+  if (!profiles.some(function (p) { return p.id === profileID; })) profileID = profiles[0].id;
+  function progressKey() { return profileID === 'main' ? 'progress' : 'progress.' + profileID; }
+  var progress = S.get(progressKey(), {});
   var listeners = [];
+  function profile() { return profiles.filter(function (p) { return p.id === profileID; })[0] || profiles[0]; }
+  var KIDS_GENRES = ['Family', 'Animation', 'Kids'];
+  /// A kids' profile sees only films and shows that TMDB lists as family, animation or kids.
+  function allowed(x) {
+    if (!profile().kids) return true;
+    var g = x.genres || (x.show && shows[x.show] && shows[x.show].genres) || [];
+    return g.some(function (n) { return KIDS_GENRES.indexOf(n) >= 0; });
+  }
   var scanning = false;
 
   function save(which) {
@@ -15,7 +28,7 @@
     if (!which || which === 'folders') S.set('folders', folders);
     if (!which || which === 'items') S.set('items', items);
     if (!which || which === 'shows') S.set('shows', shows);
-    if (!which || which === 'progress') S.set('progress', progress);
+    if (!which || which === 'progress') S.set(progressKey(), progress);
   }
   function changed(what) { listeners.forEach(function (fn) { fn(what); }); }
 
@@ -311,10 +324,37 @@
       return list.length ? { title: seed.title, movies: list.slice(0, 20) } : null;
     },
 
+    // MARK: Profiles
+    profiles: function () { return profiles.slice(); },
+    profile: profile,
+    allowed: allowed,
+    useProfile: function (id) {
+      if (!profiles.some(function (p) { return p.id === id; })) return;
+      profileID = id;
+      S.set('profile', id);
+      progress = S.get(progressKey(), {});
+      changed('items');
+    },
+    saveProfile: function (p) {
+      if (!p.id) { p.id = 'p' + Date.now().toString(36); p.color = profiles.length % 6; profiles.push(p); }
+      else profiles = profiles.map(function (x) { return x.id === p.id ? Object.assign(x, p) : x; });
+      S.set('profiles', profiles);
+      changed('profiles');
+      return p;
+    },
+    deleteProfile: function (id) {
+      if (id === 'main' || profiles.length < 2) return;
+      profiles = profiles.filter(function (p) { return p.id !== id; });
+      S.set('profiles', profiles);
+      S.remove ? S.remove('progress.' + id) : S.set('progress.' + id, {});
+      if (profileID === id) CS.library.useProfile(profiles[0].id);
+      changed('profiles');
+    },
+
     item: function (key) { return items[key] || null; },
     show: function (key) { return shows[key] || null; },
     movies: function () {
-      return Object.keys(items).map(function (k) { return items[k]; }).filter(function (i) { return i.kind === 'movie'; });
+      return Object.keys(items).map(function (k) { return items[k]; }).filter(function (i) { return i.kind === 'movie' && allowed(i); });
     },
     shows: function () {
       var latest = {};
@@ -322,7 +362,7 @@
         var i = items[k];
         if (i.show) latest[i.show] = Math.max(latest[i.show] || 0, i.added || 0);
       });
-      return Object.keys(shows).map(function (k) { var s = shows[k]; s.added = latest[k] || 0; return s; });
+      return Object.keys(shows).map(function (k) { var s = shows[k]; s.added = latest[k] || 0; return s; }).filter(allowed);
     },
     episodes: function (showKey) {
       return Object.keys(items).map(function (k) { return items[k]; })
@@ -358,7 +398,7 @@
     continueWatching: function () {
       var list = [], usedShows = {};
       Object.keys(progress).map(function (k) { return { key: k, p: progress[k] }; })
-        .filter(function (x) { return items[x.key]; })
+        .filter(function (x) { return items[x.key] && allowed(items[x.key]); })
         .sort(function (a, b) { return b.p.at - a.p.at; })
         .forEach(function (x) {
           var item = items[x.key];

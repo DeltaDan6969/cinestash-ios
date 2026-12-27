@@ -40,7 +40,9 @@
       side.appendChild(h('button', { class: 'navitem f', 'data-tab': t.id, onclick: function () { CS.ui.openTab(t.id); } },
         [h('span', { class: 'nav-icon', html: '<svg viewBox="0 0 24 24">' + t.icon + '</svg>' }), h('span', { class: 'nav-label', text: t.label })]));
     });
+    CS.profiles.updateSide();
     CS.ui.openTab('home');
+    if (CS.library.profiles().length > 1) CS.profiles.picker.show(false);
     CS.library.onChange(function (what) { if (what === 'items' && !CS.player.isPlaying()) CS.ui.refresh(); });
 
     // Start the service, send it the sources, then look for new videos (at most every 30 minutes).
