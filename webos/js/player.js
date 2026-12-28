@@ -386,6 +386,8 @@
         subtitle: showInfo ? showInfo.title : (it.year ? String(it.year) : ''),
         resume: resume || 0,
         hasNext: !!L.nextEpisode(it),
+        show: showInfo ? showInfo.title : '',
+        nextTitle: (function (n) { return n ? 'E' + n.episode + (n.title ? '  ' + n.title : '') : ''; })(L.nextEpisode(it)),
         subs: (it.subs || []).map(function (s) {
           return { url: CS.api.streamURL(it.sourceID, s.path), name: subLabel(it, s), ext: (/\.(\w+)$/.exec(s.name) || ['', 'srt'])[1].toLowerCase() };
         })
