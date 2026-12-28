@@ -76,8 +76,8 @@ struct HomeView: View {
         let next = Set(upNext.map(\.key))
         var reasons: [String: String] = [:]
         for item in featured {
-            reasons[item.key] = resuming.contains(item.key) ? "Continue Watching"
-                : next.contains(item.key) ? "Up Next" : "New in Your Library"
+            reasons[item.key] = resuming.contains(item.key) ? String(localized: "Continue Watching")
+                : next.contains(item.key) ? String(localized: "Up Next") : String(localized: "New in Your Library")
         }
         return reasons
     }
@@ -186,12 +186,12 @@ struct HomeView: View {
         if let item = owned(entry) {
             if item.kind == .movie {
                 NavigationLink(value: item) {
-                    PosterCard(title: entry.title, subtitle: "In your library", posterPath: item.posterPath ?? entry.posterPath)
+                    PosterCard(title: entry.title, subtitle: String(localized: "In your library"), posterPath: item.posterPath ?? entry.posterPath)
                         .frame(width: posterWidth)
                 }
             } else if let show = ShowGroup.groups(from: items.filter { $0.showGroupKey == item.showGroupKey }).first {
                 NavigationLink(value: show) {
-                    PosterCard(title: entry.title, subtitle: "In your library", posterPath: show.posterPath ?? entry.posterPath)
+                    PosterCard(title: entry.title, subtitle: String(localized: "In your library"), posterPath: show.posterPath ?? entry.posterPath)
                         .frame(width: posterWidth)
                 }
             }
@@ -252,11 +252,11 @@ struct HomeView: View {
             .scrollIndicators(.hidden)
             .overlay {
                 if accounts.isEmpty {
-                    EmptyStateView(symbol: "externaldrive.badge.plus", title: "Add your first source",
-                                   message: "Go to Sources and connect iCloud Drive, Google Drive, Dropbox, OneDrive, MEGA or a WebDAV server.")
+                    EmptyStateView(symbol: "externaldrive.badge.plus", title: String(localized: "Add your first source"),
+                                   message: String(localized: "Go to Sources and connect iCloud Drive, Google Drive, Dropbox, OneDrive, MEGA or a WebDAV server."))
                 } else if items.isEmpty && progress.isEmpty && !scanner.isScanning {
-                    EmptyStateView(symbol: "rectangle.stack.badge.plus", title: "Your library is empty",
-                                   message: "Open a source, browse to your movies or TV folder and choose “Add to Library”.")
+                    EmptyStateView(symbol: "rectangle.stack.badge.plus", title: String(localized: "Your library is empty"),
+                                   message: String(localized: "Open a source, browse to your movies or TV folder and choose “Add to Library”."))
                 }
             }
             .navigationTitle("Home")
@@ -329,14 +329,14 @@ struct HomeView: View {
         switch id {
         case "favourites":
             if !favourites.isEmpty {
-                shelf("Favourites") {
+                shelf(String(localized: "Favourites")) {
                     ForEach(favourites, id: \.id) { favourite in favouriteCard(favourite) }
                 }
             }
         case "continue":
             if !continueWatching.isEmpty {
                 let lookup = byKey
-                shelf("Continue Watching") {
+                shelf(String(localized: "Continue Watching")) {
                     ForEach(continueWatching) { p in
                         Button { play(p) } label: {
                             ContinueCard(progress: p, item: lookup[p.key])
@@ -349,7 +349,7 @@ struct HomeView: View {
             }
         case "upNext":
             if !upNext.isEmpty {
-                shelf("Up Next") {
+                shelf(String(localized: "Up Next")) {
                     ForEach(upNext) { ep in
                         Button { playback.play(ep.playable()) } label: {
                             EpisodeCard(episode: ep)
@@ -360,7 +360,7 @@ struct HomeView: View {
             }
         case "recent":
             if !recentlyWatched.isEmpty {
-                shelf("Recently Watched") {
+                shelf(String(localized: "Recently Watched")) {
                     ForEach(recentlyWatched) { entry in
                         watchedCard(entry)
                     }
@@ -368,13 +368,13 @@ struct HomeView: View {
             }
         case "watchlist":
             if !watchlist.entries.isEmpty {
-                shelf("Watchlist") {
+                shelf(String(localized: "Watchlist")) {
                     ForEach(watchlist.entries) { entry in watchlistCard(entry) }
                 }
             }
         case "because":
             if let because = becauseYouWatched {
-                shelf("Because You Watched \(because.title)") {
+                shelf(String(localized: "Because You Watched \(because.title)")) {
                     ForEach(because.items) { item in
                         NavigationLink(value: item) {
                             PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
@@ -385,7 +385,7 @@ struct HomeView: View {
             }
         case "newMovies":
             if !newMovies.isEmpty {
-                shelf(sort == .dateAdded ? "Recently Added Movies" : "Latest Movie Releases") {
+                shelf(sort == .dateAdded ? String(localized: "Recently Added Movies") : String(localized: "Latest Movie Releases")) {
                     ForEach(newMovies) { item in
                         NavigationLink(value: item) {
                             PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
@@ -396,7 +396,7 @@ struct HomeView: View {
             }
         case "newShows":
             if !newShows.isEmpty {
-                shelf(sort == .dateAdded ? "Recently Added TV Shows" : "Latest TV Episodes") {
+                shelf(sort == .dateAdded ? String(localized: "Recently Added TV Shows") : String(localized: "Latest TV Episodes")) {
                     ForEach(newShows) { show in
                         NavigationLink(value: show) {
                             PosterCard(title: show.title, subtitle: "\(show.episodeCount) episodes", posterPath: show.posterPath)
@@ -407,7 +407,7 @@ struct HomeView: View {
             }
         case "premium":
             if !unwatchedPremium.isEmpty {
-                shelf("Unwatched in 4K & HDR") {
+                shelf(String(localized: "Unwatched in 4K & HDR")) {
                     ForEach(unwatchedPremium) { item in
                         NavigationLink(value: item) {
                             PosterCard(title: item.title, subtitle: movieSubtitle(item), posterPath: item.posterPath)
@@ -418,7 +418,7 @@ struct HomeView: View {
             }
         case "short":
             if !shortOnTime.isEmpty {
-                shelf("Short on Time") {
+                shelf(String(localized: "Short on Time")) {
                     ForEach(shortOnTime) { item in
                         NavigationLink(value: item) {
                             PosterCard(title: item.title, subtitle: item.runtime.map { Format.runtime(minutes: $0) },
@@ -430,7 +430,7 @@ struct HomeView: View {
             }
         case "topRated":
             if !topRated.isEmpty {
-                shelf("Top Rated in Your Library") {
+                shelf(String(localized: "Top Rated in Your Library")) {
                     ForEach(topRated) { item in
                         NavigationLink(value: item) {
                             PosterCard(title: item.title,
@@ -443,7 +443,7 @@ struct HomeView: View {
             }
         case "downloaded":
             if !downloaded.isEmpty {
-                shelf("Downloaded") {
+                shelf(String(localized: "Downloaded")) {
                     ForEach(downloaded) { item in
                         Button { playback.play(item.playable()) } label: {
                             PosterCard(title: item.kind == .episode ? (item.showTitle ?? item.title) : item.title,
@@ -823,7 +823,7 @@ struct HeroBanner: View {
 
     @ViewBuilder
     private func secondaryButton(_ item: LibraryItem) -> some View {
-        let label: (String, String) = item.kind == .movie ? ("Details", "info.circle") : ("Episodes", "list.bullet")
+        let label: (String, String) = item.kind == .movie ? (String(localized: "Details"), "info.circle") : (String(localized: "Episodes"), "list.bullet")
         let content = Label(label.0, systemImage: label.1)
             .font(.headline)
             .frame(maxWidth: .infinity)

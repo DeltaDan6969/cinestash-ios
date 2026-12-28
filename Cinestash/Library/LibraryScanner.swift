@@ -129,12 +129,17 @@ final class LibraryScanner: ObservableObject {
                 let seconds = Int(Date().timeIntervalSince(started).rounded())
                 let took = seconds < 60 ? "\(max(1, seconds)) s" : "\(seconds / 60) min \(seconds % 60) s"
                 let total = (try? context.fetchCount(FetchDescriptor<LibraryItem>())) ?? 0
-                let checked = "\(scanned) folder\(scanned == 1 ? "" : "s") checked in \(took)"
-                let inLibrary = "\(total.formatted()) video\(total == 1 ? "" : "s") in your library"
+                let checked = scanned == 1
+                    ? String(localized: "1 folder checked in \(took)")
+                    : String(localized: "\(scanned) folders checked in \(took)")
+                let inLibrary = total == 1
+                    ? String(localized: "1 video in your library")
+                    : String(localized: "\(total.formatted()) videos in your library")
+                let detail = "\(checked) · \(inLibrary)"
                 notice = added > 0
-                    ? ScanNotice(.added, "\(added.formatted()) new video\(added == 1 ? "" : "s") added",
-                                 "\(checked) · \(inLibrary)")
-                    : ScanNotice(.upToDate, "Library up to date", "\(checked) · \(inLibrary)")
+                    ? ScanNotice(.added, added == 1 ? String(localized: "1 new video added")
+                                                    : String(localized: "\(added.formatted()) new videos added"), detail)
+                    : ScanNotice(.upToDate, String(localized: "Library up to date"), detail)
             }
             if !Task.isCancelled { await fetchMissingMetadata() }
         }
@@ -173,8 +178,8 @@ final class LibraryScanner: ObservableObject {
     private func scan(_ folder: LibraryFolder) async -> Int? {
         let folderName = folder.folderName
         guard let source = try? registry.source(id: folder.sourceID) else {
-            notice = ScanNotice(.problem, "“\(folderName)” can't be scanned",
-                                "Its source was removed. Remove this folder in Sources and add it again.")
+            notice = ScanNotice(.problem, String(localized: "“\(folderName)” can't be scanned"),
+                                String(localized: "Its source was removed. Remove this folder in Sources and add it again."))
             return nil
         }
         // "MEGA · Movies" so it's clear which storage is being read.
@@ -182,7 +187,7 @@ final class LibraryScanner: ObservableObject {
         let sourceName = (try? context.fetch(FetchDescriptor<SourceAccount>(
             predicate: #Predicate<SourceAccount> { $0.id == sourceUUIDForName })))?.first?.name
         let label = sourceName.map { "\($0) · \(folderName)" } ?? folderName
-        status = "Scanning \(label)…"
+        status = String(localized: "Scanning \(label)…")
 
         let folderUUID = folder.id
         let sourceUUID = folder.sourceID
@@ -210,7 +215,7 @@ final class LibraryScanner: ObservableObject {
                 return true
             } catch {
                 context.rollback()
-                notice = ScanNotice(.problem, "Couldn't save videos from “\(folderName)”", error.localizedDescription)
+                notice = ScanNotice(.problem, String(localized: "Couldn't save videos from “\(folderName)”"), error.localizedDescription)
                 return false
             }
         }
@@ -251,8 +256,8 @@ final class LibraryScanner: ObservableObject {
                 guard let items = listing.items else {
                     // Offline, expired sign-in… keep what's in the library.
                     if depth == 0 {
-                        notice = ScanNotice(.problem, "Couldn't open “\(folderName)”",
-                                            listing.error?.localizedDescription ?? "Check your connection and sign-in, then try again.")
+                        notice = ScanNotice(.problem, String(localized: "Couldn't open “\(folderName)”"),
+                                            listing.error?.localizedDescription ?? String(localized: "Check your connection and sign-in, then try again."))
                         return nil
                     }
                     hadErrors = true
@@ -296,7 +301,7 @@ final class LibraryScanner: ObservableObject {
                     if !save() { return nil }
                     unsaved = 0
                 }
-                status = "Scanning \(label)… \(foldersListed) folders, \(videosFound) videos, \(added) new"
+                status = String(localized: "Scanning \(label)… \(foldersListed) folders, \(videosFound) videos, \(added) new")
             }
         }
 
@@ -338,7 +343,7 @@ final class LibraryScanner: ObservableObject {
             let missing = (try? context.fetchCount(FetchDescriptor<LibraryItem>(
                 predicate: #Predicate<LibraryItem> { $0.tmdbID == nil }))) ?? 0
             if missing > 0 {
-                notice = ScanNotice(.info, "Posters are off", "Add your free TMDB API key in Settings to get artwork and descriptions.")
+                notice = ScanNotice(.info, String(localized: "Posters are off"), String(localized: "Add your free TMDB API key in Settings to get artwork and descriptions."))
             }
             return
         }
@@ -356,7 +361,7 @@ final class LibraryScanner: ObservableObject {
 
         itemLoop: for (index, item) in pending.enumerated() {
             if Task.isCancelled { break }
-            status = "Fetching artwork \(index + 1) of \(pending.count)…"
+            status = String(localized: "Fetching artwork \(index + 1) of \(pending.count)…")
             let locked = item.matchLocked == true && item.tmdbID != nil
             do {
                 var update: MetadataUpdate?
@@ -443,7 +448,7 @@ final class LibraryScanner: ObservableObject {
                 // Leave it for next time (network error, rate limit…).
                 failures += 1
                 if case SourceError.http(let code, _) = error, code == 401 {
-                    notice = ScanNotice(.problem, "TMDB didn't accept the API key", "Check the key in Settings.")
+                    notice = ScanNotice(.problem, String(localized: "TMDB didn't accept the API key"), String(localized: "Check the key in Settings."))
                     break itemLoop
                 }
             }
@@ -454,7 +459,7 @@ final class LibraryScanner: ObservableObject {
         }
         apply(batch)
         if failures > 0 && notice == nil {
-            notice = ScanNotice(.info, "Some artwork is still missing", "Cinestash will try again on the next scan.")
+            notice = ScanNotice(.info, String(localized: "Some artwork is still missing"), String(localized: "Cinestash will try again on the next scan."))
         }
     }
 

@@ -97,6 +97,7 @@ enum OAuthProviders {
     }
 }
 
+#if !os(tvOS)
 /// Runs the browser sign-in sheet and exchanges the code for tokens.
 @MainActor
 final class OAuthSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
@@ -159,7 +160,7 @@ final class OAuthSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
 
         let query = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
         if let err = query.first(where: { $0.name == "error" })?.value {
-            throw SourceError.notConfigured("Sign-in failed: \(err)")
+            throw SourceError.notConfigured(String(localized: "Sign-in failed: \(err)"))
         }
         guard query.first(where: { $0.name == "state" })?.value == state,
               let code = query.first(where: { $0.name == "code" })?.value else {
@@ -176,6 +177,27 @@ final class OAuthSignIn: NSObject, ASWebAuthenticationPresentationContextProvidi
         if config.sendScopeOnTokenRequest { params["scope"] = config.scopes.joined(separator: " ") }
         if let secret = config.clientSecret { params["client_secret"] = secret }
         return try await OAuthTokenEndpoint.request(config: config, params: params, previousRefreshToken: nil)
+    }
+
+    /// Opens Plex's own sign-in page and returns the account's token. Closing the page also counts as
+    /// finished, because Plex doesn't always send people back by itself.
+    func signInToPlex() async throws -> String {
+        let pin = try await PlexSource.makePin()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let session = ASWebAuthenticationSession(url: pin.signInURL, callbackURLScheme: "cinestash") { _, _ in
+                continuation.resume()
+            }
+            session.presentationContextProvider = self
+            self.session = session
+            // When this is false the handler is never called.
+            if !session.start() { continuation.resume() }
+        }
+        session = nil
+        for attempt in 0 ..< 3 {
+            if attempt > 0 { try await Task.sleep(nanoseconds: 1_000_000_000) }
+            if let token = try await PlexSource.token(for: pin), !token.isEmpty { return token }
+        }
+        throw SourceError.cancelled
     }
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
@@ -213,6 +235,7 @@ final class CallbackWaiter {
         continuation.resume(with: result)
     }
 }
+#endif
 
 enum OAuthTokenEndpoint {
     private struct Response: Decodable {

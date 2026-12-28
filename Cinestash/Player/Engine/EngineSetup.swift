@@ -219,9 +219,16 @@ struct EngineSetup: @unchecked Sendable {
         if isHEVC { entry.rpuProfile = rpuProfile }
         if mp4Tracks == nil { RemuxCache.save(entry, key: cacheKey, size: source.size) }
 
-        let (video, features) = nativeVideo
+        var (video, features) = nativeVideo
             ? try makeVideo(videoTrack, lengthSize: lengthSize, rpuProfile: rpuProfile ?? 0)
             : try makeSoftVideo(videoTrack)
+        // Some versions of a codec (10-bit H.264, for one) are beyond Apple's decoder: use FFmpeg from the start.
+        if nativeVideo, !video.isDolbyVision, SoftVideoDecoder.isAvailable, AppleVideoSupport.refuses(videoTrack, format: video.format),
+           let (software, softFeatures) = try? makeSoftVideo(videoTrack, softwareOnly: true) {
+            log.add("Apple's decoder doesn't take this kind of \(software.soft?.label ?? "video")")
+            video = software
+            if features.isEmpty { features = softFeatures }
+        }
         let dv = videoTrack.dolbyVision.flatMap { FragmentedMP4.dolbyVisionInfo($0.record) }
         log.add("Video: \(videoTrack.codecID) \(videoTrack.width)×\(videoTrack.height), transfer \(videoTrack.transfer), "
                 + "header DV profile \(dv.map { String($0.profile) } ?? "none"), stream DV profile \(rpuProfile ?? 0)")
@@ -262,9 +269,18 @@ struct EngineSetup: @unchecked Sendable {
 
     // MARK: Video
 
+    /// FFmpeg's decoder for a video Apple's decoder has just refused; nil when there isn't one.
+    var softwareFallback: SoftVideoSpec? {
+        guard SoftVideoDecoder.isAvailable, let track = header.tracks.first(where: { $0.number == video.trackNumber }),
+              var spec = SoftVideoSpec.make(for: track) else { return nil }
+        spec.softwareOnly = true
+        return spec
+    }
+
     /// Video decoded by FFmpeg (VideoToolbox where it can, otherwise in software).
-    private static func makeSoftVideo(_ track: MKVTrack) throws -> (EngineVideo, [String]) {
-        guard let spec = SoftVideoSpec.make(for: track) else { throw RemuxError.unsupported("video codec \(track.codecID)") }
+    private static func makeSoftVideo(_ track: MKVTrack, softwareOnly: Bool = false) throws -> (EngineVideo, [String]) {
+        guard var spec = SoftVideoSpec.make(for: track) else { throw RemuxError.unsupported("video codec \(track.codecID)") }
+        spec.softwareOnly = softwareOnly
         var placeholder: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault, codecType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                                        width: Int32(max(16, track.width)), height: Int32(max(16, track.height)),

@@ -5,6 +5,7 @@
 # The app loads it at runtime and builds without it (those formats then can't play).
 #
 #   scripts/build-ffaudio.sh            # iOS (needs Xcode)
+#   FFAUDIO_TV=1 scripts/build-ffaudio.sh     # Apple TV, as Vendor/FFAudio-tvOS/FFAudio.framework
 #   FFAUDIO_HOST=1 scripts/build-ffaudio.sh   # this machine, for testing the wrapper
 set -euo pipefail
 
@@ -13,6 +14,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${FFAUDIO_WORK:-$ROOT/build/ffaudio}"
 OUT="$ROOT/Vendor/FFAudio.framework"
 MIN_IOS=17.0
+SDK_NAME=iphoneos; PLATFORM=iPhoneOS; MIN_FLAG=-miphoneos-version-min; NAME=ios
+if [ "${FFAUDIO_TV:-0}" = "1" ]; then
+  OUT="$ROOT/Vendor/FFAudio-tvOS/FFAudio.framework"
+  SDK_NAME=appletvos; PLATFORM=AppleTVOS; MIN_FLAG=-mtvos-version-min; NAME=tvos
+fi
 mkdir -p "$WORK"
 cd "$WORK"
 
@@ -24,7 +30,7 @@ SRC="$WORK/FFmpeg-n$FFMPEG_VERSION"
 # A cached build made with a different list of parts is thrown away.
 CONFIG_ID="$(cksum < "$ROOT/scripts/build-ffaudio.sh" | cut -d' ' -f1)"
 if [ "$(cat "$WORK/config-id" 2>/dev/null)" != "$CONFIG_ID" ]; then
-  rm -rf "$WORK/host" "$WORK/ios-arm64"
+  rm -rf "$WORK/host" "$WORK/ios-arm64" "$WORK/tvos-arm64"
   echo "$CONFIG_ID" > "$WORK/config-id"
 fi
 
@@ -61,12 +67,12 @@ if [ "${FFAUDIO_HOST:-0}" = "1" ]; then
   exit 0
 fi
 
-SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-CC="$(xcrun --sdk iphoneos -f clang)"
-FLAGS="-arch arm64 -isysroot $SDK -miphoneos-version-min=$MIN_IOS"
-PREFIX="$WORK/ios-arm64"
+SDK="$(xcrun --sdk "$SDK_NAME" --show-sdk-path)"
+CC="$(xcrun --sdk "$SDK_NAME" -f clang)"
+FLAGS="-arch arm64 -isysroot $SDK $MIN_FLAG=$MIN_IOS"
+PREFIX="$WORK/$NAME-arm64"
 build_ios() {
-  rm -rf "$WORK/build-ios" "$PREFIX" && mkdir -p "$WORK/build-ios" && cd "$WORK/build-ios"
+  rm -rf "$WORK/build-$NAME" "$PREFIX" && mkdir -p "$WORK/build-$NAME" && cd "$WORK/build-$NAME"
   "$SRC/configure" --prefix="$PREFIX" "${COMMON[@]}" "$@" \
     --enable-videotoolbox \
     --enable-hwaccel=h264_videotoolbox,hevc_videotoolbox,mpeg1_videotoolbox,mpeg2_videotoolbox,mpeg4_videotoolbox,vp9_videotoolbox \
@@ -82,7 +88,7 @@ if [ ! -f "$PREFIX/lib/libavcodec.a" ]; then
 fi
 
 rm -rf "$OUT" && mkdir -p "$OUT"
-# Only ffa_* is exported, so these FFmpeg symbols never meet VLCKit's own copy of FFmpeg.
+# Only our own functions are exported, so FFmpeg's symbols can't clash with another library's.
 cat > "$WORK/exports.txt" <<'SYMS'
 _ffa_version
 _ffa_open
@@ -112,6 +118,7 @@ _ffv_send
 _ffv_frame
 _ffv_copy
 _ffv_is_hardware
+_ffv_effort
 _ffv_flush
 _ffv_close
 SYMS
@@ -134,10 +141,10 @@ cat > "$OUT/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>FMWK</string>
   <key>CFBundleShortVersionString</key><string>$FFMPEG_VERSION</string>
   <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+  <key>CFBundleSupportedPlatforms</key><array><string>$PLATFORM</string></array>
   <key>MinimumOSVersion</key><string>$MIN_IOS</string>
 </dict>
 </plist>
 PLIST
-xcrun --sdk iphoneos -f strip >/dev/null && xcrun strip -x "$OUT/FFAudio"
+xcrun --sdk "$SDK_NAME" -f strip >/dev/null && xcrun strip -x "$OUT/FFAudio"
 echo "Built $OUT ($(du -h "$OUT/FFAudio" | cut -f1))"

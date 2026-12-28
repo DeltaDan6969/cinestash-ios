@@ -80,7 +80,7 @@ struct DownloadsView: View {
                             thumb(record)
                             VStack(alignment: .leading, spacing: 4) {
                                 title(record)
-                                Text(record.errorMessage ?? "Download failed.").font(.caption).foregroundStyle(.orange).lineLimit(2)
+                                Text(record.errorMessage ?? String(localized: "Download failed.")).font(.caption).foregroundStyle(.orange).lineLimit(2)
                             }
                             Spacer(minLength: 0)
                             Button { retry(record) } label: {
@@ -124,8 +124,8 @@ struct DownloadsView: View {
         }
         .overlay {
             if records.isEmpty {
-                EmptyStateView(symbol: "arrow.down.circle", title: "No downloads",
-                               message: "Use the Download button on a movie, or long-press an episode, to save it for offline viewing.")
+                EmptyStateView(symbol: "arrow.down.circle", title: String(localized: "No downloads"),
+                               message: String(localized: "Use the Download button on a movie, or long-press an episode, to save it for offline viewing."))
             }
         }
         .navigationTitle("Downloads")
@@ -153,9 +153,9 @@ struct DownloadsView: View {
 
     private var backgroundNote: String {
         if #available(iOS 26.0, *) {
-            return "Downloads carry on while you use other apps, unless you swipe Cinestash closed. "
+            return String(localized: "Downloads carry on while you use other apps, unless you swipe Cinestash closed. ")
         }
-        return "Downloads continue briefly in the background and resume when you open Cinestash again. "
+        return String(localized: "Downloads continue briefly in the background and resume when you open Cinestash again. ")
     }
 
     private func retry(_ record: DownloadRecord) {
@@ -202,12 +202,12 @@ struct DownloadMenu: View {
                 Button("Cancel Download", systemImage: "xmark.circle") { downloads.cancel(items[0].key) }
             case .failed:
                 Button("Retry Download", systemImage: "arrow.clockwise") {
-                    Store.shared.requirePro("Downloads") { downloads.download(items) }
+                    Store.shared.requirePro(String(localized: "Downloads")) { downloads.download(items) }
                 }
             }
         } else {
             Button(items.count == 1 ? "Download" : "Download \(items.count) Episodes", systemImage: "arrow.down.circle") {
-                Store.shared.requirePro("Downloads") { downloads.download(items) }
+                Store.shared.requirePro(String(localized: "Downloads")) { downloads.download(items) }
             }
         }
     }
@@ -324,7 +324,7 @@ struct DownloadStatusRow: View {
                     Text(message).font(.caption).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 16) {
-                    Button("Retry") { Store.shared.requirePro("Downloads") { downloads.download([item]) } }
+                    Button("Retry") { Store.shared.requirePro(String(localized: "Downloads")) { downloads.download([item]) } }
                         .font(.subheadline.weight(.semibold))
                     Button("Remove", role: .destructive) { downloads.delete(key) }.font(.subheadline)
                 }

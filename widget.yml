@@ -18,13 +18,14 @@ targets:
         CODE_SIGN_ENTITLEMENTS: CinestashWidget/CinestashWidget.entitlements
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: "0.1.0"
+        MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         SKIP_INSTALL: YES
     info:
       path: CinestashWidget/Info.plist
       properties:
         CFBundleDisplayName: Cinestash
+        CFBundleLocalizations: [en, es, fr, de]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CinestashAppGroup: $(CINESTASH_APP_GROUP)

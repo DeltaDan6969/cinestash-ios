@@ -62,6 +62,8 @@ struct SoftVideoSpec {
     let fourCC: String?
     /// Shown in the details, e.g. "VC-1".
     let label: String
+    /// Set when Apple's decoder has already refused this video, so asking it again through FFmpeg is pointless.
+    var softwareOnly = false
 
     /// Video codecs Apple's decoder doesn't take directly, as FFmpeg names them.
     static func make(for track: MKVTrack) -> SoftVideoSpec? {
@@ -179,6 +181,10 @@ final class SoftVideoDecoder: @unchecked Sendable {
 
     static var isAvailable: Bool { library != nil }
 
+    private typealias EffortFn = @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void
+    /// Missing from decoder builds made before frame skipping: then nothing is skipped.
+    private static let setEffort = FFKit.symbol("ffv_effort", EffortFn.self)
+
     private let lib: Library
     private let handle: UnsafeMutableRawPointer
     private let lock = NSLock()
@@ -190,14 +196,15 @@ final class SoftVideoDecoder: @unchecked Sendable {
 
     init?(spec: SoftVideoSpec, width: Int, height: Int, frameDurationNs: Int64) {
         guard let lib = Self.library else { return nil }
+        let hardware: Int32 = spec.softwareOnly ? 0 : 1
         let handle: UnsafeMutableRawPointer? = spec.extra.withUnsafeBufferPointer { extra in
             spec.name.withCString { name in
                 if let fourCC = spec.fourCC {
                     return fourCC.withCString { code in
-                        lib.open(name, extra.baseAddress, Int32(extra.count), Int32(width), Int32(height), code, 1)
+                        lib.open(name, extra.baseAddress, Int32(extra.count), Int32(width), Int32(height), code, hardware)
                     }
                 }
-                return lib.open(name, extra.baseAddress, Int32(extra.count), Int32(width), Int32(height), nil, 1)
+                return lib.open(name, extra.baseAddress, Int32(extra.count), Int32(width), Int32(height), nil, hardware)
             }
         }
         guard let handle else { return nil }
@@ -232,6 +239,13 @@ final class SoftVideoDecoder: @unchecked Sendable {
         }
         if data == nil { pictures += takePictures() }
         return pictures
+    }
+
+    /// How much of the work to do for the frames that follow.
+    func set(_ effort: DecodeEffort) {
+        lock.lock()
+        Self.setEffort?(handle, effort.rawValue)
+        lock.unlock()
     }
 
     func flush() {

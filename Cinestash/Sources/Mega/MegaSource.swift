@@ -15,13 +15,13 @@ struct MegaError: LocalizedError {
     let code: Int
     var errorDescription: String? {
         switch code {
-        case -9: return "Wrong e-mail or password. (After several failed tries MEGA blocks logins for a few minutes.)"
-        case -26: return "This account uses two-factor authentication. Enter the 6-digit code."
-        case -15: return "Your MEGA session expired. Remove the source and add it again."
-        case -16: return "This MEGA account or file is blocked."
-        case -17: return "MEGA transfer quota exceeded. Free accounts can stream a limited amount per day; try again later."
-        case -18: return "MEGA is temporarily unavailable. Try again in a moment."
-        case -11: return "Access denied."
+        case -9: return String(localized: "Wrong e-mail or password. (After several failed tries MEGA blocks logins for a few minutes.)")
+        case -26: return String(localized: "This account uses two-factor authentication. Enter the 6-digit code.")
+        case -15: return String(localized: "Your MEGA session expired. Remove the source and add it again.")
+        case -16: return String(localized: "This MEGA account or file is blocked.")
+        case -17: return String(localized: "MEGA transfer quota exceeded. Free accounts can stream a limited amount per day; try again later.")
+        case -18: return String(localized: "MEGA is temporarily unavailable. Try again in a moment.")
+        case -11: return String(localized: "Access denied.")
         case -2: return "MEGA rejected the request."
         default: return "MEGA error \(code)."
         }
@@ -107,7 +107,7 @@ enum MegaAPI {
         } else if let tsid = response["tsid"] as? String {
             sid = tsid
         }
-        guard let sid else { throw SourceError.notConfigured("Couldn't open a MEGA session. Check your password.") }
+        guard let sid else { throw SourceError.notConfigured(String(localized: "Couldn't open a MEGA session. Check your password.")) }
         return MegaSession(email: email, password: password, sid: sid, masterKey: masterKey, folderHandle: nil)
     }
 
@@ -266,7 +266,7 @@ actor MegaClient {
     func node(_ handle: String) async throws -> MegaNode {
         if let node = nodes[handle] { return node }
         try await loadTree(force: true)
-        guard let node = nodes[handle] else { throw SourceError.notConfigured("This file is no longer in MEGA.") }
+        guard let node = nodes[handle] else { throw SourceError.notConfigured(String(localized: "This file is no longer in MEGA.")) }
         return node
     }
 

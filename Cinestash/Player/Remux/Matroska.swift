@@ -10,10 +10,10 @@ enum RemuxError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notMatroska: return "Not a Matroska file."
-        case .malformed(let what): return "The file looks damaged (\(what))."
-        case .unsupported(let what): return "Not supported for Apple's player: \(what)."
-        case .badResponse(let code): return "The cloud returned error \(code)."
+        case .notMatroska: return String(localized: "Not a Matroska file.")
+        case .malformed(let what): return String(localized: "The file looks damaged (\(what)).")
+        case .unsupported(let what): return String(localized: "Not supported for Apple's player: \(what).")
+        case .badResponse(let code): return String(localized: "The cloud returned error \(code).")
         }
     }
 }
@@ -69,6 +69,10 @@ enum MKVID {
     static let tags: UInt32 = 0x1254C367
     static let chapters: UInt32 = 0x1043A770
     static let attachments: UInt32 = 0x1941A469
+    static let attachedFile: UInt32 = 0x61A7
+    static let fileName: UInt32 = 0x466E
+    static let fileMimeType: UInt32 = 0x4660
+    static let fileData: UInt32 = 0x465C
 
     /// IDs that sit directly inside Segment (used to find where clusters end).
     static let topLevel: Set<UInt32> = [seekHead, info, tracks, cues, cluster, tags, chapters, attachments]
@@ -230,7 +234,7 @@ extension MKVChapter {
         // A single chapter at the start isn't worth showing.
         if result.count < 2 { return [] }
         return result.enumerated().map { index, chapter in
-            chapter.title.isEmpty ? MKVChapter(startNs: chapter.startNs, title: "Chapter \(index + 1)") : chapter
+            chapter.title.isEmpty ? MKVChapter(startNs: chapter.startNs, title: String(localized: "Chapter \(index + 1)")) : chapter
         }
     }
 }
@@ -265,6 +269,8 @@ struct MKVHeader: Codable {
     var clustersEnd: Int64 = 0
     /// Chapter marks, in time order (nil when the file has none).
     var chapters: [MKVChapter]?
+    /// Where the attached files (fonts for styled subtitles) are, if there are any.
+    var attachmentsAt: Int64?
 }
 
 /// Random access to the file's bytes.
@@ -331,6 +337,8 @@ enum MatroskaReader {
             if !chapters.isEmpty { header.chapters = chapters }
         }
 
+        header.attachmentsAt = positions[MKVID.attachments]
+
         guard let cuesPos = positions[MKVID.cues] else { throw RemuxError.unsupported("no seek index in this file") }
         let (cuesBuffer, cues) = try await readElement(source, at: cuesPos)
         guard cues.id == MKVID.cues else { throw RemuxError.malformed("seek index") }
@@ -364,6 +372,27 @@ enum MatroskaReader {
         let buffer = EBMLBuffer(try await source.read(position ..< min(source.size, position + total)))
         guard let full = buffer.element(at: 0) else { throw RemuxError.malformed("element") }
         return (buffer, full)
+    }
+
+    /// The fonts attached to the file.
+    static func fonts(_ source: RemuxByteSource, at position: Int64) async -> [Data] {
+        guard let (b, e) = try? await readElement(source, at: position), e.id == MKVID.attachments else { return [] }
+        return b.children(from: e.dataStart, to: min(e.dataEnd ?? b.count, b.count)).compactMap { file -> Data? in
+            guard file.id == MKVID.attachedFile, let end = file.dataEnd, end <= b.count else { return nil }
+            var name = "", type = ""
+            var data: EBMLElement?
+            for c in b.children(from: file.dataStart, to: end) {
+                switch c.id {
+                case MKVID.fileName: name = b.string(c).lowercased()
+                case MKVID.fileMimeType: type = b.string(c).lowercased()
+                case MKVID.fileData: data = c
+                default: break
+                }
+            }
+            let isFont = type.contains("font") || type.contains("opentype") || [".ttf", ".otf", ".ttc"].contains { name.hasSuffix($0) }
+            guard isFont, let data, let dataEnd = data.dataEnd, dataEnd <= b.count else { return nil }
+            return Data(b.bytes[data.dataStart ..< dataEnd])
+        }
     }
 
     private static func parseSeekHead(_ b: EBMLBuffer, _ e: EBMLElement) -> [(UInt32, Int64)] {

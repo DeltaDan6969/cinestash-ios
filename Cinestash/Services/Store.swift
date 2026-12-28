@@ -45,7 +45,7 @@ final class Store: ObservableObject {
                 isEligibleForTrial = await subscription.isEligibleForIntroOffer
             }
         } catch {
-            message = "Couldn't reach the App Store."
+            message = String(localized: "Couldn't reach the App Store.")
         }
         await refresh()
     }
@@ -64,7 +64,7 @@ final class Store: ObservableObject {
 
     func purchase() async {
         guard let product else {
-            message = "Cinestash Pro isn't available right now. Try again later."
+            message = String(localized: "Cinestash Pro isn't available right now. Try again later.")
             await load()
             return
         }
@@ -77,17 +77,17 @@ final class Store: ObservableObject {
                     await transaction.finish()
                     await refresh()
                 } else {
-                    message = "The purchase couldn't be verified."
+                    message = String(localized: "The purchase couldn't be verified.")
                 }
             case .pending:
-                message = "Your purchase is waiting for approval."
+                message = String(localized: "Your purchase is waiting for approval.")
             case .userCancelled:
                 break
             @unknown default:
                 break
             }
         } catch {
-            message = "Purchase failed: \(error.localizedDescription)"
+            message = String(localized: "Purchase failed: \(error.localizedDescription)")
         }
     }
 
@@ -95,9 +95,9 @@ final class Store: ObservableObject {
         do {
             try await AppStore.sync()
             await refresh()
-            message = isPro ? "Cinestash Pro restored." : "No active subscription found for this Apple ID."
+            message = isPro ? String(localized: "Cinestash Pro restored.") : String(localized: "No active subscription found for this Apple ID.")
         } catch {
-            message = "Restore failed: \(error.localizedDescription)"
+            message = String(localized: "Restore failed: \(error.localizedDescription)")
         }
     }
 
@@ -129,7 +129,7 @@ final class Store: ObservableObject {
         let period = offer.period
         let days = period.unit == .week ? period.value * 7 : period.unit == .day ? period.value : nil
         if let days { return "\(days)-day free trial" }
-        return "Free trial"
+        return String(localized: "Free trial")
     }
 }
 
@@ -138,12 +138,12 @@ struct PaywallView: View {
     @EnvironmentObject private var store: Store
 
     private let features: [(String, String, String)] = [
-        ("arrow.down.circle.fill", "Downloads", "Save movies and episodes to watch offline."),
-        ("icloud.fill", "iCloud Sync", "Pick up where you left off on iPhone and iPad."),
-        ("captions.bubble.fill", "Subtitles Online", "Find subtitles in any language in seconds."),
-        ("checkmark.seal.fill", "Trakt", "Track everything you watch automatically."),
-        ("faceid", "App Lock", "Keep your library private with Face ID."),
-        ("heart.fill", "Support an indie app", "Help keep Cinestash ad-free and improving."),
+        ("arrow.down.circle.fill", String(localized: "Downloads"), String(localized: "Save movies and episodes to watch offline.")),
+        ("icloud.fill", String(localized: "iCloud Sync"), String(localized: "Pick up where you left off on iPhone and iPad.")),
+        ("captions.bubble.fill", String(localized: "Subtitles Online"), String(localized: "Find subtitles in any language in seconds.")),
+        ("checkmark.seal.fill", "Trakt", String(localized: "Track everything you watch automatically.")),
+        ("faceid", String(localized: "App Lock"), String(localized: "Keep your library private with Face ID.")),
+        ("heart.fill", String(localized: "Support an indie app"), String(localized: "Help keep Cinestash ad-free and improving.")),
     ]
 
     var body: some View {

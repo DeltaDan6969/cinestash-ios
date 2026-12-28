@@ -18,7 +18,7 @@ final class AppLock: ObservableObject {
         case .faceID: return "Face ID"
         case .touchID: return "Touch ID"
         case .opticID: return "Optic ID"
-        default: return "Passcode"
+        default: return String(localized: "Passcode")
         }
     }
 
@@ -33,7 +33,7 @@ final class AppLock: ObservableObject {
         guard isLocked, !authenticating else { return }
         authenticating = true
         let context = LAContext()
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Cinestash") { success, _ in
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: String(localized: "Unlock Cinestash")) { success, _ in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.authenticating = false
@@ -50,7 +50,7 @@ final class AppLock: ObservableObject {
     /// Checks the user can authenticate before turning the lock on.
     func verifyBeforeEnabling() async -> Bool {
         let context = LAContext()
-        return (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Turn on the app lock")) ?? false
+        return (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: String(localized: "Turn on the app lock"))) ?? false
     }
 
     private func showWindow() {

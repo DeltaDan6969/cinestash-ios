@@ -1,0 +1,64 @@
+{
+  "sourceLanguage": "en",
+  "version": "1.0",
+  "strings": {
+    "NSLocalNetworkUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cinestash connects to media servers and network drives on your local network, and finds Chromecasts and AirPlay TVs to play videos on."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cinestash se conecta a servidores multimedia y unidades de red de tu red local, y busca dispositivos Chromecast y televisores AirPlay para reproducir vídeos."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cinestash se connecte aux serveurs multimédias et aux lecteurs réseau de votre réseau local, et recherche les Chromecast et téléviseurs AirPlay pour y lire des vidéos."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cinestash verbindet sich mit Medienservern und Netzlaufwerken in deinem lokalen Netzwerk und sucht Chromecasts und AirPlay-Fernseher, um Videos darauf abzuspielen."
+          }
+        }
+      }
+    },
+    "NSFaceIDUsageDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cinestash uses Face ID to unlock the app when you turn on the app lock."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cinestash usa Face ID para desbloquear la app cuando activas el bloqueo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cinestash utilise Face ID pour déverrouiller l’app lorsque vous activez le verrouillage."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cinestash verwendet Face ID, um die App zu entsperren, wenn du die App-Sperre einschaltest."
+          }
+        }
+      }
+    }
+  }
+}

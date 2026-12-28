@@ -14,7 +14,7 @@ struct AddSourceView: View {
             List {
                 Section {
                     Button { pickingFolder = true } label: {
-                        row(.files, detail: "iCloud Drive, On My iPhone, USB drives, SMB servers")
+                        row(.files, detail: String(localized: "iCloud Drive, On My iPhone, USB drives"))
                     }
                 } header: {
                     Text("On this device")
@@ -22,14 +22,26 @@ struct AddSourceView: View {
                     Text("Works with no setup. Any cloud app that adds itself to the Files app (Proton Drive, Sync.com, Tresorit, Synology Drive, Nextcloud…) can be picked here too.")
                 }
 
+                Section("At home") {
+                    NavigationLink { SMBForm(onDone: { dismiss() }) } label: {
+                        row(.smb, detail: String(localized: "A NAS, or a shared folder on a PC or Mac"))
+                    }
+                    NavigationLink { JellyfinForm(onDone: { dismiss() }) } label: {
+                        row(.jellyfin, detail: String(localized: "Your own Jellyfin server"))
+                    }
+                    Button { run { _ = try await registry.addPlex(token: OAuthSignIn().signInToPlex()) } } label: {
+                        row(.plex, detail: String(localized: "Your own Plex Media Server"))
+                    }
+                }
+
                 Section("Sign in") {
                     ForEach([SourceKind.googleDrive, .dropbox, .oneDrive, .box]) { kind in
                         if kind.unavailableReason == nil {
-                            Button { signIn(kind) } label: { row(kind, detail: "Sign in with your account") }
+                            Button { signIn(kind) } label: { row(kind, detail: String(localized: "Sign in with your account")) }
                         } else {
                             Button { setupInfo = kind } label: {
                                 HStack {
-                                    row(kind, detail: "Not available yet")
+                                    row(kind, detail: String(localized: "Not available yet"))
                                     Spacer()
                                     Image(systemName: "info.circle").foregroundStyle(.orange)
                                 }
@@ -42,13 +54,13 @@ struct AddSourceView: View {
 
                 Section("Log in with your details") {
                     NavigationLink { MegaForm(onDone: { dismiss() }) } label: {
-                        row(.mega, detail: "Your account or a shared folder link")
+                        row(.mega, detail: String(localized: "Your account or a shared folder link"))
                     }
                     NavigationLink { WebDAVForm(onDone: { dismiss() }) } label: {
-                        row(.webDAV, detail: "pCloud, Yandex Disk, Koofr, 4shared, Icedrive, Nextcloud, NAS…")
+                        row(.webDAV, detail: String(localized: "pCloud, Yandex Disk, Koofr, 4shared, Icedrive, Nextcloud, NAS…"))
                     }
                     NavigationLink { S3Form(onDone: { dismiss() }) } label: {
-                        row(.s3, detail: "Amazon S3, IDrive e2, Backblaze B2, Wasabi, Cloudflare R2…")
+                        row(.s3, detail: String(localized: "Amazon S3, IDrive e2, Backblaze B2, Wasabi, Cloudflare R2…"))
                     }
                 }
             }
@@ -97,11 +109,15 @@ struct AddSourceView: View {
     }
 
     private func signIn(_ kind: SourceKind) {
+        run { _ = try await registry.addOAuthAccount(kind: kind) }
+    }
+
+    private func run(_ add: @escaping () async throws -> Void) {
         working = true
         Task {
             defer { working = false }
             do {
-                _ = try await registry.addOAuthAccount(kind: kind)
+                try await add()
                 dismiss()
             } catch SourceError.cancelled {
             } catch {
@@ -137,6 +153,68 @@ private struct ConnectSection: View {
     }
 }
 
+// MARK: - Network drives and Jellyfin
+
+struct SMBForm: View {
+    let onDone: () -> Void
+    @EnvironmentObject private var registry: SourceRegistry
+    @State private var address = ""
+    @State private var username = ""
+    @State private var password = ""
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("192.168.1.20 or nas.local/Movies", text: $address)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+            } header: {
+                Text("Address")
+            } footer: {
+                Text("The name or IP address of the computer or NAS. Add a shared folder after it, or leave it out to see them all.")
+            }
+            Section {
+                TextField("User name", text: $username)
+                    .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Password", text: $password).textContentType(.password)
+            } footer: {
+                Text("Use the login for that computer or NAS, or leave both empty for guest access. Your password is stored in the iOS Keychain.")
+            }
+            ConnectSection(title: String(localized: "Connect"), disabled: address.isEmpty) {
+                _ = try await registry.addSMB(address: address, username: username, password: password)
+                onDone()
+            }
+        }
+        .navigationTitle("Network Drive")
+    }
+}
+
+struct JellyfinForm: View {
+    let onDone: () -> Void
+    @EnvironmentObject private var registry: SourceRegistry
+    @State private var address = ""
+    @State private var username = ""
+    @State private var password = ""
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("192.168.1.20 or https://jellyfin.example.com", text: $address)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("User name", text: $username)
+                    .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Password", text: $password).textContentType(.password)
+            } footer: {
+                Text("Away from home, the server's address must start with https. Your password isn't kept, only the access Jellyfin gives this app.")
+            }
+            ConnectSection(title: String(localized: "Connect"), disabled: address.isEmpty || username.isEmpty) {
+                _ = try await registry.addJellyfin(address: address, username: username, password: password)
+                onDone()
+            }
+        }
+        .navigationTitle("Jellyfin")
+    }
+}
+
 // MARK: - MEGA
 
 struct MegaForm: View {
@@ -169,7 +247,7 @@ struct MegaForm: View {
                 } footer: {
                     Text("Your password never leaves this device in readable form. Like the official MEGA app, Cinestash derives your keys locally and decrypts names and files on the phone.")
                 }
-                ConnectSection(title: "Log In", disabled: email.isEmpty || password.isEmpty) {
+                ConnectSection(title: String(localized: "Log In"), disabled: email.isEmpty || password.isEmpty) {
                     _ = try await registry.addMega(email: email, password: password, twoFactorCode: code)
                     onDone()
                 }
@@ -181,7 +259,7 @@ struct MegaForm: View {
                 } footer: {
                     Text("Paste a MEGA folder link including the part after #. No account needed.")
                 }
-                ConnectSection(title: "Add Folder", disabled: link.isEmpty) {
+                ConnectSection(title: String(localized: "Add Folder"), disabled: link.isEmpty) {
                     _ = try await registry.addMegaFolderLink(link, name: name)
                     onDone()
                 }
@@ -255,7 +333,7 @@ struct WebDAVForm: View {
             } footer: {
                 Text("Your password is stored in the iOS Keychain.")
             }
-            ConnectSection(title: "Connect", disabled: url.isEmpty || url.contains("YOUR-") || url.contains("SERVER.")) {
+            ConnectSection(title: String(localized: "Connect"), disabled: url.isEmpty || url.contains("YOUR-") || url.contains("SERVER.")) {
                 _ = try await registry.addWebDAV(url: url, username: username, password: password)
                 onDone()
             }
@@ -339,7 +417,7 @@ struct S3Form: View {
             } footer: {
                 Text("A read-only key is enough. The secret is stored in the iOS Keychain; videos play through short-lived signed links.")
             }
-            ConnectSection(title: "Connect",
+            ConnectSection(title: String(localized: "Connect"),
                            disabled: endpoint.isEmpty || bucket.isEmpty || accessKey.isEmpty || secretKey.isEmpty) {
                 _ = try await registry.addS3(name: name, endpoint: endpoint, region: region, bucket: bucket, prefix: prefix,
                                              pathStyle: pathStyle, accessKey: accessKey, secretKey: secretKey)

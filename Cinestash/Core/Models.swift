@@ -2,12 +2,12 @@ import Foundation
 import SwiftData
 
 enum SourceKind: String, Codable, CaseIterable, Identifiable {
-    case files, googleDrive, dropbox, oneDrive, box, mega, s3, webDAV
+    case files, googleDrive, dropbox, oneDrive, box, mega, s3, webDAV, smb, jellyfin, plex
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .files: return "Files & iCloud Drive"
+        case .files: return String(localized: "Files & iCloud Drive")
         case .googleDrive: return "Google Drive"
         case .dropbox: return "Dropbox"
         case .oneDrive: return "OneDrive"
@@ -15,6 +15,9 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
         case .mega: return "MEGA"
         case .s3: return "S3-compatible storage"
         case .webDAV: return "WebDAV"
+        case .smb: return String(localized: "Network drive (SMB)")
+        case .jellyfin: return "Jellyfin"
+        case .plex: return "Plex"
         }
     }
 
@@ -28,13 +31,16 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
         case .mega: return "lock.icloud.fill"
         case .s3: return "cylinder.split.1x2.fill"
         case .webDAV: return "server.rack"
+        case .smb: return "externaldrive.connected.to.line.below.fill"
+        case .jellyfin: return "play.square.stack.fill"
+        case .plex: return "play.rectangle.on.rectangle.fill"
         }
     }
 
     /// Nil when the provider can be used; otherwise why not (developer detail, shown in the info pop-up).
     var unavailableReason: String? {
         switch self {
-        case .files, .webDAV, .mega, .s3: return nil
+        case .files, .webDAV, .mega, .s3, .smb, .jellyfin, .plex: return nil
         case .box:
             return AppConfig.boxClientID == nil || AppConfig.boxClientSecret == nil
                 ? "Add BOX_CLIENT_ID and BOX_CLIENT_SECRET to Config/Secrets.xcconfig." : nil
@@ -71,6 +77,8 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
 struct SourceConfig: Codable {
     var bookmark: Data?
     var webDAVURL: String?
+    /// Network drive or media server address.
+    var serverURL: String?
     /// WebDAV user name, S3 access key ID or MEGA e-mail.
     var username: String?
     var s3Endpoint: String?
@@ -326,13 +334,13 @@ enum GridSort: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .title: return "Title"
-        case .dateAdded: return "Date Added"
-        case .releaseDate: return "Release Date"
-        case .rating: return "Rating"
-        case .recentlyPlayed: return "Recently Played"
-        case .runtime: return "Runtime"
-        case .size: return "File Size"
+        case .title: return String(localized: "Title")
+        case .dateAdded: return String(localized: "Date Added")
+        case .releaseDate: return String(localized: "Release Date")
+        case .rating: return String(localized: "Rating")
+        case .recentlyPlayed: return String(localized: "Recently Played")
+        case .runtime: return String(localized: "Runtime")
+        case .size: return String(localized: "File Size")
         }
     }
 }
@@ -404,9 +412,9 @@ enum SourceError: LocalizedError {
         switch self {
         case .notConfigured(let s): return s
         case .http(let code, let body): return "Server returned \(code). \(body.prefix(200))"
-        case .badResponse: return "Unexpected response from the server."
-        case .notSignedIn: return "Not signed in. Remove the source and add it again."
-        case .cancelled: return "Cancelled."
+        case .badResponse: return String(localized: "Unexpected response from the server.")
+        case .notSignedIn: return String(localized: "Not signed in. Remove the source and add it again.")
+        case .cancelled: return String(localized: "Cancelled.")
         }
     }
 }

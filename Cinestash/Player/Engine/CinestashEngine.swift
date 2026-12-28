@@ -61,6 +61,12 @@ final class CinestashEngine {
     /// The video's pixel size, for "fill screen".
     var videoSize: CGSize { CGSize(width: setup.video.width, height: setup.video.height) }
 
+    /// What the TV should switch its picture mode to; nil when FFmpeg makes the picture.
+    var displayFormat: (format: CMVideoFormatDescription, frameRate: Float)? {
+        guard setup.video.soft == nil, setup.video.frameDurationNs > 0 else { return nil }
+        return (setup.video.format, Float(1e9 / Double(setup.video.frameDurationNs)))
+    }
+
     private(set) var state: State = .buffering
     private(set) var errorText: String?
     private var wantsToPlay = true
@@ -68,6 +74,8 @@ final class CinestashEngine {
     private var observers: [NSObjectProtocol] = []
     /// Set once the first picture has been shown, so a later decoder failure can try plain HDR10.
     private var triedPlainHEVC = false
+    /// Set once FFmpeg has taken over from Apple's decoder.
+    private var softwareVideo: SoftVideoSpec?
     private var inBackground = false
     private var resumeAt: Double?
     private var lastRecovery: Date?
@@ -90,6 +98,7 @@ final class CinestashEngine {
     /// When there was enough video to start but not yet enough sound.
     private var waitingForSoundSince: Date?
     private var didStart = false
+    private var fontTask: Task<Void, Never>?
 
     private init(setup: EngineSetup, log: EngineLog) {
         self.setup = setup
@@ -121,6 +130,9 @@ final class CinestashEngine {
         synchronizer.addRenderer(videoRenderer)
         synchronizer.addRenderer(audioRenderer)
         feeder.textTracks = textTracks
+        for track in setup.header.tracks where track.kind == .subtitle && SubtitleParser.isStyled(track.codecID) {
+            store.setScript("mkv:\(track.number)", ASSScript(header: String(decoding: track.codecPrivate, as: UTF8.self)))
+        }
         feeder.configure(video: videoRenderer, audio: audioRenderer, audioSetup: audioSetup, synchronizer: synchronizer)
 
         let center = NotificationCenter.default
@@ -146,7 +158,20 @@ final class CinestashEngine {
 
     // MARK: Playback
 
+    /// Loads the fonts the file brings for its styled subtitles, alongside playback.
+    private func loadSubtitleFonts() {
+        guard let at = setup.header.attachmentsAt, textTracks.contains(where: { SubtitleParser.isStyled($0.codecID) }) else { return }
+        let source = setup.source, log = self.log
+        fontTask = Task.detached(priority: .utility) {
+            let fonts = await MatroskaReader.fonts(source, at: at)
+            guard !Task.isCancelled else { return }
+            for font in fonts { SubtitleFonts.shared.add(font) }
+            log.add("Subtitle fonts in the file: \(fonts.count)")
+        }
+    }
+
     func start(at seconds: Double) {
+        if !didStart { loadSubtitleFonts() }
         startedAt = Date()
         didStart = true
         log.add(String(format: "Start at %.1f s", seconds))
@@ -269,6 +294,8 @@ final class CinestashEngine {
     }
 
     func stop() {
+        fontTask?.cancel()
+        SubtitleFonts.shared.removeAll()
         feeder.stop()
         synchronizer.rate = 0
         videoRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
@@ -382,7 +409,7 @@ final class CinestashEngine {
         let codec = CMFormatDescriptionGetMediaSubType(setup.video.format)
         let fourCC = String(bytes: (0 ..< 4).map { UInt8(truncatingIfNeeded: codec >> (24 - 8 * $0)) }, encoding: .ascii) ?? "?"
         var videoName = fourCC
-        if let soft = setup.video.soft { videoName = soft.label + " (FFmpeg)" }
+        if let soft = softwareVideo ?? setup.video.soft { videoName = soft.label + " (FFmpeg)" }
         var lines = [
             "State: \(state)  ·  wants to play: \(wantsToPlay)  ·  clock rate: \(synchronizer.rate)",
             String(format: "Time %.2f s  ·  queued up to %.2f s (%.2f s ahead)", now, status.level.bufferedUntil,
@@ -394,6 +421,7 @@ final class CinestashEngine {
             "Audio \(audioSetup?.track.codecID ?? "none"): \(describe(audioRenderer.status)), "
                 + "takes more: \(audioRenderer.isReadyForMoreMediaData)",
         ]
+        if status.slowdowns > 0 { lines.append("Left out frames to keep up: \(status.slowdowns) times since the last seek") }
         if status.level.videoFull { lines.append("Video renderer is full") }
         if status.level.audioFull { lines.append("Audio renderer is full") }
         if bufferingSeconds > 0 { lines.append(String(format: "Waiting for data for %.0f s", bufferingSeconds)) }
@@ -455,11 +483,20 @@ final class CinestashEngine {
             triedPlainHEVC = true
             feeder.usePlainHEVC()
             restart(at: currentTime)
-            errorText = "Dolby Vision wasn't accepted by the decoder (\(detail)); playing its HDR10 picture."
+            errorText = String(localized: "Dolby Vision wasn't accepted by the decoder (\(detail)); playing its HDR10 picture.")
+            return
+        }
+        // Anything else it won't take is decoded by FFmpeg. Not Dolby Vision, which only Apple's decoder shows properly.
+        if !setup.video.isDolbyVision, setup.video.soft == nil, softwareVideo == nil, let spec = setup.softwareFallback {
+            softwareVideo = spec
+            thumbnails = nil
+            log.add("Switching to the software \(spec.label) decoder")
+            feeder.useSoftwareVideo(spec)
+            restart(at: currentTime)
             return
         }
         state = .failed
-        errorText = "The video decoder stopped: \(detail)"
+        errorText = String(localized: "The video decoder stopped: \(detail)")
         synchronizer.rate = 0
     }
 
