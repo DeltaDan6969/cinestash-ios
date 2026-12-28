@@ -225,10 +225,83 @@ struct LibraryStatusBanner: View {
                 .padding(14)
                 .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
             } else if let notice = scanner.notice, !scanner.isScanning {
-                Label(notice, systemImage: "info.circle").font(.footnote).foregroundStyle(.secondary)
+                ScanNoticeCard(notice: notice) { scanner.dismissNotice() }
             }
         }
         .padding(.horizontal)
+        .animation(.snappy, value: scanner.notice)
+    }
+}
+
+/// The result of a scan as a small card: an icon, a headline, the details, and a close button.
+/// Good news fades away by itself after a few seconds.
+struct ScanNoticeCard: View {
+    let notice: ScanNotice
+    var compact = false
+    let onClose: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            ZStack {
+                Circle().fill(tint.opacity(0.18))
+                Image(systemName: symbol)
+                    .font(.system(size: compact ? 15 : 17, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: compact ? 32 : 38, height: compact ? 32 : 38)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(notice.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(notice.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(.quaternary, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+        }
+        .padding(compact ? 10 : 12)
+        .background {
+            if !compact {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.thinMaterial)
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(tint.opacity(0.25)))
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .transition(.move(edge: .top).combined(with: .opacity))
+        .task(id: notice.id) {
+            guard notice.clearsItself else { return }
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { onClose() }
+        }
+    }
+
+    private var symbol: String {
+        switch notice.kind {
+        case .added: "sparkles"
+        case .upToDate: "checkmark"
+        case .info: "info"
+        case .problem: "exclamationmark.triangle.fill"
+        }
+    }
+
+    private var tint: Color {
+        switch notice.kind {
+        case .added: .orange
+        case .upToDate: .green
+        case .info: .blue
+        case .problem: .yellow
+        }
     }
 }
 
