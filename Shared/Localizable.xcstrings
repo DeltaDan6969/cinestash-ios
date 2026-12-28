@@ -139,6 +139,28 @@
     }
    }
   },
+  "%@ new videos added": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "%@ vídeos nuevos añadidos"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "%@ nouvelles vidéos ajoutées"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "%@ neue Videos hinzugefügt"
+     }
+    }
+   }
+  },
   "%@ of %@": {
    "localizations": {
     "es": {
@@ -157,6 +179,28 @@
      "stringUnit": {
       "state": "translated",
       "value": "%@ von %@"
+     }
+    }
+   }
+  },
+  "%@ videos in your library": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "%@ vídeos en tu biblioteca"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "%@ vidéos dans votre bibliothèque"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "%@ Videos in deiner Mediathek"
      }
     }
    }
@@ -292,6 +336,28 @@
         }
        }
       }
+     }
+    }
+   }
+  },
+  "%lld folders checked in %@": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "%lld carpetas revisadas en %@"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "%lld dossiers vérifiés en %@"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "%lld Ordner in %@ geprüft"
      }
     }
    }
@@ -782,6 +848,72 @@
   },
   "+0.5s": {
    "shouldTranslate": false
+  },
+  "1 folder checked in %@": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "1 carpeta revisada en %@"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "1 dossier vérifié en %@"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "1 Ordner in %@ geprüft"
+     }
+    }
+   }
+  },
+  "1 new video added": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "1 vídeo nuevo añadido"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "1 nouvelle vidéo ajoutée"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "1 neues Video hinzugefügt"
+     }
+    }
+   }
+  },
+  "1 video in your library": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "1 vídeo en tu biblioteca"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "1 vidéo dans votre bibliothèque"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "1 Video in deiner Mediathek"
+     }
+    }
+   }
   },
   "192.168.1.20 or https://jellyfin.example.com": {
    "localizations": {
@@ -1395,6 +1527,28 @@
      "stringUnit": {
       "state": "translated",
       "value": "Füge deine erste Quelle hinzu"
+     }
+    }
+   }
+  },
+  "Add your free TMDB API key in Settings to get artwork and descriptions.": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Añade tu clave API gratuita de TMDB en Ajustes para obtener carátulas y descripciones."
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Ajoutez votre clé API TMDB gratuite dans Réglages pour obtenir les visuels et les descriptions."
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Füge in den Einstellungen deinen kostenlosen TMDB-API-Schlüssel hinzu, um Cover und Beschreibungen zu erhalten."
      }
     }
    }
@@ -2531,6 +2685,50 @@
     }
    }
   },
+  "Check the key in Settings.": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Revisa la clave en Ajustes."
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Vérifiez la clé dans Réglages."
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Prüfe den Schlüssel in den Einstellungen."
+     }
+    }
+   }
+  },
+  "Check your connection and sign-in, then try again.": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Comprueba la conexión y el inicio de sesión, y vuelve a intentarlo."
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Vérifiez votre connexion et votre identification, puis réessayez."
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Prüfe deine Verbindung und Anmeldung und versuche es erneut."
+     }
+    }
+   }
+  },
   "Checking…": {
    "localizations": {
     "es": {
@@ -2844,6 +3042,28 @@
      "stringUnit": {
       "state": "translated",
       "value": "Cinestash macht aus den Videos in deinem Cloud-Speicher eine Mediathek mit Postern, Beschreibungen und Staffeln."
+     }
+    }
+   }
+  },
+  "Cinestash will try again on the next scan.": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Cinestash lo volverá a intentar en el próximo análisis."
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Cinestash réessaiera lors de la prochaine analyse."
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Cinestash versucht es beim nächsten Scan erneut."
      }
     }
    }
@@ -3398,6 +3618,28 @@
     }
    }
   },
+  "Couldn't open “%@”": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "No se pudo abrir «%@»"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Impossible d'ouvrir « %@ »"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "„%@“ konnte nicht geöffnet werden"
+     }
+    }
+   }
+  },
   "Couldn't open “%@”: %@": {
    "localizations": {
     "es": {
@@ -3548,6 +3790,28 @@
      "stringUnit": {
       "state": "translated",
       "value": "Der Server ist nicht erreichbar. Prüfe die Adresse und ob du im selben Netzwerk bist."
+     }
+    }
+   }
+  },
+  "Couldn't save videos from “%@”": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "No se pudieron guardar los vídeos de «%@»"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Impossible d'enregistrer les vidéos de « %@ »"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Videos aus „%@“ konnten nicht gespeichert werden"
      }
     }
    }
@@ -6152,6 +6416,28 @@
     }
    }
   },
+  "Its source was removed. Remove this folder in Sources and add it again.": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Se eliminó su origen. Quita esta carpeta en Fuentes y vuelve a añadirla."
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Sa source a été supprimée. Retirez ce dossier dans Sources, puis ajoutez-le à nouveau."
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Die Quelle wurde entfernt. Entferne diesen Ordner unter Quellen und füge ihn erneut hinzu."
+     }
+    }
+   }
+  },
   "Jellyfin": {
    "shouldTranslate": false
   },
@@ -6667,6 +6953,28 @@
      "stringUnit": {
       "state": "translated",
       "value": "Mediathek-Updates"
+     }
+    }
+   }
+  },
+  "Library up to date": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Biblioteca al día"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Bibliothèque à jour"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Mediathek ist aktuell"
      }
     }
    }
@@ -9679,6 +9987,28 @@
     }
    }
   },
+  "Posters are off": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Los pósteres están desactivados"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Les affiches sont désactivées"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Poster sind aus"
+     }
+    }
+   }
+  },
   "Posters are off: add your free TMDB API key in Settings.": {
    "localizations": {
     "es": {
@@ -11797,6 +12127,28 @@
     }
    }
   },
+  "Some artwork is still missing": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Aún faltan algunas carátulas"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Certains visuels manquent encore"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Einige Cover fehlen noch"
+     }
+    }
+   }
+  },
   "Some subtitles, often in anime, come with their own fonts, colours and positions. Turn this off to show them in your style instead.": {
    "localizations": {
     "es": {
@@ -12415,6 +12767,28 @@
   },
   "TMDB": {
    "shouldTranslate": false
+  },
+  "TMDB didn't accept the API key": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "TMDB no aceptó la clave API"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "TMDB n'a pas accepté la clé API"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "TMDB hat den API-Schlüssel nicht akzeptiert"
+     }
+    }
+   }
   },
   "TMDB key, for posters and descriptions": {
    "localizations": {
@@ -15152,6 +15526,28 @@
      "stringUnit": {
       "state": "translated",
       "value": "„%@“ gehört zu einer entfernten Quelle. Entferne diesen Ordner unter „Quellen“ und füge ihn erneut hinzu."
+     }
+    }
+   }
+  },
+  "“%@” can't be scanned": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "No se puede analizar «%@»"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Impossible d'analyser « %@ »"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "„%@“ kann nicht gescannt werden"
      }
     }
    }

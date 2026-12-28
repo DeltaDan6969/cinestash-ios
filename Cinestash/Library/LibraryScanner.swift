@@ -9,8 +9,8 @@ import SwiftData
 final class LibraryScanner: ObservableObject {
     @Published private(set) var isScanning = false
     @Published private(set) var status = ""
-    /// Shown after a scan when something needs the user's attention.
-    @Published private(set) var notice: String?
+    /// Shown after a scan: what it found, or something that needs the user's attention.
+    @Published private(set) var notice: ScanNotice?
 
     private let registry: SourceRegistry
     private let context: ModelContext
@@ -127,10 +127,19 @@ final class LibraryScanner: ObservableObject {
             }
             if notice == nil && scanned > 0 {
                 let seconds = Int(Date().timeIntervalSince(started).rounded())
-                let took = seconds < 60 ? "\(max(1, seconds))s" : "\(seconds / 60)m \(seconds % 60)s"
+                let took = seconds < 60 ? "\(max(1, seconds)) s" : "\(seconds / 60) min \(seconds % 60) s"
+                let total = (try? context.fetchCount(FetchDescriptor<LibraryItem>())) ?? 0
+                let checked = scanned == 1
+                    ? String(localized: "1 folder checked in \(took)")
+                    : String(localized: "\(scanned) folders checked in \(took)")
+                let inLibrary = total == 1
+                    ? String(localized: "1 video in your library")
+                    : String(localized: "\(total.formatted()) videos in your library")
+                let detail = "\(checked) · \(inLibrary)"
                 notice = added > 0
-                    ? String(localized: "Added \(added) new videos to your library (\(took)).")
-                    : String(localized: "Scan finished in \(took). No new videos: everything found is already in your library.")
+                    ? ScanNotice(.added, added == 1 ? String(localized: "1 new video added")
+                                                    : String(localized: "\(added.formatted()) new videos added"), detail)
+                    : ScanNotice(.upToDate, String(localized: "Library up to date"), detail)
             }
             if !Task.isCancelled { await fetchMissingMetadata() }
         }
@@ -146,6 +155,9 @@ final class LibraryScanner: ObservableObject {
             finish()
         }
     }
+
+    /// Hides the last scan's message (the close button on the card).
+    func dismissNotice() { notice = nil }
 
     func cancel() {
         scanTask?.cancel()
@@ -166,7 +178,8 @@ final class LibraryScanner: ObservableObject {
     private func scan(_ folder: LibraryFolder) async -> Int? {
         let folderName = folder.folderName
         guard let source = try? registry.source(id: folder.sourceID) else {
-            notice = String(localized: "“\(folderName)” belongs to a source that was removed. Remove this folder in Sources and add it again.")
+            notice = ScanNotice(.problem, String(localized: "“\(folderName)” can't be scanned"),
+                                String(localized: "Its source was removed. Remove this folder in Sources and add it again."))
             return nil
         }
         // "MEGA · Movies" so it's clear which storage is being read.
@@ -202,7 +215,7 @@ final class LibraryScanner: ObservableObject {
                 return true
             } catch {
                 context.rollback()
-                notice = String(localized: "Couldn't save videos from “\(folderName)”: \(error.localizedDescription)")
+                notice = ScanNotice(.problem, String(localized: "Couldn't save videos from “\(folderName)”"), error.localizedDescription)
                 return false
             }
         }
@@ -243,7 +256,8 @@ final class LibraryScanner: ObservableObject {
                 guard let items = listing.items else {
                     // Offline, expired sign-in… keep what's in the library.
                     if depth == 0 {
-                        notice = String(localized: "Couldn't open “\(folderName)”: \(listing.error?.localizedDescription ?? "unknown error")")
+                        notice = ScanNotice(.problem, String(localized: "Couldn't open “\(folderName)”"),
+                                            listing.error?.localizedDescription ?? String(localized: "Check your connection and sign-in, then try again."))
                         return nil
                     }
                     hadErrors = true
@@ -329,7 +343,7 @@ final class LibraryScanner: ObservableObject {
             let missing = (try? context.fetchCount(FetchDescriptor<LibraryItem>(
                 predicate: #Predicate<LibraryItem> { $0.tmdbID == nil }))) ?? 0
             if missing > 0 {
-                notice = String(localized: "Posters are off: add your free TMDB API key in Settings.")
+                notice = ScanNotice(.info, String(localized: "Posters are off"), String(localized: "Add your free TMDB API key in Settings to get artwork and descriptions."))
             }
             return
         }
@@ -434,7 +448,7 @@ final class LibraryScanner: ObservableObject {
                 // Leave it for next time (network error, rate limit…).
                 failures += 1
                 if case SourceError.http(let code, _) = error, code == 401 {
-                    notice = String(localized: "TMDB rejected the API key. Check it in Settings.")
+                    notice = ScanNotice(.problem, String(localized: "TMDB didn't accept the API key"), String(localized: "Check the key in Settings."))
                     break itemLoop
                 }
             }
@@ -445,7 +459,7 @@ final class LibraryScanner: ObservableObject {
         }
         apply(batch)
         if failures > 0 && notice == nil {
-            notice = String(localized: "Some artwork couldn't be loaded. It will be retried next time.")
+            notice = ScanNotice(.info, String(localized: "Some artwork is still missing"), String(localized: "Cinestash will try again on the next scan."))
         }
     }
 
@@ -537,4 +551,22 @@ final class LibraryScanner: ObservableObject {
             fetchArtworkOnly()
         }
     }
+}
+
+/// What the last scan found, for the status card on Home and in Sources.
+struct ScanNotice: Equatable, Identifiable {
+    enum Kind { case added, upToDate, info, problem }
+    let id = UUID()
+    let kind: Kind
+    let title: String
+    let detail: String
+
+    init(_ kind: Kind, _ title: String, _ detail: String) {
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+    }
+
+    /// Good news clears itself after a few seconds; problems stay until closed.
+    var clearsItself: Bool { kind == .added || kind == .upToDate }
 }

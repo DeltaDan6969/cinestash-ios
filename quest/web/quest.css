@@ -1,0 +1,8 @@
+/* Meta Quest: the 1920×1080 TV layout, scaled to the window by quest.js. */
+html.quest { width: 100vw; height: 100vh; background: #000; overflow: hidden; }
+html.quest body { transform-origin: 0 0; }
+
+/* Rows scroll sideways with the thumbstick or a drag, as well as by moving along them. */
+html.quest .strip { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+html.quest .strip::-webkit-scrollbar { display: none; }
+html.quest .screen { overscroll-behavior: contain; }

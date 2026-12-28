@@ -139,6 +139,7 @@
   }, true);
   var wheelAt = 0;
   document.addEventListener('wheel', function (e) {
+    if (CS.nativeScroll) return;   // Meta Quest: the thumbstick scrolls the page itself
     e.preventDefault();
     var now = Date.now();
     if (now - wheelAt < 120 || !e.deltaY) return;

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <item name="cinema_screen" type="id" />
+  <item name="cinema_controls" type="id" />
+  <item name="cinema_captions" type="id" />
+</resources>

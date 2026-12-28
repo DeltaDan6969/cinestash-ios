@@ -63,8 +63,8 @@ struct SourcesView: View {
                             }
                         } else {
                             if let notice = scanner.notice {
-                                Label(notice, systemImage: "info.circle")
-                                    .font(.footnote).foregroundStyle(.secondary)
+                                ScanNoticeCard(notice: notice, compact: true) { scanner.dismissNotice() }
+                                    .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 12))
                             }
                             Button { scanner.scanAll() } label: {
                                 Label("Rescan Library", systemImage: "arrow.clockwise")

@@ -361,3 +361,9 @@ body.pointer .f:hover { cursor: pointer; }
 @keyframes drift1 { from { transform: scale(1.08) translate(-2%, 1%); } to { transform: scale(1) translate(1%, 0); } }
 .saver-clock { position: absolute; right: 90px; top: 70px; font-size: 96px; font-weight: 300; text-shadow: 0 4px 30px rgba(0, 0, 0, .6); z-index: 2; }
 .saver-caption { position: absolute; left: 90px; bottom: 80px; font-size: 40px; font-weight: 600; text-shadow: 0 4px 30px rgba(0, 0, 0, .8); z-index: 2; opacity: .85; }
+
+/* The progress bar can be selected with the remote: it grows and the knob turns white. */
+.progress.f { transition: height .15s ease; outline: none; }
+.progress.f.focused { height: 12px; border-radius: 6px; }
+.progress.f.focused .fill, .progress.f.focused .buffered { border-radius: 6px; }
+.progress.f.focused .knob { width: 34px; height: 34px; margin: -17px 0 0 -17px; background: #fff; box-shadow: 0 0 0 6px rgba(255, 255, 255, .3); }

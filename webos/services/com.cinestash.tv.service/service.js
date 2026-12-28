@@ -513,12 +513,15 @@ function ensureLan(cb) {
 
 function lanAddresses() {
   var out = [];
-  var ifaces = os.networkInterfaces();
+  var ifaces = {};
+  try { ifaces = os.networkInterfaces(); } catch (e) { ifaces = {}; }
   Object.keys(ifaces).forEach(function (name) {
     (ifaces[name] || []).forEach(function (a) {
       if ((a.family === 'IPv4' || a.family === 4) && !a.internal) out.push(a.address);
     });
   });
+  // On the Meta Quest the app passes the headset's addresses in (Android hides them from Node).
+  if (!out.length && process.env.CINESTASH_LAN) out = process.env.CINESTASH_LAN.split(',').filter(Boolean);
   return out;
 }
 

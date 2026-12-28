@@ -1,0 +1,14 @@
+# Built and downloaded files
+/build/
+/app/build/
+/app/.cxx/
+/.gradle/
+/local.properties
+# Node.js for Android: downloaded by build.sh, too big for git
+/app/libnode/
+# Signing key: keep it safe, but never in git
+*.keystore
+*.jks
+keystore.properties
+# The finished app
+/dist/
