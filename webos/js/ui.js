@@ -318,6 +318,11 @@
         resume ? iconBtn('restart', 'From the start', function () { CS.player.play(item, 0); }) : null,
         iconBtn(watched ? 'check' : 'eye', watched ? 'Watched' : 'Mark watched',
                 function () { L.setWatched(item.key, !watched); build(); CS.nav.focusFirst(sc.el); }),
+        L.versions(item).length > 1 ? iconBtn('stack', L.versions(item).length + ' versions', function () {
+          menuPick('Play which copy?', L.versions(item).map(function (v) {
+            return { label: L.versionLabel(v), on: v.key === item.key, value: v };
+          }), function (v) { if (!v || v.key === item.key) return; L.preferVersion(v); item = v; build(); CS.nav.focusFirst(sc.el); });
+        }) : null,
         iconBtn('info', 'File info', function () { fileInfo(item); }),
         CS.tmdb.hasKey() ? h('button', { class: 'btn f', text: 'Fix match', onclick: function () { fixMatch('movie', item.key, item.title, item.year); } }) : null
       ];

@@ -118,6 +118,29 @@
     Object.keys(shows).forEach(function (k) { if (!used[k]) delete shows[k]; });
   }
 
+  // MARK: - Copies of the same film
+
+  function allMovies() {
+    return Object.keys(items).map(function (k) { return items[k]; }).filter(function (i) { return i.kind === 'movie' && allowed(i); });
+  }
+
+  /// Copies share a group: the same TMDB film, or before TMDB has matched it the same title and year.
+  function versionGroup(i) {
+    if (i.tmdbID) return 'tmdb:' + i.tmdbID;
+    return 'name:' + String(i.title || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + '|' + (i.year || '');
+  }
+
+  function pickVersion(group, list) {
+    if (list.length === 1) return list[0];
+    var chosen = (S.get('versions') || {})[group];
+    var byKey = list.filter(function (i) { return i.key === chosen; })[0];
+    if (byKey) return byKey;
+    var watched = list.filter(function (i) { return progress[i.key]; })
+      .sort(function (a, b) { return (progress[b.key].at || 0) - (progress[a.key].at || 0); })[0];
+    if (watched) return watched;
+    return list.slice().sort(function (a, b) { return (b.size || 0) - (a.size || 0); })[0];
+  }
+
   // MARK: - TMDB details
 
   function fetchDetails(onStatus) {
@@ -354,8 +377,44 @@
     item: function (key) { return items[key] || null; },
     allItems: function () { return Object.keys(items).map(function (k) { return items[k]; }); },
     show: function (key) { return shows[key] || null; },
+    /// Films, one per film: copies of the same film (another quality, another folder or storage)
+    /// show once, like on the iPhone. The copy shown is the one chosen with Versions, else the one
+    /// last watched, else the biggest file.
     movies: function () {
-      return Object.keys(items).map(function (k) { return items[k]; }).filter(function (i) { return i.kind === 'movie' && allowed(i); });
+      var groups = {};
+      allMovies().forEach(function (i) { var g = versionGroup(i); (groups[g] = groups[g] || []).push(i); });
+      return Object.keys(groups).map(function (g) { return pickVersion(g, groups[g]); });
+    },
+    /// Every copy of this film, biggest file first.
+    versions: function (item) {
+      var g = versionGroup(item);
+      return allMovies().filter(function (i) { return versionGroup(i) === g; })
+        .sort(function (a, b) { return (b.size || 0) - (a.size || 0); });
+    },
+    /// Always play this copy of the film (from the film page's Versions button).
+    preferVersion: function (item) {
+      var pref = S.get('versions') || {};
+      pref[versionGroup(item)] = item.key;
+      S.set('versions', pref);
+      changed('items');
+    },
+    /// "4K · HDR · Atmos", from the file name, to tell copies apart.
+    versionLabel: function (item) {
+      var n = ' ' + (item.name || '').toLowerCase().replace(/[^a-z0-9+]+/g, ' ') + ' ';
+      function has() { for (var k = 0; k < arguments.length; k++) if (n.indexOf(' ' + arguments[k] + ' ') >= 0) return true; return false; }
+      var parts = [];
+      if (has('2160p', '4k', 'uhd')) parts.push('4K');
+      else if (has('1080p', '1080i')) parts.push('1080p');
+      else if (has('720p')) parts.push('720p');
+      else if (has('480p', '576p', 'dvd')) parts.push('SD');
+      if (has('dv', 'dovi', 'dolbyvision')) parts.push('Dolby Vision');
+      else if (has('hdr10+', 'hdr10plus')) parts.push('HDR10+');
+      else if (has('hdr', 'hdr10')) parts.push('HDR');
+      if (has('atmos')) parts.push('Atmos');
+      if (has('remux')) parts.push('Remux');
+      var src = CS.library.source(item.sourceID);
+      if (!parts.length) parts.push(item.size ? (item.size / 1073741824).toFixed(1) + ' GB' : 'Copy');
+      return parts.join(' · ') + (src ? '  —  ' + src.name : '');
     },
     shows: function () {
       var latest = {};

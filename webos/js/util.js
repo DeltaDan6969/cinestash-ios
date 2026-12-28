@@ -159,6 +159,7 @@ CS.icon = function (name, cls) {
 CS.icons.restart = '<path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 3.5v4.4h4.4"/>';
 CS.icons.info = '<circle cx="12" cy="12" r="9"/><path d="M12 11v6"/><circle cx="12" cy="7.6" r="1.2" fill="currentColor" stroke="none"/>';
 CS.icons.eye = '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>';
+CS.icons.stack = '<rect x="7" y="7" width="13" height="13" rx="2.5"/><path d="M4 15V6.5A2.5 2.5 0 0 1 6.5 4H15"/>';
 
 /// "eng" or "en-GB" as "English". Unknown codes are shown in capitals.
 CS.languageName = function (code) {
