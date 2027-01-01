@@ -29,10 +29,10 @@
     if (s.stamp === now) return;
     s.stamp = now;
     var focus = CS.nav.current(), mine = focus && s.el.contains(focus);
-    var at = mine ? focus : s.el._lastFocus, top = s.el.scrollTop, name, line = 0, index = -1, left = 0;
+    var at = mine ? focus : s.el._lastFocus, top = CS.nav.heading(s.el, 'y'), name, line = 0, index = -1, left = 0;
     if (at && s.el.contains(at)) {
       var box = at.closest('.strip, .grid, .hero');
-      if (box) { name = box.className + rowName(box); line = CS.$$('.strip, .grid, .hero', s.el).indexOf(box); index = CS.$$('.f', box).indexOf(at); left = box.scrollLeft; }
+      if (box) { name = box.className + rowName(box); line = CS.$$('.strip, .grid, .hero', s.el).indexOf(box); index = CS.$$('.f', box).indexOf(at); left = CS.nav.heading(box, 'x'); }
     }
     s.refresh();
     s.el.scrollTop = top;
@@ -202,7 +202,7 @@
         clearInterval(sc.heroTimer);
         if (heroItems.length > 1) sc.heroTimer = setInterval(function () {
           if (!document.body.contains(heroEl)) return clearInterval(sc.heroTimer);
-          if (heroEl.contains(document.activeElement) || heroEl.querySelector('.focused') || CS.player.isPlaying()) return;
+          if (sc.el.scrollTop > 0 || heroEl.contains(document.activeElement) || heroEl.querySelector('.focused') || CS.player.isPlaying()) return;
           heroAt = (heroAt + 1) % heroItems.length;
           var next = hero(heroItems[heroAt], heroItems.length, heroAt);
           next.classList.add('fade-in');

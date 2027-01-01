@@ -7,6 +7,7 @@
               PLAY: 415, PAUSE: 19, STOP: 413, FF: 417, RW: 412, PLAYPAUSE: 179,
               RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406 };
   CS.KEY = KEY;
+  CS.canGlide = 'scrollBehavior' in document.documentElement.style;
   var current = null;
   var handlers = [];     // overriding key handlers (dialogs, player), last one first
 
@@ -78,8 +79,11 @@
     if (beside) return beside;
     var a = from.getBoundingClientRect(), ca = center(a);
     var winner = null, score = Infinity;
+    var side = !!from.closest('#side');
     candidates(from, dir).forEach(function (el) {
       if (el === from || el.contains(from)) return;
+      // The side menu is to the left: Up and Down don't wander in or out of it.
+      if ((dir === 'up' || dir === 'down') && !!el.closest('#side') !== side) return;
       var b = el.getBoundingClientRect(), cb = center(b);
       var main, cross, overlap;
       if (dir === 'left' || dir === 'right') {
@@ -103,22 +107,48 @@
     return winner;
   }
 
+  /// Glides there: the TV's graphics chip does the moving, so it stays smooth while the page is busy.
+  /// _goX and _goY are where a box is heading, as its real position lags behind while it glides.
+  function glide(node, axis, to) {
+    var x = axis === 'x', now = Date.now();
+    to = Math.round(Math.max(0, Math.min(to, x ? node.scrollWidth - node.clientWidth : node.scrollHeight - node.clientHeight)));
+    if (to === heading(node, axis)) return;
+    node['_go' + axis] = { to: to, at: now };
+    var prop = x ? 'scrollLeft' : 'scrollTop';
+    if (!CS.canGlide || !node.scrollTo) { node[prop] = to; return; }
+    // A held button: never more than about a row behind the focus.
+    var behind = to - node[prop];
+    if (Math.abs(behind) > 650) node[prop] = to - (behind > 0 ? 650 : -650);
+    node.scrollTo(x ? { left: to, behavior: 'smooth' } : { top: to, behavior: 'smooth' });
+  }
+  function heading(node, axis) {
+    var go = node['_go' + axis];
+    return go && Date.now() - go.at < 700 ? go.to : axis === 'x' ? node.scrollLeft : node.scrollTop;
+  }
+
   function scrollIntoView(el) {
     var margin = 80, below = el.classList.contains('poster') ? 130 : margin;   // room for its name
-    var node = el.parentElement;
+    var above = el.closest('.row') ? 110 : margin;                            // room for the row's title
+    var node = el.parentElement, todo = [];
     while (node && node !== document.body) {
-      var style = getComputedStyle(node);
-      var r = el.getBoundingClientRect(), p = node.getBoundingClientRect();
+      var style = getComputedStyle(node), r = el.getBoundingClientRect(), p = node.getBoundingClientRect(), at, a, b;
+      // The page is scaled to the screen on Fire TV, so what's measured is turned back into the page's own units.
+      var k = node.offsetWidth ? p.width / node.offsetWidth : 1;
       if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight) {
-        if (r.top < p.top + margin) node.scrollTop -= (p.top + margin - r.top);
-        else if (r.bottom > p.bottom - below) node.scrollTop += (r.bottom - (p.bottom - below));
+        at = heading(node, 'y'); a = (r.top - p.top) / k + node.scrollTop; b = (r.bottom - p.top) / k + node.scrollTop;
+        // Near the top of the page: all the way up, so the banner and titles above it show too.
+        if (b < node.clientHeight * 0.7) todo.push([node, 'y', 0]);
+        else if (a < at + above) todo.push([node, 'y', a - above]);
+        else if (b > at + node.clientHeight - below) todo.push([node, 'y', b - node.clientHeight + below]);
       }
       if (/(auto|scroll|hidden)/.test(style.overflowX) && node.scrollWidth > node.clientWidth) {
-        if (r.left < p.left + margin) node.scrollLeft -= (p.left + margin - r.left);
-        else if (r.right > p.right - margin) node.scrollLeft += (r.right - (p.right - margin));
+        at = heading(node, 'x'); a = (r.left - p.left) / k + node.scrollLeft; b = (r.right - p.left) / k + node.scrollLeft;
+        if (a < at + margin) todo.push([node, 'x', a - margin]);
+        else if (b > at + node.clientWidth - margin) todo.push([node, 'x', b - node.clientWidth + margin]);
       }
       node = node.parentElement;
     }
+    todo.forEach(function (t) { glide(t[0], t[1], t[2]); });
   }
 
   function focus(el, quiet) {
@@ -205,6 +235,7 @@
 
   CS.nav = {
     focus: focus,
+    heading: heading,     // where a box is scrolled to, or gliding to
     current: function () { return current; },
     focusFirst: function (root) {
       var list = root ? CS.$$('.f', root).filter(visible) : focusables();
