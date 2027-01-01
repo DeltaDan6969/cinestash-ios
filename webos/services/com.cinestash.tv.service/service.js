@@ -284,14 +284,71 @@ function proxyURL(target, headers, path, req, res) {
     res.writeHead(up.statusCode, out);
     var tap = subtitleTap(req);
     if (tap) up.on('data', function (c) { try { tap.write(c); } catch (e) {} });
-    up.pipe(res);
+    feed(up, res);
   });
   req.on('close', function () { if (upstream && upstream.abort) upstream.abort(); });
 }
 
-/// MEGA files are encrypted: fetch from the 16-byte block before the asked-for start, decrypt,
-/// and drop the extra bytes.
-function proxyMega(info, path, req, res) {
+var QUIET = 20000;   // ms without data, while the player wants some, before a connection counts as dead
+
+/// Pipes a download to the player. A player with a full buffer stops reading for a minute or more, and that
+/// isn't a fault. If the download does break, the player's connection is closed, so it asks again straight away
+/// instead of freezing while it waits.
+function feed(up, res) {
+  var last = Date.now(), done = false;
+  if (up.req && up.req.setTimeout) up.req.setTimeout(0);
+  var timer = setInterval(function () {
+    if (up._readableState && up._readableState.flowing === false) last = Date.now();   // waiting for the player
+    else if (Date.now() - last > QUIET) broken();
+  }, 2000);
+  function stop() { done = true; clearInterval(timer); }
+  function broken() {
+    if (done) return;
+    stop();
+    up.unpipe(res);
+    if (up.destroy) up.destroy();
+    hangUp(res);
+  }
+  up.on('data', function () { last = Date.now(); });
+  up.on('end', stop);
+  up.on('aborted', broken);
+  up.on('error', broken);
+  res.on('close', function () { stop(); if (up.destroy) up.destroy(); });
+  up.pipe(res);
+}
+
+function hangUp(res) {
+  var s = res.socket || res.connection;
+  if (s) s.destroy();
+}
+
+var FIRST_PART = 256 * 1024, PART = 2 * 1024 * 1024, LANES = 4, TRIES = 6;
+var keepHTTP = new http.Agent({ keepAlive: true, maxSockets: 12 });
+var keepHTTPS = new https.Agent({ keepAlive: true, maxSockets: 12 });
+
+/// Downloads bytes start...end of a MEGA file's link into a buffer. cb(error, buffer, status); returns a cancel function.
+function megaPart(link, start, end, cb) {
+  var u = urlLib.parse(link + '/' + start + '-' + end), secure = u.protocol !== 'http:';
+  var finished = false, chunks = [], got = 0, want = end - start + 1;
+  function done(e, b, status) { if (!finished) { finished = true; cb(e, b, status); } }
+  var r = (secure ? https : http).request({ method: 'GET', hostname: u.hostname, port: u.port, path: u.path,
+    agent: secure ? keepHTTPS : keepHTTP }, function (up) {
+    if (up.statusCode >= 400) { up.resume(); return done('MEGA answered ' + up.statusCode, null, up.statusCode); }
+    up.on('data', function (c) { chunks.push(c); got += c.length; });
+    up.on('end', function () { done(got === want ? null : 'MEGA sent only part of the video', Buffer.concat(chunks)); });
+    up.on('aborted', function () { done('MEGA closed the connection'); });
+    up.on('error', function (e) { done(e.message); });
+  });
+  r.on('error', function (e) { done(e.message || 'Couldn\'t reach MEGA'); });
+  r.setTimeout(12000, function () { r.abort(); done('MEGA stopped answering'); });
+  r.end();
+  return function () { finished = true; r.abort(); };
+}
+
+/// MEGA files are encrypted, and MEGA limits how fast each connection goes. So the file is fetched in parts that
+/// start on a 16-byte block, a few at a time, then decrypted and sent in order. A part that fails is asked for
+/// again. renew(cb), when given, gets a new download link for when MEGA refuses the old one.
+function proxyMega(info, path, req, res, renew) {
   var size = info.size;
   var start = 0, end = size - 1, partial = false;
   var m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
@@ -304,33 +361,85 @@ function proxyMega(info, path, req, res) {
     res.writeHead(416, { 'Content-Range': 'bytes */' + size });
     return res.end();
   }
-  var aligned = start - start % 16;
-  var drop = start - aligned;
-  var upstream = request('GET', info.link + '/' + aligned + '-' + end, {}, null, function (err, up) {
-    if (err || up.statusCode >= 400) {
-      if (up) up.resume();
-      return sendJSON(res, 502, { error: err ? err.message : 'MEGA answered ' + up.statusCode });
-    }
-    var ext = String(path).split('.').pop().toLowerCase();
-    var headers = { 'Content-Type': mimeTypes[ext] || 'application/octet-stream', 'Accept-Ranges': 'bytes',
-      'Content-Length': end - start + 1 };
-    if (partial) headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + size;
-    res.writeHead(partial ? 206 : 200, headers);
-    var dropper = new stream.Transform({
-      transform: function (chunk, enc, done) {
-        if (drop > 0) {
-          var n = Math.min(drop, chunk.length);
-          chunk = chunk.slice(n);
-          drop -= n;
-        }
-        done(null, chunk.length ? chunk : undefined);
-      }
+  var link = info.link, next = start - start % 16, length = FIRST_PART;
+  var parts = [], closed = false, sending = false, renewing = null;
+  var tap = subtitleTap(req);
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    parts.forEach(function (p) { clearTimeout(p.timer); if (p.cancel) p.cancel(); });
+    parts = [];
+  }
+  function fail(message) {
+    if (closed) return;
+    var begun = res.headersSent;
+    close();
+    if (begun) hangUp(res); else sendJSON(res, 502, { error: message });
+  }
+  function newLink(old, cb) {
+    if (link !== old || !renew) return cb();
+    if (renewing) return renewing.push(cb);
+    renewing = [cb];
+    renew(function (err, fresh) {
+      if (!err && fresh && fresh.link) link = fresh.link;
+      var all = renewing;
+      renewing = null;
+      all.forEach(function (f) { f(); });
     });
-    var tap = subtitleTap(req);
-    if (tap) dropper.on('data', function (c) { try { tap.write(c); } catch (e) {} });
-    up.pipe(clouds.megaDecipher(info.mega, aligned)).pipe(dropper).pipe(res);
-  });
-  req.on('close', function () { if (upstream && upstream.abort) upstream.abort(); });
+  }
+  function load(p) {
+    if (closed) return;
+    var used = link;
+    p.cancel = megaPart(used, p.start, p.end, function (err, data, status) {
+      if (closed) return;
+      p.cancel = null;
+      if (!err) { p.data = data; return send(); }
+      // 509: the account's allowance is used up, so asking again won't help.
+      if (status === 509 || ++p.tries >= TRIES) { p.error = err; return send(); }
+      var again = function () { if (!closed) p.timer = setTimeout(function () { load(p); }, 300 * p.tries); };
+      if (status) newLink(used, again); else again();
+    });
+  }
+  function fill() {
+    while (!closed && parts.length < LANES && next <= end) {
+      // Ends on a block, so the following part starts on one.
+      var p = { start: next, end: Math.min(next + length - 1, end), tries: 0 };
+      next = p.end + 1;
+      length = PART;
+      parts.push(p);
+      load(p);
+    }
+  }
+  function send() {
+    if (closed || sending) return;
+    var p = parts[0];
+    if (!p) { if (next > end) { closed = true; res.end(); } return; }
+    if (p.error) return fail(p.error);
+    if (!p.data) return;
+    if (!res.headersSent) {
+      var ext = String(path).split('.').pop().toLowerCase();
+      var headers = { 'Content-Type': mimeTypes[ext] || 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 };
+      if (partial) headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + size;
+      res.writeHead(partial ? 206 : 200, headers);
+    }
+    var out = clouds.megaDecipher(info.mega, p.start).update(p.data);
+    if (p.start < start) out = out.slice(start - p.start);
+    p.data = null;
+    if (tap) { try { tap.write(out); } catch (e) {} }
+    sending = true;
+    // Waits for the player to take it before fetching more, so memory use stays small.
+    res.write(out, function () {
+      if (closed) return;
+      sending = false;
+      parts.shift();
+      fill();
+      send();
+    });
+  }
+  req.on('close', function () { if (!req.complete || (res.socket && res.socket.destroyed)) close(); });
+  res.on('close', close);
+  fill();
 }
 
 // MARK: - Reading part of a file (for subtitles inside MKVs)
@@ -720,7 +829,7 @@ function handle(req, res) {
       return clouds.playback(s, spath, function (err, info) {
         if (err) return sendJSON(res, 502, { error: err });
         if (info.redirect) { res.writeHead(302, { Location: info.redirect }); return res.end(); }
-        if (info.mega) return proxyMega(info, spath, req, res);
+        if (info.mega) return proxyMega(info, spath, req, res, function (done) { clouds.playback(s, spath, done); });
         proxyURL(info.url, info.headers, spath, req, res);
       });
     }
@@ -771,4 +880,4 @@ if (Service) {
   startServer(function (port) { console.log('Cinestash service on http://127.0.0.1:' + port + ' token ' + TOKEN); });
 }
 
-module.exports = { readRange: readRange, subFiles: subFiles, proxyMega: proxyMega, handle: handle, fromPhone: fromPhone, s3Presign: s3Presign, decodeXML: decodeXML, tag: tag, blocks: blocks };
+module.exports = { proxyURL: proxyURL, readRange: readRange, subFiles: subFiles, proxyMega: proxyMega, handle: handle, fromPhone: fromPhone, s3Presign: s3Presign, decodeXML: decodeXML, tag: tag, blocks: blocks };
