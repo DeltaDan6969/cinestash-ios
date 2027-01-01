@@ -593,7 +593,14 @@ function megaDecipher(node, aligned) {
   return crypto.createDecipheriv('aes-128-ctr', node.key, iv);
 }
 
+/// Asks MEGA for the files again next time, as a check for new videos has begun. Films can still start meanwhile.
+function stale(id) {
+  var t = megaTrees[id];
+  if (t && Date.now() - t.at > 15000) t.at = 0;
+}
+
 module.exports = {
+  stale: stale,
   list: list, playback: playback, takeUpdates: takeUpdates, forget: forget,
   megaLogin: megaLogin, parseFolderLink: parseFolderLink, megaCheck: megaCheck, megaDecipher: megaDecipher,
   _test: { deriveV1: deriveV1, decryptSID: decryptSID, modPow: modPow, b64u: b64u, fromB64u: fromB64u, aesECB: aesECB }

@@ -55,7 +55,7 @@
       if (!queue.length || seen > 3000) return Promise.resolve();
       var path = queue.shift();
       seen++;
-      return CS.api.list(sourceID, path).then(function (entries) {
+      return CS.api.list(sourceID, path, seen === 1).then(function (entries) {
         var subs = entries.filter(function (e) { return !e.folder && CS.subtitleExtensions.indexOf(CS.ext(e.name)) >= 0; });
         entries.forEach(function (e) {
           if (e.folder) { if (e.name.charAt(0) !== '.') queue.push(e.path); }
@@ -104,7 +104,7 @@
       }
       items[key] = item;
     }, function (done, left) {
-      if (onStatus) onStatus('Scanning ' + folder.name + '… ' + done + ' folders');
+      if (onStatus) onStatus('Checking ' + folder.name + ' for new videos… ' + done + (done === 1 ? ' folder' : ' folders'));
     }).then(function () {
       // Only after a full listing: drop videos that are no longer there.
       Object.keys(items).forEach(function (k) {

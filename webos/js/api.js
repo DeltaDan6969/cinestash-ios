@@ -93,9 +93,10 @@
     pairStatus: function () { return call('/pair/status'); },
     pairStop: function () { return call('/pair/stop').catch(function () {}); },
     /// [{ name, path, folder, size, modified }] for one folder.
-    list: function (sourceID, path) {
+    /// fresh: past any list the service keeps, for finding new videos.
+    list: function (sourceID, path, fresh) {
       var go = function () {
-        return call('/list?source=' + encodeURIComponent(sourceID) + '&path=' + encodeURIComponent(path || '/'));
+        return call('/list?source=' + encodeURIComponent(sourceID) + '&path=' + encodeURIComponent(path || '/') + (fresh ? '&fresh=1' : ''));
       };
       return (registered ? go() : register().then(go)).then(function (b) { pullUpdates(); return b.items; }, function (e) {
         // The service may have restarted and forgotten the sources: send them once more.

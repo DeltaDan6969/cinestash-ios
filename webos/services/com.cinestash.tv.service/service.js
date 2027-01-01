@@ -787,6 +787,7 @@ function handle(req, res) {
   if (u.pathname === '/list') {
     var src = sources[u.query.source];
     if (!src) return sendJSON(res, 404, { error: 'Unknown source' });
+    if (u.query.fresh) clouds.stale(src.id);
     var fn = CLOUD[src.type] ? clouds.list : src.type === 's3' ? s3List : davList;
     return fn(src, u.query.path || '/', function (err, items) {
       if (err) return sendJSON(res, 502, { error: err });
