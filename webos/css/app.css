@@ -22,12 +22,12 @@ h1, h2, h3 { margin: 0; font-weight: 700; }
 /* MARK: Layout */
 #app { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; }
 #side { position: absolute; left: 0; top: 0; bottom: 0; width: 132px; z-index: 20; padding: 48px 20px;
-  display: flex; flex-direction: column; gap: 14px; transition: width .18s ease, background .18s ease;
+  display: flex; flex-direction: column; gap: 14px;
   background: linear-gradient(90deg, rgba(13, 8, 23, 0.96) 60%, rgba(13, 8, 23, 0)); }
 body.side-open #side { width: 360px; background: linear-gradient(90deg, rgba(13, 8, 23, 0.99) 75%, rgba(13, 8, 23, 0.75)); }
 .side-logo { width: 72px; height: 72px; border-radius: 18px; margin: 0 0 34px 10px; }
 .navitem { display: flex; align-items: center; gap: 26px; height: 76px; padding: 0 20px; border-radius: 38px;
-  color: var(--dim); white-space: nowrap; overflow: hidden; transition: background .15s, color .15s; }
+  color: var(--dim); white-space: nowrap; overflow: hidden; }
 .navitem.active { color: var(--text); }
 .navitem.active .nav-icon svg { stroke: var(--orange); }
 .navitem.focused { background: #fff; color: #120a20; }
@@ -41,12 +41,13 @@ body.side-open .nav-label { opacity: 1; }
 #app.detail #side { opacity: 0.35; }
 
 /* MARK: Focus */
-.f { outline: none; transition: transform .14s ease, box-shadow .14s ease, background .14s ease; }
-.card.focused, .type-card.focused { transform: scale(1.06); box-shadow: 0 0 0 4px #fff, 0 24px 60px rgba(0, 0, 0, 0.65); z-index: 2; }
+.f { outline: none; transition: transform .14s ease; }
+.card.focused, .type-card.focused { transform: scale(1.06); box-shadow: 0 0 0 4px #fff, 0 14px 30px rgba(0, 0, 0, 0.6); z-index: 2; will-change: transform; }
+.screen.home, .screen.movies, .screen.shows { background: var(--bg); }   /* lets the TV's graphics chip scroll it */
 
 /* MARK: Buttons */
 .btn { display: inline-flex; align-items: center; gap: 14px; height: 76px; padding: 0 38px; border-radius: 16px;
-  background: rgba(255, 255, 255, 0.12); box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.1); backdrop-filter: blur(20px); font-size: 28px; font-weight: 600; white-space: nowrap; }
+  background: rgba(255, 255, 255, 0.12); box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.1); font-size: 28px; font-weight: 600; white-space: nowrap; }
 .btn.small { height: 60px; padding: 0 28px; font-size: 24px; border-radius: 30px; }
 .btn.primary { background: rgba(255, 255, 255, 0.92); color: #120a20; padding: 0 48px; }
 .btn.focused { background: #fff; color: #120a20; transform: scale(1.06); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5); }
@@ -68,9 +69,11 @@ body.side-open .nav-label { opacity: 1; }
 .overview { margin: 22px 0 0; font-size: 28px; line-height: 1.45; color: rgba(246, 242, 255, 0.85);
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .overview.short { -webkit-line-clamp: 2; }
-.row { margin: 0 0 46px; }
+.row { margin: 0; }
 .row h3 { font-size: 34px; margin: 0 0 22px 8px; }
-.strip { display: flex; gap: 30px; overflow-x: hidden; padding: 16px 40px 34px 8px; margin: -16px -80px 0 -8px; }
+.strip { display: flex; gap: 30px; overflow-x: hidden; padding: 16px 40px 122px 8px; margin: -16px -80px 0 -8px; }
+
+.strip.wide-strip { padding-bottom: 64px; }
 
 /* MARK: Cards */
 .card { position: relative; flex: none; border-radius: 18px; overflow: visible; background: var(--bg2); }
@@ -81,8 +84,8 @@ body.side-open .nav-label { opacity: 1; }
   background: radial-gradient(circle at 30% 20%, #3a2160, #160e26 70%); color: rgba(255, 255, 255, 0.85); }
 .card .caption { position: absolute; left: 0; right: 0; top: 100%; padding: 14px 4px 0; opacity: 0; transition: opacity .14s; }
 .card.focused .caption { opacity: 1; }
-.card.poster .caption b { display: block; font-size: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card.poster .caption span { font-size: 22px; color: var(--dim); }
+.card.poster .caption b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 24px; line-height: 28px; }
+.card.poster .caption span { display: block; font-size: 22px; line-height: 28px; color: var(--dim); }
 .card.wide .shade { position: absolute; top: 0; right: 0; bottom: 0; left: 0; border-radius: 18px; background: linear-gradient(0deg, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0) 65%); }
 .card.wide .caption { top: auto; bottom: 0; opacity: 1; padding: 0 24px 26px; }
 .card.wide .caption b { display: block; font-size: 30px; }
@@ -99,7 +102,7 @@ body.side-open .nav-label { opacity: 1; }
 .bar-top { display: flex; align-items: center; gap: 26px; margin-bottom: 40px; }
 .bar-top h1 { font-size: 56px; margin-right: auto; }
 .count-label { color: var(--dim); font-size: 26px; }
-.grid { display: flex; flex-wrap: wrap; gap: 72px 34px; padding: 6px 0 60px; }
+.grid { display: flex; flex-wrap: wrap; gap: 112px 34px; padding: 6px 0 60px; }
 .empty, .hint { color: var(--dim); font-size: 27px; line-height: 1.45; }
 .hint.error { color: #ff8a8a; }
 .hint.wide { max-width: 1300px; margin-top: 40px; }

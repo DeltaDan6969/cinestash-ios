@@ -30,7 +30,8 @@
     if (!which || which === 'shows') S.set('shows', shows);
     if (!which || which === 'progress') S.set(progressKey(), progress);
   }
-  function changed(what) { listeners.forEach(function (fn) { fn(what); }); }
+  var version = 0, stamp = null;
+  function changed(what) { version++; stamp = null; listeners.forEach(function (fn) { fn(what); }); }
 
   function showKey(title) { return String(title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
 
@@ -130,9 +131,9 @@
     return 'name:' + String(i.title || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() + '|' + (i.year || '');
   }
 
-  function pickVersion(group, list) {
+  function pickVersion(group, list, versions) {
     if (list.length === 1) return list[0];
-    var chosen = (S.get('versions') || {})[group];
+    var chosen = versions[group];
     var byKey = list.filter(function (i) { return i.key === chosen; })[0];
     if (byKey) return byKey;
     var watched = list.filter(function (i) { return progress[i.key]; })
@@ -383,7 +384,8 @@
     movies: function () {
       var groups = {};
       allMovies().forEach(function (i) { var g = versionGroup(i); (groups[g] = groups[g] || []).push(i); });
-      return Object.keys(groups).map(function (g) { return pickVersion(g, groups[g]); });
+      var versions = S.get('versions') || {};
+      return Object.keys(groups).map(function (g) { return pickVersion(g, groups[g], versions); });
     },
     /// Every copy of this film, biggest file first.
     versions: function (item) {
@@ -429,6 +431,9 @@
         .filter(function (i) { return i.show === showKey; })
         .sort(function (a, b) { return (a.season - b.season) || (a.episode - b.episode); });
     },
+    /// Changes whenever anything the screens show from the library does.
+    stamp: function () { return stamp || (stamp = JSON.stringify([items, shows, progress, profile()])); },
+    version: function () { return version; },
     isEmpty: function () { return !Object.keys(items).length; },
 
     // MARK: Progress

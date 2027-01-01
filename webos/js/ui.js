@@ -9,13 +9,42 @@
 
   function show(screen, replace) {
     var main = CS.$('#main');
+    remember();   // where Back returns to
     if (replace) { stack.forEach(function (s) { s.el.remove(); }); stack = []; }
     stack.forEach(function (s) { s.el.classList.add('hidden'); });
     stack.push(screen);
     main.appendChild(screen.el);
+    if (screen.library) { screen.version = L.version(); screen.stamp = L.stamp(); }
     CS.$('#app').classList.toggle('detail', !!screen.detail);
     setTimeout(function () { CS.nav.focusFirst(screen.el); }, 0);
   }
+
+  /// Draws a screen again. Home and the lists only when the library has changed, keeping your place.
+  function renew(s) {
+    if (!s || !s.refresh) return;
+    if (!s.library) return s.refresh();
+    if (s.version === L.version()) return;
+    s.version = L.version();
+    var now = L.stamp();
+    if (s.stamp === now) return;
+    s.stamp = now;
+    var focus = CS.nav.current(), mine = focus && s.el.contains(focus);
+    var at = mine ? focus : s.el._lastFocus, top = s.el.scrollTop, name, line = 0, index = -1, left = 0;
+    if (at && s.el.contains(at)) {
+      var box = at.closest('.strip, .grid, .hero');
+      if (box) { name = box.className + rowName(box); line = CS.$$('.strip, .grid, .hero', s.el).indexOf(box); index = CS.$$('.f', box).indexOf(at); left = box.scrollLeft; }
+    }
+    s.refresh();
+    s.el.scrollTop = top;
+    if (index < 0) { if (mine && !s.el.contains(focus)) CS.nav.focusFirst(s.el); return; }
+    var boxes = CS.$$('.strip, .grid, .hero', s.el);
+    var same = boxes.filter(function (b) { return b.className + rowName(b) === name; })[0] || boxes[Math.min(line, boxes.length - 1)];
+    var items = same ? CS.$$('.f', same) : [], next = items[Math.min(index, items.length - 1)];
+    if (same) same.scrollLeft = left;
+    s.el._lastFocus = next || null;
+    if (mine) { if (next) CS.nav.focus(next); else CS.nav.focusFirst(s.el); }
+  }
+  function rowName(box) { var t = box.parentElement && box.parentElement.querySelector('h3'); return '/' + (t ? t.textContent : ''); }
 
   function back() {
     if (CS.$$('.dialog').length) return closeDialog();
@@ -24,7 +53,7 @@
       var top = stack[stack.length - 1];
       top.el.classList.remove('hidden');
       CS.$('#app').classList.toggle('detail', !!top.detail);
-      if (top.refresh) top.refresh();
+      renew(top);
       var last = top.el._lastFocus;
       if (last && top.el.contains(last)) CS.nav.focus(last); else CS.nav.focusFirst(top.el);
       return;
@@ -36,7 +65,8 @@
   document.addEventListener('focusin', remember, true);
   function remember() {
     var c = CS.nav.current();
-    if (c && stack.length) stack[stack.length - 1].el._lastFocus = c;
+    var top = stack[stack.length - 1];
+    if (c && top && top.el.contains(c)) top.el._lastFocus = c;
   }
   setInterval(remember, 500);
 
@@ -95,7 +125,7 @@
     var poster = CS.tmdb.image(entry.poster, 'w342');
     var p = entry.key && L.progress(entry.key);
     return h('div', { class: 'card poster f', onclick: onClick }, [
-      poster ? h('img', { src: poster, alt: '' }) : h('div', { class: 'noart' }, [h('span', { text: entry.title })]),
+      poster ? CS.art(poster) : h('div', { class: 'noart' }, [h('span', { text: entry.title })]),
       L.isWatched(entry.key) ? h('div', { class: 'tick', html: CS.icon('check') }) : null,
       p && !p.watched && p.pos > 60 && p.dur ? h('div', { class: 'bar' }, [h('i', { style: { width: (p.pos / p.dur * 100) + '%' } })]) : null,
       entry.unwatched ? h('div', { class: 'count', text: String(entry.unwatched) }) : null,
@@ -111,7 +141,7 @@
     var title = showInfo ? showInfo.title : item.title;
     var sub = showInfo ? 'S' + item.season + ' · E' + item.episode + '  ' + item.title : (item.year || '');
     return h('div', { class: 'card wide f', onclick: function () { CS.player.play(item); } }, [
-      art ? h('img', { src: art, alt: '' }) : h('div', { class: 'noart' }),
+      art ? CS.art(art) : h('div', { class: 'noart' }),
       h('div', { class: 'shade' }),
       h('div', { class: 'caption' }, [h('b', { text: title }), h('span', { text: String(sub) }),
         p && p.dur && !p.watched ? h('em', { text: CS.formatLeft(p.dur - p.pos) }) : h('em', { text: 'Up next' })]),
@@ -121,7 +151,7 @@
 
   function row(title, cards) {
     if (!cards.length) return null;
-    return h('section', { class: 'row' }, [h('h3', { text: title }), h('div', { class: 'strip remember' }, cards)]);
+    return h('section', { class: 'row' }, [h('h3', { text: title }), h('div', { class: 'strip remember' + (cards[0].classList.contains('wide') ? ' wide-strip' : '') }, cards)]);
   }
 
   function screen(cls, children, extra) {
@@ -138,8 +168,11 @@
   // MARK: - Home
 
   function homeScreen() {
-    var sc = screen('home', []);
-    function build() {
+    var sc = screen('home', [], { library: true });
+    var drawing = 0;
+    /// The first time, the lower rows follow a moment later, so the page appears at once.
+    function build(first) {
+      var mine = ++drawing, all = L.movies();
       sc.el.innerHTML = '';
       if (L.isEmpty()) {
         sc.el.appendChild(h('div', { class: 'welcome' }, [
@@ -154,11 +187,11 @@
         return;
       }
       var cont = L.continueWatching();
-      var movies = L.movies().sort(function (a, b) { return b.added - a.added; }).slice(0, 30);
+      var movies = all.slice().sort(function (a, b) { return b.added - a.added; }).slice(0, 30);
       var shows = L.shows().sort(function (a, b) { return b.added - a.added; }).slice(0, 30);
       // The banner changes every 10 seconds between what you're watching and well-rated films with art,
       // but not while you're on its buttons.
-      var heroItems = cont.slice(0, 2).concat(L.movies().filter(function (m) { return m.backdrop && !L.isWatched(m.key); })
+      var heroItems = cont.slice(0, 2).concat(all.filter(function (m) { return m.backdrop && !L.isWatched(m.key); })
         .sort(function (a, b) { return (b.rating || 0) - (a.rating || 0); }).slice(0, 6))
         .filter(function (x, i, all) { return all.indexOf(x) === i; });
       if (!heroItems.length && movies[0]) heroItems = [movies[0]];
@@ -185,19 +218,22 @@
           var b = L.becauseYouWatched();
           return b ? row('Because you watched ' + b.title, b.movies.map(movieCard)) : null;
         })(),
-        row('Unwatched Movies', L.movies().filter(function (m) { return !L.isWatched(m.key); })
+        row('Unwatched Movies', all.filter(function (m) { return !L.isWatched(m.key); })
           .sort(function (a, b) { return (b.rating || 0) - (a.rating || 0); }).slice(0, 30).map(movieCard))
       ].concat(
         // Film series, then the biggest genres.
         L.collections().slice(0, 6).map(function (c) { return row(c.name, c.movies.map(movieCard)); }),
-        L.genres(L.movies()).filter(function (g) { return g.count >= 4; }).slice(0, 6).map(function (g) {
-          return row(g.name, L.movies().filter(function (m) { return (m.genres || []).indexOf(g.name) >= 0; })
+        L.genres(all).filter(function (g) { return g.count >= 4; }).slice(0, 6).map(function (g) {
+          return row(g.name, all.filter(function (m) { return (m.genres || []).indexOf(g.name) >= 0; })
             .sort(function (a, b) { return (b.rating || 0) - (a.rating || 0); }).slice(0, 30).map(movieCard));
         })
-      ).forEach(function (r) { if (r) sc.el.appendChild(r); });
+      ).filter(Boolean).forEach(function (r, i) {
+        if (!first || i < 3) sc.el.appendChild(r);
+        else setTimeout(function () { if (drawing === mine) sc.el.appendChild(r); }, i * 40);
+      });
     }
-    build();
-    sc.refresh = build;
+    build(true);
+    sc.refresh = function () { build(false); };
     return sc;
   }
 
@@ -286,7 +322,7 @@
     }
     fill();
     return screen(cls, [h('header', { class: 'bar-top' }, [h('h1', { text: title }), count, sortBtn, genreBtn, yearBtn, filterBtn]), grid],
-                  { refresh: fill });
+                  { refresh: fill, library: true });
   }
 
   function moviesScreen() {
@@ -797,7 +833,7 @@
 
   CS.ui = {
     show: show, back: back, openTab: openTab, dialog: dialog, confirm: confirm,
-    refresh: function () { var top = stack[stack.length - 1]; if (top && top.refresh && !top.el.contains(document.activeElement)) top.refresh(); },
+    refresh: function () { var top = stack[stack.length - 1]; if (top && !top.el.contains(document.activeElement)) renew(top); },
     movie: function (m) { show(movieScreen(m)); },
     showPage: function (k) { show(showScreen(k)); }
   };

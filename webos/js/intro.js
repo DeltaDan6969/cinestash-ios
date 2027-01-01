@@ -57,7 +57,7 @@
     set(beam, out(part(t, 0, 800)) * (0.85 + 0.15 * Math.sin(t / 260)), 'scaleX(' + (0.55 + 0.45 * out(part(t, 0, 1100))) + ')');
     set(glow, sweep * (0.75 + 0.25 * Math.sin(t / 330)), 'none');
     var a = -END - sweep * 2 * (Math.PI - END), r = 300 * 0.9;
-    set(spark, sweep > 0 && sweep < 1 ? 1 : 1 - part(t, 1500, 1750), 'translate(' + r * Math.cos(a) + 'px,' + r * Math.sin(a) + 'px) scale(' + (0.9 + 0.2 * Math.sin(t / 30)) + ')');
+    set(spark, !sweep ? 0 : sweep < 1 ? 1 : 1 - part(t, 1500, 1750), 'translate(' + r * Math.cos(a) + 'px,' + r * Math.sin(a) + 'px) scale(' + (0.9 + 0.2 * Math.sin(t / 30)) + ')');
     set(play, Math.min(1, pop * 3), 'scale(' + (pop ? 0.3 + 0.7 * back(pop) : 0.3) + ')');
     p = part(t, 1480, 2250);
     set(wave, p ? (1 - p) * 0.8 : 0, 'scale(' + (0.35 + 1.5 * out(p)) + ')');
@@ -121,8 +121,16 @@
   if (/[?&]intro=still/.test(location.search)) { ring.onload = function () { CS.intro.ready = true; }; ring.src = 'img/intro-c.png'; return; }   // for recording it
   document.addEventListener('keydown', skip, true);
   // Starts once the sound is ready too, but never waits long for it.
-  var waiting = 2;
-  function go() { if (--waiting === 0) requestAnimationFrame(tick); }
+  var waiting = 3;
+  function go() { if (--waiting === 0) settle(0, 0, performance.now()); }
+  // The app is drawing the library behind it: starts when that's done and the picture runs smoothly.
+  function settle(good, last, since) {
+    requestAnimationFrame(function () {
+      var now = performance.now();
+      good = last && now - last < 40 ? good + 1 : 0;
+      if (good >= 4 || now - since > 1500) requestAnimationFrame(tick); else settle(good, now, since);
+    });
+  }
   function once(f) { var did = false; return function () { if (!did) { did = true; f(); } }; }
   var heard = once(go);
   try {
@@ -133,6 +141,9 @@
     sound.src = 'img/intro.mp3';
   } catch (e) { sound = null; }
   setTimeout(heard, 600);
+  var built = once(go);
+  if (document.readyState === 'complete') built(); else window.addEventListener('load', built);
+  setTimeout(built, 1500);
   ring.onload = go;
   ring.onerror = finish;
   ring.src = 'img/intro-c.png';

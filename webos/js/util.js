@@ -27,6 +27,39 @@ CS.h = function (tag, attrs, children) {
   return el;
 };
 
+/// A picture that loads only when it's about to be seen, so a big library doesn't load at once.
+(function () {
+  function load(img) {
+    var src = img && img.getAttribute('data-src');
+    if (!src) return;
+    img.removeAttribute('data-src');
+    img.src = src;
+  }
+  /// Loads this card's picture and the next few in its row.
+  CS.loadArt = function (card, count) {
+    for (var n = 0; card && n <= count; n++, card = card.nextElementSibling) load(card.querySelector('img[data-src]'));
+  };
+  CS.art = function (src) {
+    if (!window.IntersectionObserver) return CS.h('img', { src: src, alt: '', decoding: 'async' });
+    var img = CS.h('img', { 'data-src': src, alt: '', decoding: 'async' });
+    var tries = 0;
+    setTimeout(function watch() {
+      var root = img.closest('.screen');
+      if (!root) return ++tries < 20 ? setTimeout(watch, 150) : load(img);   // its row isn't on the page yet
+      if (!root._art) root._art = new IntersectionObserver(function (list) {
+        list.forEach(function (e) {
+          if (!e.isIntersecting) return;
+          root._art.unobserve(e.target);
+          CS.loadArt(e.target.closest('.card'), 3);
+          load(e.target);
+        });
+      }, { root: root, rootMargin: '700px 0px' });
+      root._art.observe(img);
+    }, 0);
+    return img;
+  };
+})();
+
 CS.store = {
   get: function (key, fallback) {
     try { var v = localStorage.getItem('cs.' + key); return v === null ? fallback : JSON.parse(v); }

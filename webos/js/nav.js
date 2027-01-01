@@ -29,10 +29,56 @@
 
   function center(r) { return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
 
+  /// Left and right along a row, and any way inside a grid, straight to the neighbour: no measuring
+  /// of every poster on the page, which is slow on a TV. Null when it's at the edge.
+  function neighbour(from, dir) {
+    var box = from.parentElement;
+    if (!box || !from.classList.contains('card')) return null;
+    var step = dir === 'left' ? 'previousElementSibling' : dir === 'right' ? 'nextElementSibling' : null;
+    if (box.classList.contains('strip')) return step ? from[step] : null;
+    if (!box.classList.contains('grid')) return null;
+    var top = from.offsetTop, el;
+    if (step) { el = from[step]; return el && el.offsetTop === top ? el : null; }
+    var go = dir === 'down' ? 'nextElementSibling' : 'previousElementSibling';
+    var x = from.offsetLeft, line = null, found = null;
+    for (el = from[go]; el; el = el[go]) {
+      if (el.offsetTop === top) continue;
+      if (line === null) line = el.offsetTop;
+      if (el.offsetTop !== line) break;
+      if (!found || Math.abs(el.offsetLeft - x) < Math.abs(found.offsetLeft - x)) found = el;
+    }
+    return found;
+  }
+
+  /// What the focus could move to from `from`: everything but the posters in far-away rows.
+  function candidates(from, dir) {
+    var a = from.getBoundingClientRect(), own = from.closest('.strip, .grid'), near = null, gap = Infinity;
+    var boxes = CS.$$('.strip, .grid', layer());
+    if (dir === 'up' || dir === 'down') boxes.forEach(function (s) {
+      if (s === own || !s.offsetParent) return;
+      var b = s.getBoundingClientRect(), d = dir === 'down' ? b.bottom - a.bottom : a.top - b.top;
+      if (d > 0 && d < gap) { gap = d; near = s; }
+    });
+    var list = CS.$$('.f', layer()).filter(function (el) {
+      var box = el.parentElement;
+      if (!box.classList.contains('strip') && !box.classList.contains('grid')) return true;
+      return box === near;
+    });
+    if (near && near.classList.contains('grid')) {
+      // Only the line of the grid that's nearest.
+      var cards = list.filter(function (el) { return el.parentElement === near; });
+      var edge = cards.length && (dir === 'down' ? cards[0] : cards[cards.length - 1]).offsetTop;
+      list = list.filter(function (el) { return el.parentElement !== near || el.offsetTop === edge; });
+    }
+    return list.filter(function (el) { return !el.disabled && visible(el); });
+  }
+
   function best(from, dir) {
+    var beside = neighbour(from, dir);
+    if (beside) return beside;
     var a = from.getBoundingClientRect(), ca = center(a);
     var winner = null, score = Infinity;
-    focusables().forEach(function (el) {
+    candidates(from, dir).forEach(function (el) {
       if (el === from || el.contains(from)) return;
       var b = el.getBoundingClientRect(), cb = center(b);
       var main, cross, overlap;
@@ -58,14 +104,14 @@
   }
 
   function scrollIntoView(el) {
-    var margin = 80;
+    var margin = 80, below = el.classList.contains('poster') ? 130 : margin;   // room for its name
     var node = el.parentElement;
     while (node && node !== document.body) {
       var style = getComputedStyle(node);
       var r = el.getBoundingClientRect(), p = node.getBoundingClientRect();
       if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight) {
         if (r.top < p.top + margin) node.scrollTop -= (p.top + margin - r.top);
-        else if (r.bottom > p.bottom - margin) node.scrollTop += (r.bottom - (p.bottom - margin));
+        else if (r.bottom > p.bottom - below) node.scrollTop += (r.bottom - (p.bottom - below));
       }
       if (/(auto|scroll|hidden)/.test(style.overflowX) && node.scrollWidth > node.clientWidth) {
         if (r.left < p.left + margin) node.scrollLeft -= (p.left + margin - r.left);
@@ -87,9 +133,15 @@
     else if (document.activeElement && document.activeElement !== document.body && document.activeElement !== el) document.activeElement.blur();
     if (!quiet) scrollIntoView(el);
     if (el._onFocus) el._onFocus();
+    if (row && CS.loadArt) CS.loadArt(el, 8);
   }
 
-  function move(dir) {
+  var moved = false;
+  function move(dir, repeat) {
+    // A held button: one step for each picture the TV draws, so it never falls behind the remote.
+    if (repeat && moved) return;
+    moved = true;
+    requestAnimationFrame(function () { moved = false; });
     if (!current || !document.body.contains(current) || !visible(current) || !layer().contains(current)) {
       return CS.nav.focusFirst();
     }
@@ -103,10 +155,10 @@
     }
     var typing = document.activeElement && document.activeElement.tagName === 'INPUT';
     switch (e.keyCode) {
-      case KEY.LEFT: if (typing && document.activeElement.value) return; move('left'); break;
-      case KEY.RIGHT: if (typing && document.activeElement.value) return; move('right'); break;
-      case KEY.UP: move('up'); break;
-      case KEY.DOWN: move('down'); break;
+      case KEY.LEFT: if (typing && document.activeElement.value) return; move('left', e.repeat); break;
+      case KEY.RIGHT: if (typing && document.activeElement.value) return; move('right', e.repeat); break;
+      case KEY.UP: move('up', e.repeat); break;
+      case KEY.DOWN: move('down', e.repeat); break;
       case KEY.OK:
         if (typing) { document.activeElement.blur(); return; }
         if (current && document.body.contains(current)) current.click();
