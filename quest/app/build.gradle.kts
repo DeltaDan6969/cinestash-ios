@@ -24,6 +24,7 @@ abstract class PrepareWebAssets : DefaultTask() {
     }
     File(web, "css").copyRecursively(File(www, "css"), overwrite = true)
     File(web, "js").copyRecursively(File(www, "js"), overwrite = true)
+    File(web, "img").copyRecursively(File(www, "img"), overwrite = true)
     val quest = questWebDir.get().asFile
     File(quest, "quest.js").copyTo(File(www, "js/quest.js"), overwrite = true)
     File(quest, "quest.css").copyTo(File(www, "css/quest.css"), overwrite = true)
