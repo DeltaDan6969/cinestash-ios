@@ -275,6 +275,11 @@ actor MegaClient {
         downloadLinks[handle] = nil
     }
 
+    /// The same, but only if `url` is still the saved one: another request may have replaced it already.
+    func forgetLink(_ handle: String, ifStill url: String) {
+        if downloadLinks[handle]?.url == url { downloadLinks[handle] = nil }
+    }
+
     /// A temporary download URL for the (encrypted) file bytes.
     func downloadLink(_ handle: String) async throws -> (url: String, size: Int64) {
         if let cached = downloadLinks[handle], Date().timeIntervalSince(cached.at) < 20 * 60 {
@@ -318,7 +323,7 @@ final class MegaSource: MediaSource, AccountLabeling {
                                planner: { rangeHeader in
             let link = try await client.downloadLink(node.handle)
             let size = link.size > 0 ? link.size : node.size
-            return ProxyResponse.rangedPlan(
+            var plan = ProxyResponse.rangedPlan(
                 rangeHeader: rangeHeader, size: size, contentType: contentType,
                 makeRequest: { start, end in
                     // MEGA decrypts in 16-byte blocks: fetch from the block boundary.
@@ -330,6 +335,8 @@ final class MegaSource: MediaSource, AccountLabeling {
                     let decryptor = MegaCTRDecryptor(aesKey: node.aesKey, nonce: node.nonce, startOffset: aligned)
                     return DroppingTransform(decryptor, drop: Int(start - aligned))
                 })
+            plan.refused = { await client.forgetLink(node.handle, ifStill: link.url) }
+            return plan
         })
     }
 
