@@ -31,6 +31,13 @@ struct ProxyPlan {
     /// HTTP head to send to the player instead of the upstream's own.
     var responseHead: String?
     var transform: StreamTransform?
+<<<<<<< ours
+=======
+    /// Reads the bytes itself instead of `request`, for places that don't speak HTTP (network drives).
+    var reader: ((ClosedRange<Int64>) async throws -> Data)?
+    /// Called when the cloud refuses `request`: forgets its link, so the next plan gets a new one.
+    var refused: (() async -> Void)?
+>>>>>>> theirs
 }
 
 enum ByteRange: Equatable {
