@@ -320,11 +320,7 @@ final class LocalStreamProxy {
                     // Big reads go out over several connections at once: MEGA and other clouds
                     // limit each connection, which made high-bitrate 4K MP4s stutter.
                     if let head = plan.responseHead, let span = ParallelForwarder.span(of: head),
-<<<<<<< ours
-                       span.upperBound - span.lowerBound >= ParallelForwarder.minimumLength {
-=======
-                       plan.reader != nil || plan.refused != nil || span.upperBound - span.lowerBound >= ParallelForwarder.minimumLength {
->>>>>>> theirs
+                       plan.refused != nil || span.upperBound - span.lowerBound >= ParallelForwarder.minimumLength {
                         ParallelForwarder(connection: connection, head: head, span: span,
                                           planner: planner, patches: route.patches).start()
                         return
