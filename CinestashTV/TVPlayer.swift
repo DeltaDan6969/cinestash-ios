@@ -359,7 +359,14 @@ struct TVPlayerView: View {
                     if let subtitle = session.item.subtitle { Text(subtitle).foregroundStyle(.secondary) }
                 }
                 Spacer()
-                Text(session.engine.features.joined(separator: " · ")).font(.caption)
+                VStack(alignment: .trailing, spacing: 6) {
+                    TimelineView(.periodic(from: .now, by: 1)) { clock in
+                        if let ends = Format.endsAt(position: session.position, duration: session.engine.duration, now: clock.date) {
+                            Text(ends).font(.callout.monospacedDigit())
+                        }
+                    }
+                    Text(session.engine.features.joined(separator: " · ")).font(.caption)
+                }
             }
             ProgressView(value: min(1, session.position / max(1, session.engine.duration))).tint(.orange)
             HStack {

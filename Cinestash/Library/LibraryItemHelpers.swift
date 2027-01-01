@@ -50,6 +50,17 @@ enum Format {
         return minutes >= 60 ? String(localized: "\(minutes / 60)h \(minutes % 60)m left") : String(localized: "\(max(1, minutes))m left")
     }
 
+    /// "Ends at 21:45", or 9:45 PM as the device's clock is set, allowing for the playback speed. Nil while the length isn't known.
+    static func endsAt(position: Double, duration: Double, rate: Double = 1, now: Date = Date()) -> String? {
+        guard let end = endDate(position: position, duration: duration, rate: rate, now: now) else { return nil }
+        return String(localized: "Ends at \(end.formatted(date: .omitted, time: .shortened))")
+    }
+
+    static func endDate(position: Double, duration: Double, rate: Double, now: Date) -> Date? {
+        guard duration.isFinite, duration > 0, position.isFinite, rate > 0 else { return nil }
+        return now.addingTimeInterval(max(0, duration - position) / rate)
+    }
+
     static func rating(_ value: Double) -> String { String(format: "%.1f", value) }
 
     /// "2h 10m" from seconds.

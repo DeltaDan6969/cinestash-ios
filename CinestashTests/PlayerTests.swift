@@ -1,6 +1,22 @@
 import XCTest
 @testable import Cinestash
 
+final class EndsAtTests: XCTestCase {
+    func testWhenTheFilmEnds() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func end(_ position: Double, _ duration: Double, _ rate: Double = 1) -> Double? {
+            Format.endDate(position: position, duration: duration, rate: rate, now: now)?.timeIntervalSince(now)
+        }
+        XCTAssertEqual(end(0, 6300), 6300)
+        XCTAssertEqual(end(3600, 6300), 2700)
+        XCTAssertEqual(end(0, 6000, 2), 3000)
+        XCTAssertEqual(end(7000, 6300), 0)
+        XCTAssertNil(end(0, 0))
+        XCTAssertNil(end(0, .nan))
+        XCTAssertNotNil(Format.endsAt(position: 0, duration: 60))
+    }
+}
+
 final class BufferingTests: XCTestCase {
     private func level(buffered: Double, read: Double, audio: Double = 0, hasAudio: Bool = true) -> BufferLevel {
         BufferLevel(bufferedUntil: buffered, videoReadUntil: read, audioUntil: audio, hasAudio: hasAudio)

@@ -1140,6 +1140,13 @@ struct PlayerScreen: View {
                     Text("-" + Self.format(max(0, model.duration - model.position)))
                 }
                 .font(.caption.monospacedDigit())
+                // Every second, so it also moves on while paused.
+                TimelineView(.periodic(from: .now, by: 1)) { clock in
+                    if let ends = Format.endsAt(position: model.position, duration: model.duration, rate: Double(model.rate), now: clock.date) {
+                        Text(ends).font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
             }
             .padding()
         }
