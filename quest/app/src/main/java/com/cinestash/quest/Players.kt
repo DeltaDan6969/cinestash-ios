@@ -133,6 +133,15 @@ object Players {
     return parts.joinToString(" · ").ifEmpty { "Track" }
   }
 
+  /** "Ends at 21:45", or 9:45 PM as the headset's clock is set. Empty while the length isn't known. */
+  fun endsAt(context: Context, player: Player): String {
+    val length = player.duration
+    val speed = player.playbackParameters.speed
+    if (length <= 0 || length == C.TIME_UNSET || speed <= 0f) return ""
+    val end = System.currentTimeMillis() + ((length - player.currentPosition).coerceAtLeast(0) / speed).toLong()
+    return "Ends at " + android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(end))
+  }
+
   fun time(ms: Long): String {
     if (ms < 0 || ms == C.TIME_UNSET) return "0:00"
     val s = ms / 1000

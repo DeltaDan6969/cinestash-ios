@@ -29,12 +29,17 @@ class PlayerActivity : ComponentActivity() {
   private lateinit var title: TextView
   private lateinit var subtitle: TextView
   private lateinit var nextButton: Button
+  private lateinit var ends: TextView
   private lateinit var message: TextView
   private var request: PlayRequest? = null
   private var switchingToCinema = false
   private val handler = Handler(Looper.getMainLooper())
   private val tick = object : Runnable {
     override fun run() { report("progress"); handler.postDelayed(this, 10_000) }
+  }
+
+  private val endsTick = object : Runnable {
+    override fun run() { ends.text = Players.endsAt(this@PlayerActivity, player); handler.postDelayed(this, 1000) }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,6 +74,7 @@ class PlayerActivity : ComponentActivity() {
 
     title = TextView(this).apply { setTextColor(Color.WHITE); textSize = 22f; paint.isFakeBoldText = true; maxLines = 1 }
     subtitle = TextView(this).apply { setTextColor(0xB3FFFFFF.toInt()); textSize = 15f; maxLines = 1 }
+    ends = TextView(this).apply { setTextColor(Color.WHITE); textSize = 15f; maxLines = 1 }
     nextButton = pill("Next episode") { report("next") }
     val cinema = pill("Cinema mode") { openCinema() }
     val top = LinearLayout(this).apply {
@@ -81,6 +87,7 @@ class PlayerActivity : ComponentActivity() {
         addView(subtitle)
         addView(title)
       }, LinearLayout.LayoutParams(0, -2, 1f))
+      addView(ends, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(16) })
       addView(nextButton)
       addView(cinema, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(12) })
     }
@@ -134,10 +141,11 @@ class PlayerActivity : ComponentActivity() {
     Playback.report(type, r.key, player.currentPosition, player.duration)
   }
 
-  override fun onStart() { super.onStart(); handler.post(tick) }
+  override fun onStart() { super.onStart(); handler.post(tick); handler.post(endsTick) }
 
   override fun onStop() {
     handler.removeCallbacks(tick)
+    handler.removeCallbacks(endsTick)
     report("progress")
     player.pause()
     super.onStop()

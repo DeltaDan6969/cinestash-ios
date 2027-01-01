@@ -334,7 +334,7 @@ class CinemaActivity : AppSystemActivity() {
     val d = player.duration
     if (!seeking && d > 0) {
       seek?.progress = (player.currentPosition * 1000 / d).toInt()
-      timeView?.text = "${Players.time(player.currentPosition)} / ${Players.time(d)}"
+      timeView?.text = "${Players.time(player.currentPosition)} / ${Players.time(d)}  ·  ${Players.endsAt(this, player)}"
     }
     if (soundButton?.text == "Sound") soundButton?.text = "Sound: " + Players.currentLabel(player, C.TRACK_TYPE_AUDIO)
     if (subsButton?.text == "Subtitles") subsButton?.text = "Subtitles: " + Players.currentLabel(player, C.TRACK_TYPE_TEXT)
