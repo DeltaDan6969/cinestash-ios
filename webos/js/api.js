@@ -66,7 +66,7 @@
     var sources = CS.library.sources().map(function (s) { return s; });
     return call('/sources', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                               body: JSON.stringify({ sources: sources }) })
-      .then(function () { registered = true; });
+      .then(function () { registered = true; return CS.osubs.send().catch(function () {}); });
   }
 
   function post(path, body) {
@@ -108,6 +108,9 @@
       return base + '/stream?source=' + encodeURIComponent(sourceID) + '&path=' + encodeURIComponent(path) +
         '&t=' + encodeURIComponent(token);
     },
+    /// Subtitles from opensubtitles.com: the search for the app's own player, and one file (its number goes on the end).
+    osubsSearchURL: function (query) { return base + '/osubs/search?' + query + '&t=' + encodeURIComponent(token); },
+    osubsFileURL: function (id) { return base + '/osubs/file?t=' + encodeURIComponent(token) + '&id=' + (id || ''); },
     text: function (sourceID, path) {
       return start().then(function () { return fetch(CS.api.streamURL(sourceID, path)); })
         .then(function (r) { if (!r.ok) throw new Error('Error ' + r.status); return r.text(); });

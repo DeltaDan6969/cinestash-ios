@@ -107,6 +107,7 @@
         if (onReady) onReady();
       }, function () {});
     });
+    (item.online || []).forEach(function (s) { self.addOnline(s, function (e) { if (!e && onReady) onReady(); }, true); });
     if (/\.mkv$/i.test(item.path)) {
       CS.api.subTracks(item.sourceID, item.path).then(function (b) {
         if (gen !== self.gen) return;
@@ -119,6 +120,22 @@
         if (onReady) onReady();
       }, function () {});
     }
+  };
+
+  /// Downloads subtitles found online: { id, language, label or release }. Switched on unless quiet.
+  CS.Subs.prototype.addOnline = function (r, done, quiet) {
+    var self = this, gen = this.gen, id = 'online:' + r.id;
+    fetch(CS.api.osubsFileURL(r.id)).then(function (res) {
+      return res.ok ? res.text() : res.json().then(function (b) { throw new Error(b.error || 'The subtitles didn\'t download.'); });
+    }).then(function (text) {
+      if (gen !== self.gen) return;
+      var cues = parse('online.srt', text);
+      if (!cues.length) throw new Error('Those subtitles are empty. Try another one.');
+      if (!self.tracks.some(function (t) { return t.id === id; }))
+        self.add({ id: id, kind: 'file', label: r.label || CS.osubs.label(r), lang: String(r.language || '').split('-')[0], cues: cues });
+      if (!quiet) self.select(id, true);
+      done(null);
+    }).catch(done);
   };
 
   CS.Subs.prototype.add = function (track) {

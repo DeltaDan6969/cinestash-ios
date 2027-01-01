@@ -20,6 +20,7 @@
     });
   }
 
+  var trailers = {};
   function year(date) { return date && date.length >= 4 ? +date.slice(0, 4) : null; }
 
   CS.tmdb = {
@@ -83,6 +84,31 @@
             return { id: x.id, title: x.title || x.name, year: year(x.release_date || x.first_air_date), poster: x.poster_path, overview: x.overview };
           });
         });
+    },
+
+    /// Films and shows by name, in the library or not: [{ kind, tmdbID, title, year, poster, backdrop, overview }].
+    searchAll: function (query) {
+      return get('/search/multi', { query: query }).then(function (r) {
+        return (r.results || []).filter(function (x) { return x.media_type === 'movie' || x.media_type === 'tv'; }).map(function (x) {
+          return { kind: x.media_type === 'tv' ? 'show' : 'movie', tmdbID: x.id, title: x.title || x.name,
+                   year: year(x.release_date || x.first_air_date), poster: x.poster_path, backdrop: x.backdrop_path, overview: x.overview };
+        });
+      });
+    },
+
+    /// The best YouTube trailer's ID, or null. Same choice as the iPhone app.
+    trailer: function (kind, id) {
+      var k = kind + id;
+      if (!trailers[k]) {
+        trailers[k] = get((kind === 'show' ? '/tv/' : '/movie/') + id + '/videos', { include_video_language: 'en,null' }).then(function (r) {
+          function score(v) { return (v.type === 'Trailer' ? 4 : 2) + (v.official ? 2 : 0) + (v.iso_639_1 === 'en' ? 1 : 0); }
+          var best = (r.results || []).filter(function (v) { return v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser'); })
+            .sort(function (a, b) { return score(b) - score(a); })[0];
+          return best ? best.key : null;
+        });
+        trailers[k].catch(function () { delete trailers[k]; });
+      }
+      return trailers[k];
     },
 
     /// { episodeNumber: { title, overview, still, runtime, airDate } } for one season.

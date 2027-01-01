@@ -187,7 +187,7 @@
   function menu(titleText, options, note) {
     var box = h('div', { class: 'dialog menu' }, [h('div', { class: 'dialog-box' }, [
       h('h2', { text: titleText }),
-      h('div', { class: 'menu-list' }, options.map(function (o, i) {
+      h('div', { class: 'menu-list scroll' }, options.map(function (o, i) {
         return h('button', { class: 'btn f menu-item' + (o.on ? ' on autofocus' : '') + (o.extra ? ' extra' : ''), onclick: function () {
           box.remove(); o.action(); if (!CS.$$('.dialog').length) { CS.nav.focusFirst(osd); showOSD(); } } },
           [h('span', { class: 'menu-check', html: o.on ? CS.icon('check') : '' }), h('span', { text: o.label })]);
@@ -211,12 +211,30 @@
     }), note);
   }
 
+  /// Subtitles from opensubtitles.com for what's playing.
+  function searchSubs() {
+    var it = item;
+    if (!CS.osubs.ready()) return CS.toast('Add your free OpenSubtitles key in Settings first.');
+    CS.toast('Searching for subtitles…');
+    CS.osubs.search(it).then(function (list) {
+      if (item !== it) return;
+      if (!list.length) return CS.toast('No ' + CS.osubs.languageName(CS.osubs.config().language) + ' subtitles found.');
+      menu('Subtitles online', list.map(function (r) {
+        return { label: CS.osubs.label(r), action: function () {
+          CS.toast('Downloading…');
+          subs.addOnline(r, function (e) { CS.toast(e ? e.message : 'Subtitles on.'); if (!e) CS.osubs.remember(it, r); });
+        } };
+      }));
+    }, function (e) { CS.toast(e.message); });
+  }
+
   function subtitleMenu() {
     var list = subs.all();
     var cur = subs.current;
     var options = [{ label: 'Off', on: !cur, action: function () { subs.select(null, true); } }].concat(list.map(function (t) {
       return { label: t.label, on: cur && cur.id === t.id, action: function () { subs.select(t.id, true); } };
     }));
+    options.push({ label: 'Search online…', extra: true, action: searchSubs });
     options.push({ label: 'Style…', extra: true, action: function () { CS.Subs.styleDialog(function () { subs.applyStyle(); }); } });
     options.push({ label: 'Timing…', extra: true, action: function () { CS.Subs.timingDialog(subs, function () {}); } });
     menu('Subtitles', options, list.length ? null : 'No subtitles found for this video. An .srt file with the same name next to the video works, and so do text subtitles inside MKV files.');
@@ -390,7 +408,11 @@
         nextTitle: (function (n) { return n ? 'E' + n.episode + (n.title ? '  ' + n.title : '') : ''; })(L.nextEpisode(it)),
         subs: (it.subs || []).map(function (s) {
           return { url: CS.api.streamURL(it.sourceID, s.path), name: subLabel(it, s), ext: (/\.(\w+)$/.exec(s.name) || ['', 'srt'])[1].toLowerCase() };
-        })
+        }).concat((it.online || []).map(function (s) {
+          return { url: CS.api.osubsFileURL(s.id), name: s.label, ext: 'srt', lang: s.language };
+        })),
+        onlineSearch: CS.osubs.ready() ? CS.api.osubsSearchURL(CS.osubs.query(it)) : '',
+        onlineFile: CS.api.osubsFileURL('')
       }));
     }, function (e) { CS.toast('Couldn\'t reach the Cinestash service: ' + e.message); });
   }
@@ -398,6 +420,7 @@
   function nativeEvent(ev) {
     var it = nativeItem;
     if (!it || !ev || ev.key !== it.key) return;
+    if (ev.type === 'subtitles') return CS.osubs.remember(it, ev.sub);
     if (ev.d > 0 && ev.t > 5) L.setProgress(it.key, ev.type === 'ended' ? ev.d : ev.t, ev.d);
     if (ev.type === 'ended' || ev.type === 'next') {
       var next = L.nextEpisode(it);

@@ -17,6 +17,7 @@ var os = require('os');
 var stream = require('stream');
 var clouds = require('./clouds');
 var mkv = require('./mkv');
+var osubs = require('./osubs');
 
 var SERVICE_ID = 'com.cinestash.tv.service';
 var PORT = 9310;
@@ -814,6 +815,26 @@ function handle(req, res) {
       if (!f.info.cues[track]) return reply();
       mkv.linesBetween(f.info, track, from, to, function (start, length, done) { readRange(ss, sp, start, length, done); },
         f.cache, function (e, lines) { (lines || []).forEach(function (l) { l.track = track; addLine(f, l); }); reply(e); });
+    });
+  }
+
+  if (u.pathname === '/osubs/config' && req.method === 'POST') {
+    return readJSON(req, function (body) { osubs.setConfig(body || {}); sendJSON(res, 200, { ok: true }); });
+  }
+  if (u.pathname === '/osubs/test') {
+    return osubs.signIn(function (err) {
+      if (err) return sendJSON(res, 502, { error: err });
+      osubs.search({ kind: 'movie', tmdb: 550 }, function (e) { sendJSON(res, e ? 502 : 200, e ? { error: e } : { ok: true }); });
+    });
+  }
+  if (u.pathname === '/osubs/search') {
+    return osubs.search(u.query, function (err, results) { sendJSON(res, err ? 502 : 200, err ? { error: err } : { results: results }); });
+  }
+  if (u.pathname === '/osubs/file') {
+    return osubs.file(u.query.id, function (err, text) {
+      if (err) return sendJSON(res, 502, { error: err });
+      res.writeHead(200, { 'Content-Type': mimeTypes.srt, 'Content-Length': text.length });
+      res.end(text);
     });
   }
 

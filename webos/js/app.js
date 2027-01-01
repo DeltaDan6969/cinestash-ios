@@ -1,7 +1,7 @@
 /* Cinestash TV: start-up, the side menu, and library scans. */
 (function () {
   var h = CS.h;
-  CS.version = '1.4.1';
+  CS.version = '1.5.0';
   var statusTimer = null;
 
   var tabs = [

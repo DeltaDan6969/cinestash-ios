@@ -210,24 +210,36 @@
           heroEl = next;
         }, 10000);
       }
-      [
-        row('Continue Watching', cont.map(wideCard)),
-        row('Recently Added Movies', movies.map(function (m) { return posterCard(m, function () { show(movieScreen(m)); }); })),
-        row('TV Shows', shows.map(function (s) { return posterCard(showEntry(s), function () { show(showScreen(s.key)); }); })),
-        (function () {
+      function best(a, b) { return (b.rating || 0) - (a.rating || 0); }
+      function some(list, least) { return list.length >= least ? list.slice(0, 20).map(movieCard) : []; }
+      var fresh = all.filter(function (m) { return !L.isWatched(m.key); }).sort(best);
+      var unstarted = fresh.filter(function (m) { return !L.resumeAt(m.key); });
+      var make = {
+        favourites: function () { return row('Favourites', CS.lists.favourites().map(libraryCard)); },
+        'continue': function () { return row('Continue Watching', cont.map(wideCard)); },
+        recent: function () { return row('Recently Watched', L.recentlyWatched().map(libraryCard)); },
+        watchlist: function () { return row('Watchlist', CS.lists.watchlist().map(libraryCard)); },
+        because: function () {
           var b = L.becauseYouWatched();
           return b ? row('Because you watched ' + b.title, b.movies.map(movieCard)) : null;
-        })(),
-        row('Unwatched Movies', all.filter(function (m) { return !L.isWatched(m.key); })
-          .sort(function (a, b) { return (b.rating || 0) - (a.rating || 0); }).slice(0, 30).map(movieCard))
-      ].concat(
+        },
+        newMovies: function () { return row('Recently Added Movies', movies.map(movieCard)); },
+        newShows: function () { return row('TV Shows', shows.map(showCard)); },
+        premium: function () { return row('Unwatched in 4K & HDR', some(unstarted.filter(isPremium), 3)); },
+        short: function () { return row('Short on Time', some(unstarted.filter(function (m) { return m.runtime && m.runtime <= 100; }), 3)); },
+        topRated: function () { return row('Top Rated in Your Library', some(all.filter(function (m) { return m.rating >= 7; }).sort(best), 4)); },
+        unwatched: function () { return row('Unwatched Movies', fresh.slice(0, 30).map(movieCard)); },
         // Film series, then the biggest genres.
-        L.collections().slice(0, 6).map(function (c) { return row(c.name, c.movies.map(movieCard)); }),
-        L.genres(all).filter(function (g) { return g.count >= 4; }).slice(0, 6).map(function (g) {
-          return row(g.name, all.filter(function (m) { return (m.genres || []).indexOf(g.name) >= 0; })
-            .sort(function (a, b) { return (b.rating || 0) - (a.rating || 0); }).slice(0, 30).map(movieCard));
-        })
-      ).filter(Boolean).forEach(function (r, i) {
+        collections: function () { return L.collections().slice(0, 6).map(function (c) { return row(c.name, c.movies.map(movieCard)); }); },
+        genres: function () {
+          return L.genres(all).filter(function (g) { return g.count >= 4; }).slice(0, 6).map(function (g) {
+            return row(g.name, all.filter(function (m) { return (m.genres || []).indexOf(g.name) >= 0; }).sort(best).slice(0, 30).map(movieCard));
+          });
+        }
+      };
+      CS.lists.homeRows().filter(function (r) { return !r.hidden; }).reduce(function (list, r) {
+        return list.concat(make[r.id]());
+      }, []).filter(Boolean).forEach(function (r, i) {
         if (!first || i < 3) sc.el.appendChild(r);
         else setTimeout(function () { if (drawing === mine) sc.el.appendChild(r); }, i * 40);
       });
@@ -238,6 +250,47 @@
   }
 
   function movieCard(m) { return posterCard(m, function () { show(movieScreen(m)); }); }
+  function showCard(s) { return posterCard(showEntry(s), function () { show(showScreen(s.key)); }); }
+  /// A card from Favourites, the Watchlist or Recently Watched: { kind, item in the library or null, entry }.
+  function libraryCard(x) {
+    if (!x.item) return posterCard(x.entry, function () { show(titleScreen(x.entry)); });
+    return x.kind === 'show' ? showCard(x.item) : movieCard(x.item);
+  }
+  /// 4K, HDR or Dolby Vision, from the file's name. Same words as the iPhone app.
+  function isPremium(m) {
+    return /(^|[^a-z0-9])(2160p|4k|uhd|dv|dovi|hdr|hdr10|dolby[ .]vision)([^a-z0-9]|$)/i.test(m.name || '');
+  }
+
+  function iconButton(icon, label, fn) {
+    return h('button', { class: 'btn f', onclick: fn }, [h('span', { class: 'icon', html: CS.icon(icon) }), label]);
+  }
+  /// Shows itself once TMDB says there is a trailer.
+  function trailerButton(kind, id) {
+    if (!id || !CS.trailer.available()) return null;
+    var video = null;
+    var b = iconButton('film', 'Trailer', function () { if (video) CS.trailer.open(video); });
+    b.style.display = 'none';
+    CS.tmdb.trailer(kind, id).then(function (v) { video = v; if (v) b.style.display = ''; }, function () {});
+    return b;
+  }
+  /// redraw() draws the page again; the button keeps the focus.
+  function watchlistButton(kind, x, redraw) {
+    var on = CS.lists.onWatchlist(kind, x);
+    var b = iconButton(on ? 'check' : 'plus', on ? 'On Watchlist' : 'Watchlist', function () {
+      CS.toast(CS.lists.toggleWatchlist(kind, x) ? 'Added to your Watchlist.' : 'Removed from your Watchlist.');
+      redraw('.watchlist');
+    });
+    b.classList.add('watchlist');
+    return b;
+  }
+  function favouriteOption(kind, x) {
+    var on = CS.lists.isFavourite(kind, x);
+    return { label: on ? 'Remove from Favourites' : 'Add to Favourites', value: function () {
+      CS.toast(CS.lists.toggleFavourite(kind, x) ? 'Added to Favourites on Home.' : 'Removed from Favourites.'); } };
+  }
+  function moreButton(title, options) {
+    return iconButton('more', 'More', function () { menuPick(title, options().filter(Boolean), function (fn) { fn(); }); });
+  }
 
   function hero(item, count, at) {
     var showInfo = item.show ? L.show(item.show) : null;
@@ -333,6 +386,30 @@
                       function (s) { show(showScreen(s.showKey)); });
   }
 
+  /// A film or show on the Watchlist (or found in Search) that isn't in the library.
+  function titleScreen(x) {
+    var sc = screen('detail', [], { detail: true });
+    function build(focus) {
+      sc.el.innerHTML = '';
+      detailBackdrop(x.backdrop).forEach(function (n) { if (n) sc.el.appendChild(n); });
+      var poster = CS.tmdb.image(x.poster, 'w500'), list = watchlistButton(x.kind, x, build);
+      list.classList.add('primary', 'autofocus');
+      sc.el.appendChild(h('div', { class: 'movie-body' }, [
+        h('div', { class: 'movie-main' }, [
+          h('h1', { text: x.title }),
+          h('div', { class: 'movie-meta' }, [x.year ? h('span', { text: String(x.year) }) : null, h('span', { text: x.kind === 'show' ? 'TV show' : 'Film' }),
+            h('span', { class: 'badge', text: 'Not in your library' })]),
+          h('div', { class: 'buttons' }, [list, trailerButton(x.kind, x.tmdbID)]),
+          x.overview ? h('p', { class: 'overview', text: x.overview }) : null
+        ]),
+        poster ? h('img', { class: 'movie-poster', src: poster, alt: '' }) : null
+      ]));
+      if (typeof focus === 'string') CS.nav.focus(CS.$(focus, sc.el));
+    }
+    build();
+    return sc;
+  }
+
   function detailBackdrop(path) {
     var art = CS.tmdb.image(path, 'w1280');
     return [art ? h('img', { class: 'backdrop', src: art, alt: '' }) : null, h('div', { class: 'detail-shade' })];
@@ -340,27 +417,26 @@
 
   function movieScreen(item) {
     var sc = screen('detail', [], { detail: true });
-    function build() {
+    function build(focus) {
       sc.el.innerHTML = '';
       var resume = L.resumeAt(item.key);
       var watched = L.isWatched(item.key);
       var prog = L.progress(item.key);
-      var iconBtn = function (icon, label, fn) {
-        return h('button', { class: 'btn f', onclick: fn }, [h('span', { class: 'icon', html: CS.icon(icon) }), label]);
-      };
       var buttons = [
         h('button', { class: 'btn primary f autofocus', onclick: function () { CS.player.play(item); } },
           [h('span', { class: 'icon', html: CS.icon('play') }), resume ? 'Resume' : 'Play']),
-        resume ? iconBtn('restart', 'From the start', function () { CS.player.play(item, 0); }) : null,
-        iconBtn(watched ? 'check' : 'eye', watched ? 'Watched' : 'Mark watched',
+        resume ? iconButton('restart', 'From the start', function () { CS.player.play(item, 0); }) : null,
+        trailerButton('movie', item.tmdbID),
+        watchlistButton('movie', item, build),
+        iconButton(watched ? 'check' : 'eye', watched ? 'Watched' : 'Mark watched',
                 function () { L.setWatched(item.key, !watched); build(); CS.nav.focusFirst(sc.el); }),
-        L.versions(item).length > 1 ? iconBtn('stack', L.versions(item).length + ' versions', function () {
+        moreButton(item.title, function () { return [favouriteOption('movie', item), L.versions(item).length > 1 ? { label: L.versions(item).length + ' versions…', value: function () {
           menuPick('Play which copy?', L.versions(item).map(function (v) {
             return { label: L.versionLabel(v), on: v.key === item.key, value: v };
           }), function (v) { if (!v || v.key === item.key) return; L.preferVersion(v); item = v; build(); CS.nav.focusFirst(sc.el); });
-        }) : null,
-        iconBtn('info', 'File info', function () { fileInfo(item); }),
-        CS.tmdb.hasKey() ? h('button', { class: 'btn f', text: 'Fix match', onclick: function () { fixMatch('movie', item.key, item.title, item.year); } }) : null
+        } } : null,
+          { label: 'File info', value: function () { fileInfo(item); } },
+          CS.tmdb.hasKey() ? { label: 'Fix match', value: function () { fixMatch('movie', item.key, item.title, item.year); } } : null]; })
       ];
       var backdrop = CS.tmdb.image(item.backdrop, 'w1280');
       var poster = CS.tmdb.image(item.poster, 'w500');
@@ -396,6 +472,7 @@
           return h('div', { class: 'fact' }, [h('span', { text: f[0] }), h('b', { text: f[1] })]);
         }))
       ]));
+      if (typeof focus === 'string') CS.nav.focus(CS.$(focus, sc.el));
     }
     build();
     sc.refresh = build;
@@ -416,7 +493,7 @@
     var s = L.show(key);
     var sc = screen('detail show-detail', [], { detail: true });
     var season = null;
-    function build() {
+    function build(focus) {
       sc.el.innerHTML = '';
       var eps = L.episodes(key);
       var seasons = [];
@@ -451,10 +528,13 @@
           h('div', { class: 'buttons' }, [
             upNext ? h('button', { class: 'btn primary f autofocus', onclick: function () { CS.player.play(upNext); } },
               [h('span', { class: 'icon', html: CS.icon('play') }), (resume ? 'Resume ' : 'Play ') + 'S' + upNext.season + ' E' + upNext.episode]) : null,
+            trailerButton('show', s.tmdbID),
+            watchlistButton('show', s, build),
             h('button', { class: 'btn f', text: 'Mark season watched', onclick: function () {
               eps.filter(function (e) { return e.season === season; }).forEach(function (e) { L.setWatched(e.key, true); });
               build(); } }),
-            CS.tmdb.hasKey() ? h('button', { class: 'btn f', text: 'Fix match', onclick: function () { fixMatch('show', key, s.title, s.year); } }) : null
+            moreButton(s.title, function () { return [favouriteOption('show', s),
+              CS.tmdb.hasKey() ? { label: 'Fix match', value: function () { fixMatch('show', key, s.title, s.year); } } : null]; })
           ]),
           h('div', { class: 'seasons remember' }, seasons.map(function (n) {
             var b = h('button', { class: 'chip f' + (n === season ? ' active' : ''), text: 'Season ' + n,
@@ -464,6 +544,7 @@
           list
         ])
       ]));
+      if (typeof focus === 'string') CS.nav.focus(CS.$(focus, sc.el));
     }
     build();
     sc.refresh = build;
@@ -514,15 +595,37 @@
   function searchScreen() {
     var input = h('input', { class: 'f search-input autofocus', type: 'text', placeholder: 'Search movies, shows and episodes' });
     var results = h('div', { class: 'grid' });
+    var others = h('div', { class: 'others' });
+    var timer = null, asked = 0;
+    /// Films and shows that aren't in the library, to put on the Watchlist (not for a kids' profile).
+    function more(q) {
+      clearTimeout(timer);
+      var mine = ++asked;
+      others.innerHTML = '';
+      if (q.length < 2 || !CS.tmdb.hasKey() || L.profile().kids) return;
+      timer = setTimeout(function () {
+        CS.tmdb.searchAll(q).then(function (list) {
+          if (mine !== asked) return;
+          var have = {};
+          L.movies().forEach(function (m) { if (m.tmdbID) have['movie' + m.tmdbID] = true; });
+          L.shows().forEach(function (s) { if (s.tmdbID) have['show' + s.tmdbID] = true; });
+          list = list.filter(function (x) { return x.poster && !have[x.kind + x.tmdbID]; }).slice(0, 12);
+          if (!list.length) return;
+          others.appendChild(h('h3', { text: 'Not in your library' }));
+          others.appendChild(h('div', { class: 'grid' }, list.map(function (x) { return posterCard(x, function () { show(titleScreen(x)); }); })));
+        }, function () {});
+      }, 500);
+    }
     function run() {
       var q = input.value.trim().toLowerCase();
       results.innerHTML = '';
+      more(q);
       if (q.length < 2) return;
       var movies = L.movies().filter(function (m) { return match(m, q); });
       var shows = L.shows().filter(function (s) { return match(s, q); });
       shows.forEach(function (s) { results.appendChild(posterCard(showEntry(s), function () { show(showScreen(s.key)); })); });
       movies.forEach(function (m) { results.appendChild(posterCard(m, function () { show(movieScreen(m)); })); });
-      if (!movies.length && !shows.length) results.appendChild(h('p', { class: 'empty', text: 'No matches for "' + input.value + '".' }));
+      if (!movies.length && !shows.length) results.appendChild(h('p', { class: 'empty', text: 'Nothing in your library matches "' + input.value + '".' }));
     }
     function match(x, q) {
       return String(x.title).toLowerCase().indexOf(q) >= 0 ||
@@ -530,7 +633,7 @@
         (x.cast || []).some(function (c) { return c.toLowerCase().indexOf(q) >= 0; });
     }
     input.addEventListener('input', run);
-    return screen('search', [h('header', { class: 'bar-top' }, [h('h1', { text: 'Search' })]), input, results]);
+    return screen('search', [h('header', { class: 'bar-top' }, [h('h1', { text: 'Search' })]), input, results, others]);
   }
 
   // MARK: - Settings
@@ -541,6 +644,61 @@
   function textInput(value, type, placeholder) {
     return h('input', { class: 'f', type: type || 'text', value: value || '', placeholder: placeholder || '',
                         autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  }
+
+  /// Settings, Home rows: which rows Home shows, and in what order.
+  function rowsScreen() {
+    var sc = screen('settings', []);
+    function build(focus) {
+      sc.el.innerHTML = '';
+      var rows = CS.lists.homeRows();
+      function button(r, i, name, text, fn) {
+        return h('button', { class: 'btn small f', 'data-at': r.id + name, text: text, onclick: function () { fn(); build(r.id + name); } });
+      }
+      sc.el.appendChild(h('header', { class: 'bar-top' }, [h('h1', { text: 'Home rows' })]));
+      sc.el.appendChild(h('section', { class: 'panel' }, [
+        h('p', { class: 'hint', text: 'A row only appears when there\'s something in it. Add Favourites and Watchlist titles from a film or show\'s page.' }),
+        h('div', { class: 'list' }, rows.map(function (r, i) {
+          return h('div', { class: 'list-row' + (r.hidden ? ' off' : '') }, [
+            h('div', { class: 'list-text' }, [h('b', { text: r.title })]),
+            button(r, i, 'up', 'Up', function () { CS.lists.moveRow(r.id, -1); }),
+            button(r, i, 'down', 'Down', function () { CS.lists.moveRow(r.id, 1); }),
+            button(r, i, 'show', r.hidden ? 'Hidden' : 'Showing', function () { CS.lists.hideRow(r.id, !r.hidden); })
+          ]);
+        })),
+        h('button', { class: 'btn f', text: 'Reset to default', onclick: function () { CS.lists.resetRows(); build(); CS.nav.focusFirst(sc.el); } })
+      ]));
+      if (typeof focus === 'string') CS.nav.focus(CS.$('[data-at="' + focus + '"]', sc.el));
+    }
+    build();
+    return sc;
+  }
+
+  /// Settings, online subtitles: the user's own free key from opensubtitles.com.
+  function subtitlesPanel() {
+    var c = CS.osubs.config(), own = CS.store.get('osubs', {});
+    var key = textInput(own.key, 'text', CS.defaultOpenSubtitlesKey ? 'Using the built-in key' : 'OpenSubtitles API key');
+    var user = textInput(c.user, 'text', 'Optional'), password = textInput(c.password, 'password', 'Optional');
+    function save(after) {
+      return CS.osubs.save({ key: key.value.trim(), user: user.value.trim(), password: password.value, language: c.language }).then(after, function (e) { CS.toast(e.message); });
+    }
+    var language = h('button', { class: 'btn f', text: 'Language: ' + CS.osubs.languageName(c.language), onclick: function () {
+      menuPick('Subtitle language', CS.osubs.LANGUAGES.map(function (l) { return { label: l[1], on: l[0] === c.language, value: l[0] }; }), function (v) {
+        c.language = v; language.textContent = 'Language: ' + CS.osubs.languageName(v); save(function () {}); });
+    } });
+    return h('section', { class: 'panel' }, [
+      h('h2', { text: 'Online subtitles' }),
+      h('p', { class: 'hint', text: 'Finds subtitles on opensubtitles.com while you watch. Make a free account there, then get a free API key at opensubtitles.com/consumers. Your username and password are optional and allow more downloads a day.' }),
+      field('API key', key), field('Username', user), field('Password', password),
+      h('div', { class: 'buttons' }, [
+        h('button', { class: 'btn f', text: 'Save subtitles key', onclick: function () {
+          save(function () {
+            if (!CS.osubs.ready()) return CS.toast('Key removed.');
+            CS.api.call('/osubs/test').then(function () { CS.toast('That works. While a film plays, open Subtitles and choose Search online.'); },
+                                            function (e) { CS.toast(e.message); });
+          });
+        } }), language])
+    ]);
   }
 
   function settingsScreen() {
@@ -606,6 +764,12 @@
           h('button', { class: 'btn f', text: 'Fetch all details again', onclick: function () { L.refetchDetails(); CS.app.scanStatus(); } })
         ])
       ]));
+      sc.el.appendChild(h('section', { class: 'panel' }, [
+        h('h2', { text: 'Home' }),
+        h('p', { class: 'hint', text: 'Choose which rows Home shows, and their order.' }),
+        h('div', { class: 'buttons' }, [h('button', { class: 'btn f', text: 'Home rows', onclick: function () { show(rowsScreen()); } })])
+      ]));
+      sc.el.appendChild(subtitlesPanel());
       sc.el.appendChild(h('section', { class: 'panel' }, [
         h('h2', { text: 'About' }),
         h('p', { class: 'hint', text: 'Cinestash TV ' + CS.version + '. Videos play straight from your own storage; nothing is uploaded anywhere. Passwords stay on this TV.' })

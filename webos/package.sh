@@ -12,6 +12,10 @@ if [ -n "$TMDB_KEY" ]; then
 elif [ ! -f "$STAGE/app/js/config.js" ]; then
   printf '// No built-in TMDB key.\n' > "$STAGE/app/js/config.js"
 fi
+# The same for online subtitles (optional): OPENSUBTITLES_KEY=...
+if [ -n "$OPENSUBTITLES_KEY" ]; then
+  printf 'CS.defaultOpenSubtitlesKey = "%s";\n' "$OPENSUBTITLES_KEY" >> "$STAGE/app/js/config.js"
+fi
 ares-package "$STAGE/app" services/com.cinestash.tv.service -o "$OUT"
 rm -rf "$STAGE"
 ls -la "$OUT"

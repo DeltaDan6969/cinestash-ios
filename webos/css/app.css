@@ -137,12 +137,18 @@ body.side-open .nav-label { opacity: 1; }
 .welcome h1 { font-size: 66px; }
 .welcome p { max-width: 1000px; color: var(--dim); font-size: 30px; line-height: 1.5; margin: 26px 0 46px; }
 
+.show-detail .buttons { flex-wrap: nowrap; gap: 18px; }
+.show-detail .btn:not(.primary):not(.small) { padding: 0 30px; white-space: nowrap; }
+
 /* MARK: Search */
 .search-input { width: 1200px; height: 92px; padding: 0 40px; border-radius: 46px; border: 0; background: rgba(255, 255, 255, 0.12);
   color: var(--text); font: inherit; font-size: 34px; margin-bottom: 60px; }
 .search-input.focused, .field input.focused { background: #fff; color: #120a20; box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.35); }
 
+.others h3 { font-size: 34px; margin: 20px 0 22px 8px; }
+
 /* MARK: Settings */
+.list-row.off b { opacity: .45; }
 .panel { background: var(--panel); border-radius: 28px; padding: 38px 44px; margin-bottom: 34px; max-width: 1560px; }
 .panel h2 { font-size: 36px; margin-bottom: 20px; }
 .list { display: flex; flex-direction: column; gap: 14px; margin: 18px 0 24px; }

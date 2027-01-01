@@ -206,6 +206,8 @@
 
   CS.library = {
     onChange: function (fn) { listeners.push(fn); },
+    /// Something the screens show has changed (Favourites, the Watchlist, Home's rows).
+    touch: function () { changed('lists'); },
     sources: function () { return sources.slice(); },
     source: function (id) { return sources.filter(function (s) { return s.id === id; })[0] || null; },
     saveSource: function (src) {
@@ -370,12 +372,35 @@
       if (id === 'main' || profiles.length < 2) return;
       profiles = profiles.filter(function (p) { return p.id !== id; });
       S.set('profiles', profiles);
-      S.remove ? S.remove('progress.' + id) : S.set('progress.' + id, {});
+      ['progress.', 'favourites.', 'watchlist.'].forEach(function (k) { localStorage.removeItem('cs.' + k + id); });
       if (profileID === id) CS.library.useProfile(profiles[0].id);
       changed('profiles');
     },
 
     item: function (key) { return items[key] || null; },
+    /// Subtitles found online for this video: [{ id, language, label }], newest first.
+    addOnlineSub: function (key, sub) {
+      var it = items[key];
+      if (!it) return;
+      it.online = [sub].concat((it.online || []).filter(function (s) { return s.id !== sub.id; })).slice(0, 5);
+      save('items');
+    },
+    /// Films and shows watched lately and not in Continue Watching, newest first: [{ kind, item }].
+    recentlyWatched: function () {
+      var going = {}, seen = {}, out = [], films = {};
+      CS.library.continueWatching().forEach(function (i) { going[i.show || versionGroup(i)] = true; });
+      CS.library.movies().forEach(function (m) { films[versionGroup(m)] = m; });
+      Object.keys(progress).filter(function (k) { return items[k] && allowed(items[k]) && (progress[k].watched || progress[k].pos > 60); })
+        .sort(function (a, b) { return (progress[b].at || 0) - (progress[a].at || 0); })
+        .forEach(function (k) {
+          var i = items[k], group = i.show || versionGroup(i);
+          if (going[group] || seen[group] || out.length >= 20) return;
+          seen[group] = true;
+          var x = i.show ? shows[i.show] : films[group];
+          if (x) out.push({ kind: i.show ? 'show' : 'movie', item: x });
+        });
+      return out;
+    },
     allItems: function () { return Object.keys(items).map(function (k) { return items[k]; }); },
     show: function (key) { return shows[key] || null; },
     /// Films, one per film: copies of the same film (another quality, another folder or storage)
@@ -432,7 +457,7 @@
         .sort(function (a, b) { return (a.season - b.season) || (a.episode - b.episode); });
     },
     /// Changes whenever anything the screens show from the library does.
-    stamp: function () { return stamp || (stamp = JSON.stringify([items, shows, progress, profile()])); },
+    stamp: function () { return stamp || (stamp = JSON.stringify([items, shows, progress, profile(), CS.lists.stamp()])); },
     version: function () { return version; },
     isEmpty: function () { return !Object.keys(items).length; },
 

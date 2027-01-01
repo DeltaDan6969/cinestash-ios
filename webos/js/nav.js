@@ -55,7 +55,7 @@
     var a = from.getBoundingClientRect(), own = from.closest('.strip, .grid'), near = null, gap = Infinity;
     var boxes = CS.$$('.strip, .grid', layer());
     if (dir === 'up' || dir === 'down') boxes.forEach(function (s) {
-      if (s === own || !s.offsetParent) return;
+      if (s === own || !s.offsetParent || !s.querySelector('.f')) return;
       var b = s.getBoundingClientRect(), d = dir === 'down' ? b.bottom - a.bottom : a.top - b.top;
       if (d > 0 && d < gap) { gap = d; near = s; }
     });

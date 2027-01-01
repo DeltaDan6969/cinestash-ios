@@ -16,11 +16,11 @@ Files that live only on the iPhone can't be reached from the TV.
 
 1. Build the package (or use the one you were sent): `npm i -g @webos-tools/cli`, then `./package.sh`.
    `TMDB_KEY=yourkey ./package.sh` builds a TMDB key in (it isn't stored in git).
-   This makes `dist/com.cinestash.tv_1.4.1_all.ipk`.
+   This makes `dist/com.cinestash.tv_1.5.0_all.ipk`.
 2. Install it with **one** of these:
    - **webOS Dev Manager** (Windows/Mac/Linux): add the TV, then drag the .ipk onto it.
    - **SSH** (Homebrew Channel → Settings → turn on SSH): copy the file over and run
-     `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/install '{"id":"com.ares.defaultName","ipkUrl":"/tmp/com.cinestash.tv_1.4.1_all.ipk","subscribe":true}'`
+     `luna-send-pub -n 1 luna://com.webos.appInstallService/dev/install '{"id":"com.ares.defaultName","ipkUrl":"/tmp/com.cinestash.tv_1.5.0_all.ipk","subscribe":true}'`
 3. Open **Cinestash** from the TV's app list.
 
 ## First run
@@ -32,6 +32,14 @@ Files that live only on the iPhone can't be reached from the TV.
 
 New videos are picked up when the app opens (at most every 30 minutes), every 3 hours while it
 stays open, or with **Settings → Scan for new videos**.
+
+## Favourites, Watchlist, trailers and online subtitles
+
+- A film or show's page has **Trailer** (opens the TV's YouTube app), **Watchlist**, and **More → Add to
+  Favourites**. Search also finds titles that aren't in the library, to put on the Watchlist.
+- **Settings → Home rows** chooses which rows Home shows, and their order.
+- **Settings → Online subtitles** takes a free opensubtitles.com API key. Then, while a film plays,
+  **Subtitles → Search online**. `OPENSUBTITLES_KEY=... ./package.sh` builds a key in.
 
 ## Profiles
 
