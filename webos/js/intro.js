@@ -76,22 +76,40 @@
     root.style.opacity = 1 - smooth(part(t, LEAVE + 200, LENGTH));
   }
 
-  var began = 0, offset = 0, done = false;
+  var began = 0, offset = 0, done = false, sound = null;
+  /** The sound fades out over `ms`, then stops. */
+  function hush(ms) {
+    var a = sound, v = a ? a.volume : 0, n = 0;
+    sound = null;
+    if (!a) return;
+    var timer = setInterval(function () {
+      n += 40;
+      if (n >= ms) { clearInterval(timer); a.pause(); a.removeAttribute('src'); return; }
+      a.volume = v * (1 - n / ms);
+    }, 40);
+  }
+  function startSound() {
+    if (!sound) return;
+    sound.volume = 0.7;
+    // A TV that doesn't allow it just shows the picture.
+    try { var p = sound.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+  }
   function finish() {
     if (done) return;
     done = true;
     document.removeEventListener('keydown', skip, true);
     if (root.parentNode) root.parentNode.removeChild(root);
+    setTimeout(function () { hush(300); }, began ? 500 : 0);
   }
   function skip(e) {
     e.preventDefault(); e.stopPropagation(); if (e.stopImmediatePropagation) e.stopImmediatePropagation();
     if (!began) return finish();
     var t = performance.now() - began + offset;
-    if (t < LEAVE) offset += LEAVE - t;
+    if (t < LEAVE) { offset += LEAVE - t; hush(500); }
   }
   function tick(now) {
     if (done) return;
-    if (!began) began = now;
+    if (!began) { began = now; startSound(); }
     var t = now - began + offset;
     if (t >= LENGTH) return finish();
     frame(Math.max(0, t));
@@ -102,7 +120,20 @@
   frame(0);
   if (/[?&]intro=still/.test(location.search)) { ring.onload = function () { CS.intro.ready = true; }; ring.src = 'img/intro-c.png'; return; }   // for recording it
   document.addEventListener('keydown', skip, true);
-  ring.onload = function () { requestAnimationFrame(tick); };
+  // Starts once the sound is ready too, but never waits long for it.
+  var waiting = 2;
+  function go() { if (--waiting === 0) requestAnimationFrame(tick); }
+  function once(f) { var did = false; return function () { if (!did) { did = true; f(); } }; }
+  var heard = once(go);
+  try {
+    sound = new Audio();
+    sound.preload = 'auto';
+    sound.addEventListener('canplaythrough', heard);
+    sound.addEventListener('error', function () { sound = null; heard(); });
+    sound.src = 'img/intro.mp3';
+  } catch (e) { sound = null; }
+  setTimeout(heard, 600);
+  ring.onload = go;
   ring.onerror = finish;
   ring.src = 'img/intro-c.png';
   setTimeout(finish, LENGTH + 4000);   // never in the way, whatever happens
