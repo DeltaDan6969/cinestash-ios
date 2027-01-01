@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 OUT="${1:-dist}"
 STAGE="$(mktemp -d)"
 mkdir -p "$STAGE/app" "$OUT"
-cp -R appinfo.json index.html icon.png largeIcon.png splash.png css js "$STAGE/app/"
+cp -R appinfo.json index.html icon.png largeIcon.png splash.png css js img "$STAGE/app/"
 # A built-in TMDB key, kept out of git: TMDB_KEY=... ./package.sh
 if [ -n "$TMDB_KEY" ]; then
   printf 'CS.defaultTmdbKey = "%s";\n' "$TMDB_KEY" > "$STAGE/app/js/config.js"
