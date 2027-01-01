@@ -5115,6 +5115,28 @@
     }
    }
   },
+  "Ends at %@": {
+   "localizations": {
+    "es": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Termina a las %@"
+     }
+    },
+    "fr": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Se termine à %@"
+     }
+    },
+    "de": {
+     "stringUnit": {
+      "state": "translated",
+      "value": "Endet um %@"
+     }
+    }
+   }
+  },
   "Episodes": {
    "localizations": {
     "es": {
