@@ -838,6 +838,21 @@ function handle(req, res) {
     });
   }
 
+  // For an app whose own player can fetch (and decrypt) the video itself, without it passing through here.
+  if (u.pathname === '/direct') {
+    var ds = sources[u.query.source], dp = u.query.path || '/';
+    if (!ds) return sendJSON(res, 404, { error: 'Unknown source' });
+    if (ds.type === 's3') return sendJSON(res, 200, { url: s3Link(ds, dp), headers: {} });
+    if (!CLOUD[ds.type]) return sendJSON(res, 200, { url: joinURL(ds.url, dp), headers: davHeaders(ds) });
+    return clouds.playback(ds, dp, function (err, info) {
+      if (err) return sendJSON(res, 502, { error: err });
+      if (info.mega) {
+        return sendJSON(res, 200, { mega: info.link, size: info.size, key: info.mega.key.toString('base64'), nonce: info.mega.nonce.slice(0, 8).toString('base64') });
+      }
+      sendJSON(res, 200, { url: info.redirect || info.url, headers: info.redirect ? {} : (info.headers || {}) });
+    });
+  }
+
   if (u.pathname === '/stream') {
     var s = sources[u.query.source];
     if (!s) return sendJSON(res, 404, { error: 'Unknown source' });
