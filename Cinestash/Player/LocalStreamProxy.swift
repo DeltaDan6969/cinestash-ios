@@ -320,7 +320,7 @@ final class LocalStreamProxy {
                     // Big reads go out over several connections at once: MEGA and other clouds
                     // limit each connection, which made high-bitrate 4K MP4s stutter.
                     if let head = plan.responseHead, let span = ParallelForwarder.span(of: head),
-                       plan.reader != nil || span.upperBound - span.lowerBound >= ParallelForwarder.minimumLength {
+                       plan.reader != nil || plan.refused != nil || span.upperBound - span.lowerBound >= ParallelForwarder.minimumLength {
                         ParallelForwarder(connection: connection, head: head, span: span,
                                           planner: planner, patches: route.patches).start()
                         return
@@ -675,6 +675,7 @@ private final class ParallelForwarder: @unchecked Sendable {
 
     private func fetch(_ range: ClosedRange<Int64>) async throws -> Data {
         var attempt = 0
+        var replacedLink = false
         while true {
             try Task.checkCancellation()
             do {
@@ -687,7 +688,15 @@ private final class ParallelForwarder: @unchecked Sendable {
                 guard let request = plan.request else { throw UpstreamRefused(status: 0) }
                 let (data, response) = try await Self.session.data(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                guard (200..<300).contains(status) else { throw UpstreamRefused(status: status) }
+                guard (200..<300).contains(status) else {
+                    // A saved link can stop working early. Get a new one, once. 509 is a used-up allowance.
+                    if let refused = plan.refused, !replacedLink, status != 509 {
+                        replacedLink = true
+                        await refused()
+                        continue
+                    }
+                    throw UpstreamRefused(status: status)
+                }
                 let out = plan.transform?.process(data) ?? data
                 guard Int64(out.count) == range.upperBound - range.lowerBound + 1 else {
                     throw UpstreamRefused(status: status)

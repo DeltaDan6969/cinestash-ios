@@ -33,6 +33,8 @@ struct ProxyPlan {
     var transform: StreamTransform?
     /// Reads the bytes itself instead of `request`, for places that don't speak HTTP (network drives).
     var reader: ((ClosedRange<Int64>) async throws -> Data)?
+    /// Called when the cloud refuses `request`: forgets its link, so the next plan gets a new one.
+    var refused: (() async -> Void)?
 }
 
 enum ByteRange: Equatable {
