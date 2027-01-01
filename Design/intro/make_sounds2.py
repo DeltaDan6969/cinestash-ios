@@ -1,4 +1,4 @@
-"""Three more sounds for the launch animation, in time with webos/js/intro.js.   python make_sounds2.py epic|piano|synth OUT.wav
+"""More sounds for the launch animation, in time with webos/js/intro.js.   python make_sounds2.py epic|piano|synth|signature OUT.wav
 Moments: the C draws 0.35-1.5 s, play lands 1.45, letters 1.65-2.3, light crosses 2.15-3.0, into the app 3.6-4.3."""
 import sys, wave
 import numpy as np
@@ -43,6 +43,24 @@ elif kind == 'piano':        # Warm and simple: soft piano notes walk up, and a 
     for i, hz in enumerate((130.81, 196, 246.94, 329.63, 392)):
         for d in (-.003, .003): s = tt(3.6); add(filt(saw(hz * (1 + d) * s, 8, 1.6), 80, 1100) * np.sin(np.pi * np.minimum(1, s / 3.6)) ** 1.3, 1.2, .022, (i - 2) * .3 + d * 90)
     verb, dec = .38, .7
+elif kind == 'signature':    # A short, warm tune to remember: mallets and a soft choir, six notes of our own ending high.
+    def mallet(hz, L=2.4, v=1.):
+        q = tt(L); y = sum(a * np.sin(2 * np.pi * hz * k * q) * np.exp(-q / d) for k, a, d in ((1, 1, .75), (2, .22, .5), (3.93, .3 * v, .13), (9.2, .1 * v, .04)))
+        return y * np.minimum(1, q / .003) * np.minimum(1, (L - q) / .1)
+    def choir(hz, L, rise):
+        q = tt(L); y = np.zeros_like(q)
+        for d, rate in ((-.004, 4.7), (0, 5.2), (.0045, 5.6)):
+            x = saw(np.cumsum(hz * (1 + d) * (1 + .004 * np.sin(2 * np.pi * rate * q + hz))) / SR, 24, 1.1)
+            y += filt(x, 80, 620) + .9 * filt(x, 640, 980, 8) + .3 * filt(x, 2300, 3100, 8)
+        return y * np.minimum(1, q / rise) ** 1.5 * np.minimum(1, (L - q) / .7)
+    for i, hz in enumerate((130.81, 196, 261.63)): add(choir(hz, 1.75, 1.3), .1, .03, (i - 1) * .5)
+    for i, hz in enumerate((130.81, 196, 329.63, 392, 587.33)): add(choir(hz, 3.35, .22), 1.45, (.05, .04, .034, .03, .018)[i], (i - 2) * .32)
+    #        G4 while it draws, up through E5 as play lands, then D5, G5 and a last high C6
+    for at, hz, v in ((.55, 392, .5), (1.0, 523.25, .7), (1.45, 659.26, 1), (1.9, 587.33, .8), (2.15, 783.99, .9), (2.6, 1046.5, 1)):
+        for mul, g, pan in ((1, .2, -.12), (.5, .1, .25), (2, .035, .4)): add(mallet(hz * mul, v=v), at, g * (.55 + .45 * v), pan)
+    hit(1.45, 65.4, .42, .8, 40); hit(2.6, 65.4, .22, .7, 30)
+    for at in (1.45, 2.6): add(noise(.3, 900, 5000) * np.exp(-tt(.3) / .03), at, .03, .2)
+    verb, dec = .36, .6
 else:                        # Modern and electronic: a rising run of plucks, a tight bass drop, a bright pulsing chord.
     def pluck(hz, L=.9, b=5000): s = tt(L); x = saw(hz * s, 22, 1) + saw(hz * 1.006 * s, 22, 1); return (filt(x, 80, 700) + filt(x, 700, b) * np.exp(-s / .09)) * np.exp(-s / .22) * np.minimum(1, s / .002)
     run = (146.83, 220, 293.66, 329.63, 440, 587.33, 659.26, 880); at = .36
